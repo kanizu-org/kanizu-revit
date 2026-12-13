@@ -42,10 +42,10 @@ public enum UpdateStatus
     NoInstallerForYear,
 }
 
-/// <summary>The body of <c>GET /repos/kanizu-org/RevitGeoSuite/releases/latest</c>, for one Revit year.</summary>
+/// <summary>The body of <c>GET /repos/kanizu-org/kanizu-revit/releases/latest</c>, for one Revit year.</summary>
 public sealed class LatestRelease
 {
-    public const string Repository = "kanizu-org/RevitGeoSuite";
+    public const string Repository = "kanizu-org/kanizu-revit";
     public const string ApiUrl = "https://api.github.com/repos/" + Repository + "/releases/latest";
     public const string PageUrl = "https://github.com/" + Repository + "/releases/latest";
 

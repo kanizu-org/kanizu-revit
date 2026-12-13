@@ -62,7 +62,7 @@ public sealed class UpdateCheckTests : IDisposable
             assets = assets.Select(name => new
             {
                 name,
-                browser_download_url = $"https://github.com/kanizu-org/RevitGeoSuite/releases/download/{tag}/{name}",
+                browser_download_url = $"https://github.com/kanizu-org/kanizu-revit/releases/download/{tag}/{name}",
             }),
         });
 
