@@ -10,6 +10,8 @@
     <ProjectReference Include="..\..\src\RevitGeoSuite.RevitInterop\RevitGeoSuite.RevitInterop.csproj" SkipGetTargetFrameworkProperties="true" />
     <ProjectReference Include="..\..\src\RevitGeoSuite.Georeference\RevitGeoSuite.Georeference.csproj" SkipGetTargetFrameworkProperties="true" />
     <ProjectReference Include="..\..\src\RevitGeoSuite.Shell\RevitGeoSuite.Shell.csproj" SkipGetTargetFrameworkProperties="true" />
+    <!-- RibbonAvailabilityAssemblyTests reads RevitGeoSuite.FloorPlanExport.dll from the test output. -->
+    <ProjectReference Include="..\..\src\RevitGeoSuite.FloorPlanExport\RevitGeoSuite.FloorPlanExport.csproj" SkipGetTargetFrameworkProperties="true" />
   </ItemGroup>
 
   <ItemGroup>

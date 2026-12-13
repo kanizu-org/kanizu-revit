@@ -11,15 +11,18 @@ namespace RevitGeoSuite.Georeference.Tests;
 // Command and availability classes implement RevitAPIUI interfaces, and RevitAPIUI loads only
 // inside Revit. Read the built assemblies through a MetadataLoadContext instead: the guard
 // compares only each type's assembly, which metadata alone provides.
+//
+// Resolve the dlls from the test output folder, AppContext.BaseDirectory. On net48 the xUnit
+// runner shadow-copies each loaded assembly into its own temporary folder, so a loaded
+// assembly's Location holds only that one dll.
 public sealed class RibbonAvailabilityAssemblyTests : IDisposable
 {
     private readonly MetadataLoadContext _metadata;
 
     public RibbonAvailabilityAssemblyTests()
     {
-        string outputDir = Path.GetDirectoryName(typeof(RibbonAvailabilityGuard).Assembly.Location)!;
         string[] paths = Directory.GetFiles(RuntimeEnvironment.GetRuntimeDirectory(), "*.dll")
-            .Concat(Directory.GetFiles(outputDir, "*.dll"))
+            .Concat(Directory.GetFiles(AppContext.BaseDirectory, "*.dll"))
             .ToArray();
         _metadata = new MetadataLoadContext(new PathAssemblyResolver(paths), typeof(object).Assembly.GetName().Name);
     }
