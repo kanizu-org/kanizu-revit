@@ -10,11 +10,14 @@
     <ProjectReference Include="..\..\src\RevitGeoSuite.RevitInterop\RevitGeoSuite.RevitInterop.csproj" SkipGetTargetFrameworkProperties="true" />
     <ProjectReference Include="..\..\src\RevitGeoSuite.Georeference\RevitGeoSuite.Georeference.csproj" SkipGetTargetFrameworkProperties="true" />
     <ProjectReference Include="..\..\src\RevitGeoSuite.Shell\RevitGeoSuite.Shell.csproj" SkipGetTargetFrameworkProperties="true" />
+    <!-- RibbonAvailabilityAssemblyTests reads RevitGeoSuite.FloorPlanExport.dll from the test output. -->
+    <ProjectReference Include="..\..\src\RevitGeoSuite.FloorPlanExport\RevitGeoSuite.FloorPlanExport.csproj" SkipGetTargetFrameworkProperties="true" />
   </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
     <PackageReference Include="Moq" Version="4.20.72" />
+    <PackageReference Include="System.Reflection.MetadataLoadContext" Version="8.0.1" />
     <PackageReference Include="xunit" Version="2.9.2" />
     <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2">
       <PrivateAssets>all</PrivateAssets>

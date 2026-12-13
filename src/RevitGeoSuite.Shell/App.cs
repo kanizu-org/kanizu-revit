@@ -371,7 +371,7 @@ public sealed class App : IExternalApplication
         string toolTip,
         Type? availabilityType = null)
     {
-        ValidateAvailabilityAssembly(commandId, commandType, availabilityType);
+        RibbonAvailabilityGuard.ValidateAssembly(commandId, commandType, availabilityType);
 
         PushButtonData data = new PushButtonData(
             commandId,
@@ -390,19 +390,6 @@ public sealed class App : IExternalApplication
         }
 
         return data;
-    }
-
-    // Revit loads AvailabilityClassName from the command's assembly, so a mismatch only surfaces
-    // as a TypeLoadException dialog when Revit evaluates the button. Fail at registration instead.
-    internal static void ValidateAvailabilityAssembly(string commandId, Type commandType, Type? availabilityType)
-    {
-        if (availabilityType != null && availabilityType.Assembly != commandType.Assembly)
-        {
-            throw new InvalidOperationException(
-                $"Ribbon button '{commandId}': availability class {availabilityType.FullName} is in " +
-                $"{availabilityType.Assembly.GetName().Name} but its command {commandType.FullName} is in " +
-                $"{commandType.Assembly.GetName().Name}. Revit resolves both from the command's assembly.");
-        }
     }
 
     private static RibbonPanel GetOrCreatePanel(UIControlledApplication application, string panelName)

@@ -48,3 +48,7 @@ src/RevitGeoSuite.SharedUI.Web/src/lib/bridge/contracts.generated.ts  linguist-g
 
 # Conformance bytes another repository pins by hash: never convert line endings.
 tests/Fixtures/Conformance/gis-keep/*.json -text
+
+# Signed test fixtures: minisign signs the exact bytes of payload.bin and of each signature's
+# trusted comment. A CRLF checkout changes both and every signature check fails.
+tests/RevitGeoSuite.Core.Tests/Updates/TestData/** -text
