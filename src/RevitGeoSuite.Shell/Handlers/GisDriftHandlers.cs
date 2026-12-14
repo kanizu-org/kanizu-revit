@@ -13,6 +13,7 @@ using Newtonsoft.Json.Linq;
 using RevitGeoSuite.FloorPlanExport.Core.GisTools;
 using GisKeep = RevitGeoSuite.FloorPlanExport.Core.Standards.GisKeep;
 using GisKeepEntry = RevitGeoSuite.FloorPlanExport.Core.Standards.GisKeepEntry;
+using KanizuStationLock = RevitGeoSuite.FloorPlanExport.Core.Standards.KanizuStationLock;
 using RevitGeoSuite.FloorPlanExport.Core.Bootstrap;
 using RevitGeoSuite.FloorPlanExport.GisTools;
 using RevitGeoSuite.SharedUI.Localization;
@@ -157,54 +158,63 @@ public sealed class GisDriftKeepHandler : IRpcHandler
         return GisDriftWork.Refusing(RevitContext.Instance.InvokeWithDocumentAsync(doc =>
         {
             GisStandardWork.RequireProject(doc);
-            var (_, reviewed) = GisDriftWork.Reviewed(doc, request.Path, request.ReviewStamp);
             (string modelKey, string station, string expected) = GisDriftSource.Locate(doc);
             if (expected.Length == 0)
             {
                 throw new InvalidOperationException("This model has no model id or station folder yet, so there is no station to record the answer in. Export it to the station folder first.");
             }
 
-            // The answer is filed in the model's own station, so it must answer that station's drift file.
-            if (!SamePath(request.Path, expected))
-            {
-                throw new InvalidOperationException($"Keep Revit's value answers the station's own drift file ({expected}), not a file picked by hand.");
-            }
-
-            GisDriftFile read = reviewed.File;
-            if (!string.Equals(read.Model, modelKey, StringComparison.OrdinalIgnoreCase))
-            {
-                throw new InvalidOperationException($"The drift file is for model {read.Model}, not the open model ({modelKey}).");
-            }
-
-            (IReadOnlyList<GisDriftChange> planned, _) = GisDriftWork.Plan(doc, GisDriftWork.HostRows(doc, reviewed));
-            (IReadOnlyList<GisDriftChange> changes, IReadOnlyList<string> skipped) = GisDrift.Accept(
-                planned,
-                request.Changes.Select(item => (item.UniqueId, item.Parameter, item.Binding, item.OldValue, item.NewValue, item.Label)));
-            (IReadOnlyList<GisKeepEntry> entries, IReadOnlyList<string> notKept) = GisKeep.EntriesFor(
-                changes,
-                GisKeep.Timestamp(DateTime.UtcNow));
-            if (entries.Count > 0)
-            {
-                try
-                {
-                    // Under the model name the drift file carries: Kanizu refuses a keep file of another model.
-                    GisKeep.Add(GisKeep.PathFor(station, read.Model), read.Model, entries);
-                }
-                catch (Exception error) when (error is IOException or UnauthorizedAccessException or FormatException or ArgumentException)
-                {
-                    throw new InvalidOperationException($"Could not record the answer in the station's keep file: {error.Message}", error);
-                }
-            }
-
-            return (object?)new GisStandardApplyResponse
-            {
-                ExpectedReviewStamp = request.ReviewStamp,
-                Log = entries
-                    .Select(entry => $"{entry.Layer} {entry.Field} of {entry.RevitKey}: Revit's {Shown(entry.Revit)} is kept over the GDB's {Shown(entry.Gdb)}; Kanizu takes it in at its next apply.")
-                    .ToArray(),
-                Skipped = skipped.Concat(notKept).ToArray(),
-            };
+            // Kanizu renumbers keys in the drift file under its station lock. Holding that lock from the
+            // fresh read through the keep write means the answer names the part the reviewed file named.
+            // It never waits: a busy station refuses at once.
+            return KanizuStationLock.Run(station, () => Keep(doc, request, modelKey, station, expected));
         }));
+    }
+
+    private static object? Keep(Document doc, GisDriftApplyRequest request, string modelKey, string station, string expected)
+    {
+        var (_, reviewed) = GisDriftWork.Reviewed(doc, request.Path, request.ReviewStamp);
+
+        // The answer is filed in the model's own station, so it must answer that station's drift file.
+        if (!SamePath(request.Path, expected))
+        {
+            throw new InvalidOperationException($"Keep Revit's value answers the station's own drift file ({expected}), not a file picked by hand.");
+        }
+
+        GisDriftFile read = reviewed.File;
+        if (!string.Equals(read.Model, modelKey, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException($"The drift file is for model {read.Model}, not the open model ({modelKey}).");
+        }
+
+        (IReadOnlyList<GisDriftChange> planned, _) = GisDriftWork.Plan(doc, GisDriftWork.HostRows(doc, reviewed));
+        (IReadOnlyList<GisDriftChange> changes, IReadOnlyList<string> skipped) = GisDrift.Accept(
+            planned,
+            request.Changes.Select(item => (item.UniqueId, item.Parameter, item.Binding, item.OldValue, item.NewValue, item.Label)));
+        (IReadOnlyList<GisKeepEntry> entries, IReadOnlyList<string> notKept) = GisKeep.EntriesFor(
+            changes,
+            GisKeep.Timestamp(DateTime.UtcNow));
+        if (entries.Count > 0)
+        {
+            try
+            {
+                // Under the model name the drift file carries: Kanizu refuses a keep file of another model.
+                GisKeep.Add(GisKeep.PathFor(station, read.Model), read.Model, entries);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or FormatException or ArgumentException)
+            {
+                throw new InvalidOperationException($"Could not record the answer in the station's keep file: {error.Message}", error);
+            }
+        }
+
+        return (object?)new GisStandardApplyResponse
+        {
+            ExpectedReviewStamp = request.ReviewStamp,
+            Log = entries
+                .Select(entry => $"{entry.Layer} {entry.Field} of {entry.RevitKey}: Revit's {Shown(entry.Revit)} is kept over the GDB's {Shown(entry.Gdb)}; Kanizu takes it in at its next apply.")
+                .ToArray(),
+            Skipped = skipped.Concat(notKept).ToArray(),
+        };
     }
 
     private static string Shown(string value) => value.Length > 0 ? value : "(empty)";
