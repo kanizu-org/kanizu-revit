@@ -46,6 +46,7 @@ internal sealed class HandoverV2ExecutionSummary
 internal static class KanizuHandoverV2Executor
 {
     private const double MetersToFeet = ProjectedHandoverTransform.MetersToFeet;
+    private const string HostedWallCutBuildMode = "HostedWallCut";
     private const double FeetToMeters = ProjectedHandoverTransform.FeetToMeters;
     private const double MillimetersToFeet = MetersToFeet / 1000.0d;
     private const double MinRunWidthFeet = 0.50d;
@@ -291,7 +292,7 @@ internal static class KanizuHandoverV2Executor
                 {
                     ProjectedSlabElement slab => BuildSlab(doc, slab, baseLevel, plan.Transform, floorTypes, ownerAppId),
                     ProjectedWallElement wall => BuildWall(doc, wall, baseLevel, plan.Transform, basicWallTypes, ownerAppId),
-                    ProjectedOpeningElement opening => BuildOpening(doc, opening, baseLevel, plan.Transform, liveWallsBySyncKey, doorSymbols, ownerAppId),
+                    ProjectedOpeningElement opening => BuildOpening(doc, opening, baseLevel, plan.Transform, liveWallsBySyncKey, doorSymbols, ownerAppId, summary.Warnings),
                     ProjectedGateElement gate => BuildGate(doc, gate, baseLevel, plan.Transform, ownerAppId),
                     ProjectedLockerElement locker => BuildLocker(doc, locker, baseLevel, plan.Transform, ownerAppId),
                     ProjectedTrackElement track => BuildTrack(doc, track, baseLevel, plan.Transform, ownerAppId),
@@ -751,12 +752,12 @@ internal static class KanizuHandoverV2Executor
         ProjectedHandoverTransform transform,
         Dictionary<string, Wall> liveWallsBySyncKey,
         List<FamilySymbol> doorSymbols,
-        string ownerAppId)
+        string ownerAppId,
+        List<string> notices)
     {
         LocalPoint3DFeet pt = transform.ToLocalPoint3D(opening.Point, baseLevel.ProjectElevation);
         double widthFeet = opening.WidthMeters * MetersToFeet;
         double heightFeet = opening.HeightMeters * MetersToFeet;
-        double sillFeet = opening.Point.HeightAboveLevelMeters * MetersToFeet;
 
         if (!opening.Freestanding)
         {
@@ -770,7 +771,9 @@ internal static class KanizuHandoverV2Executor
                 ?? doorSymbols.FirstOrDefault())?.FamilyName;
             if (familyName is null)
             {
-                return (null, "Skipped", $"No OST_Doors family is loaded for hosted opening '{opening.SyncKey}' (requested '{opening.Family}').");
+                return BuildHostedWallCut(
+                    doc, opening, hostWall, pt, widthFeet, heightFeet, ownerAppId,
+                    $"no OST_Doors family is loaded (requested '{opening.Family}')", notices);
             }
 
             List<FamilySymbol> familyTypes = doorSymbols
@@ -779,94 +782,28 @@ internal static class KanizuHandoverV2Executor
             OpeningTypeChoice choice = ProjectedHandoverV2OpeningTypes.Choose(
                 familyTypes.Select(s => new OpeningTypeDimensions(s.Name, ReadOpeningWidthFeet(s), ReadOpeningHeightFeet(s))).ToList(),
                 opening.WidthMeters,
-                opening.HeightMeters);
-            if (choice.Error is not null)
+                opening.HeightMeters,
+                ProjectedHandoverV2OpeningTypes.StarterKitBody(familyName));
+            string? whyNoDoor = choice.CutReason;
+            if (whyNoDoor is null)
             {
-                return (null, "Skipped", $"Hosted opening '{opening.SyncKey}' ({familyName}): {choice.Error}");
-            }
-
-            using SubTransaction sub = new(doc);
-            if (sub.Start() != TransactionStatus.Started)
-            {
-                return (null, "Skipped", $"Could not start SubTransaction for opening '{opening.SyncKey}'.");
-            }
-
-            try
-            {
-                FamilySymbol symbol;
-                if (choice.ReuseIndex is int reuse)
+                (FamilyInstance? door, string error) = PlaceHostedDoor(
+                    doc, opening, hostWall, baseLevel, pt, familyTypes, choice, ownerAppId);
+                if (door is not null)
                 {
-                    symbol = familyTypes[reuse];
-                }
-                else
-                {
-                    // A new type only this opening's size uses, so no other element changes.
-                    symbol = familyTypes[choice.DuplicateFromIndex!.Value].Duplicate(choice.DuplicateName) as FamilySymbol
-                        ?? throw new InvalidOperationException($"Could not create door type '{choice.DuplicateName}'.");
-                    TrySetDoubleParam(symbol, widthFeet, BuiltInParameter.DOOR_WIDTH, BuiltInParameter.FAMILY_WIDTH_PARAM, WidthParameterNames);
-                    TrySetDoubleParam(symbol, heightFeet, BuiltInParameter.DOOR_HEIGHT, BuiltInParameter.FAMILY_HEIGHT_PARAM, HeightParameterNames);
-                }
-
-                if (!symbol.IsActive)
-                {
-                    symbol.Activate();
-                    doc.Regenerate();
-                }
-
-                XYZ placePt = new(pt.XFeet, pt.YFeet, baseLevel.ProjectElevation);
-                if (hostWall.Location is LocationCurve locCurve && locCurve.Curve is not null)
-                {
-                    IntersectionResult? proj = locCurve.Curve.Project(placePt);
-                    if (proj is not null && proj.XYZPoint is not null && proj.Distance <= MaxHostWallProjectionDistanceFeet)
+                    if (choice.DuplicateName is not null)
                     {
-                        placePt = new XYZ(proj.XYZPoint.X, proj.XYZPoint.Y, baseLevel.ProjectElevation);
+                        doorSymbols.Add(door.Symbol);
                     }
+
+                    return (door, "HostedDoorFamily", string.Empty);
                 }
 
-                FamilyInstance inst = doc.Create.NewFamilyInstance(
-                    placePt,
-                    symbol,
-                    hostWall,
-                    baseLevel,
-                    StructuralType.NonStructural);
-
-                TrySetDoubleParam(inst, widthFeet, BuiltInParameter.DOOR_WIDTH, BuiltInParameter.FAMILY_WIDTH_PARAM, WidthParameterNames);
-                TrySetDoubleParam(inst, heightFeet, BuiltInParameter.DOOR_HEIGHT, BuiltInParameter.FAMILY_HEIGHT_PARAM, HeightParameterNames);
-                TrySetDoubleParam(inst, sillFeet, BuiltInParameter.INSTANCE_SILL_HEIGHT_PARAM, null, SillHeightParameterNames);
-                doc.Regenerate();
-
-                double? builtWidthFeet = ReadOpeningWidthFeet(inst) ?? ReadOpeningWidthFeet(symbol);
-                double? builtHeightFeet = ReadOpeningHeightFeet(inst) ?? ReadOpeningHeightFeet(symbol);
-                if (!ProjectedHandoverV2OpeningTypes.SizeMatches(builtWidthFeet, builtHeightFeet, opening.WidthMeters, opening.HeightMeters))
-                {
-                    sub.RollBack();
-                    return (null, "Skipped",
-                        $"Hosted opening '{opening.SyncKey}' requested {opening.WidthMeters:0.###} x {opening.HeightMeters:0.###} m, " +
-                        $"but door type '{symbol.Name}' ({familyName}) builds {FormatFeetAsMeters(builtWidthFeet)} x {FormatFeetAsMeters(builtHeightFeet)} m.");
-                }
-
-                StampSyncMetadata(inst, ownerAppId, opening.SyncKey, opening.Id);
-                if (sub.Commit() != TransactionStatus.Committed)
-                {
-                    return (null, "Skipped", $"SubTransaction commit failed for hosted opening '{opening.SyncKey}'.");
-                }
-
-                if (choice.DuplicateName is not null)
-                {
-                    doorSymbols.Add(symbol);
-                }
-
-                return (inst, "HostedDoorFamily", string.Empty);
+                whyNoDoor = error;
             }
-            catch (Exception ex)
-            {
-                if (sub.GetStatus() == TransactionStatus.Started)
-                {
-                    sub.RollBack();
-                }
 
-                return (null, "Skipped", $"Failed to place hosted opening '{opening.SyncKey}': {ex.Message}");
-            }
+            return BuildHostedWallCut(
+                doc, opening, hostWall, pt, widthFeet, heightFeet, ownerAppId, $"{familyName}: {whyNoDoor}", notices);
         }
 
         // Freestanding opening: build an OST_Doors DirectShape portal box so freestanding openings are never silently dropped.
@@ -886,6 +823,220 @@ internal static class KanizuHandoverV2Executor
             halfDepth * 2.0d,
             heightFeet,
             "FreestandingOpeningDirectShape");
+    }
+
+    /// <summary>
+    /// Places a door of the chosen type in its wall and checks the size it builds. Rolls back and returns why when
+    /// the door cannot be placed at the requested size, so the caller can cut the wall instead.
+    /// </summary>
+    private static (FamilyInstance? Door, string Error) PlaceHostedDoor(
+        Document doc,
+        ProjectedOpeningElement opening,
+        Wall hostWall,
+        Level baseLevel,
+        LocalPoint3DFeet pt,
+        List<FamilySymbol> familyTypes,
+        OpeningTypeChoice choice,
+        string ownerAppId)
+    {
+        double widthFeet = opening.WidthMeters * MetersToFeet;
+        double heightFeet = opening.HeightMeters * MetersToFeet;
+        double sillFeet = opening.Point.HeightAboveLevelMeters * MetersToFeet;
+
+        using SubTransaction sub = new(doc);
+        if (sub.Start() != TransactionStatus.Started)
+        {
+            return (null, "could not start a SubTransaction to place the door");
+        }
+
+        // Read before anything can roll back: a duplicated type is invalid afterwards.
+        string typeName = choice.DuplicateName ?? familyTypes[choice.ReuseIndex!.Value].Name;
+        try
+        {
+            FamilySymbol symbol;
+            if (choice.ReuseIndex is int reuse)
+            {
+                symbol = familyTypes[reuse];
+            }
+            else
+            {
+                // A new type only this opening's size uses, so no other element changes.
+                symbol = familyTypes[choice.DuplicateFromIndex!.Value].Duplicate(choice.DuplicateName) as FamilySymbol
+                    ?? throw new InvalidOperationException($"could not create door type '{choice.DuplicateName}'");
+                TrySetDoubleParam(symbol, widthFeet, BuiltInParameter.DOOR_WIDTH, BuiltInParameter.FAMILY_WIDTH_PARAM, WidthParameterNames);
+                TrySetDoubleParam(symbol, heightFeet, BuiltInParameter.DOOR_HEIGHT, BuiltInParameter.FAMILY_HEIGHT_PARAM, HeightParameterNames);
+            }
+
+            if (!symbol.IsActive)
+            {
+                symbol.Activate();
+                doc.Regenerate();
+            }
+
+            XYZ placePt = new(pt.XFeet, pt.YFeet, baseLevel.ProjectElevation);
+            if (hostWall.Location is LocationCurve locCurve && locCurve.Curve is not null)
+            {
+                IntersectionResult? proj = locCurve.Curve.Project(placePt);
+                if (proj is not null && proj.XYZPoint is not null && proj.Distance <= MaxHostWallProjectionDistanceFeet)
+                {
+                    placePt = new XYZ(proj.XYZPoint.X, proj.XYZPoint.Y, baseLevel.ProjectElevation);
+                }
+            }
+
+            FamilyInstance inst = doc.Create.NewFamilyInstance(
+                placePt,
+                symbol,
+                hostWall,
+                baseLevel,
+                StructuralType.NonStructural);
+
+            TrySetDoubleParam(inst, widthFeet, BuiltInParameter.DOOR_WIDTH, BuiltInParameter.FAMILY_WIDTH_PARAM, WidthParameterNames);
+            TrySetDoubleParam(inst, heightFeet, BuiltInParameter.DOOR_HEIGHT, BuiltInParameter.FAMILY_HEIGHT_PARAM, HeightParameterNames);
+            TrySetDoubleParam(inst, sillFeet, BuiltInParameter.INSTANCE_SILL_HEIGHT_PARAM, null, SillHeightParameterNames);
+            doc.Regenerate();
+
+            double? builtWidthFeet = ReadOpeningWidthFeet(inst) ?? ReadOpeningWidthFeet(symbol);
+            double? builtHeightFeet = ReadOpeningHeightFeet(inst) ?? ReadOpeningHeightFeet(symbol);
+            if (!ProjectedHandoverV2OpeningTypes.SizeMatches(builtWidthFeet, builtHeightFeet, opening.WidthMeters, opening.HeightMeters))
+            {
+                string mismatch =
+                    $"door type '{typeName}' builds {FormatFeetAsMeters(builtWidthFeet)} x {FormatFeetAsMeters(builtHeightFeet)} m";
+                sub.RollBack();
+                return (null, mismatch);
+            }
+
+            StampSyncMetadata(inst, ownerAppId, opening.SyncKey, opening.Id);
+            if (sub.Commit() != TransactionStatus.Committed)
+            {
+                return (null, $"the SubTransaction placing door type '{typeName}' did not commit");
+            }
+
+            return (inst, string.Empty);
+        }
+        catch (Exception ex)
+        {
+            if (sub.GetStatus() == TransactionStatus.Started)
+            {
+                sub.RollBack();
+            }
+
+            return (null, $"placing door type '{typeName}' failed: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Cuts the opening's rectangle through a straight host wall, centred on the opening point projected onto the
+    /// wall line, from the sill up. Used when no door type builds the requested size: the cut has no door body, which
+    /// <paramref name="notices"/> reports. Rolls back unless Revit builds exactly the planned rectangle in that wall.
+    /// </summary>
+    private static (Element? Element, string BuildMode, string Error) BuildHostedWallCut(
+        Document doc,
+        ProjectedOpeningElement opening,
+        Wall hostWall,
+        LocalPoint3DFeet sillCenter,
+        double widthFeet,
+        double heightFeet,
+        string ownerAppId,
+        string whyNoDoor,
+        List<string> notices)
+    {
+        string noDoor = string.Format(
+            CultureInfo.InvariantCulture,
+            "Hosted opening '{0}' has no door type that builds {1:0.###} x {2:0.###} m ({3})",
+            opening.SyncKey,
+            opening.WidthMeters,
+            opening.HeightMeters,
+            whyNoDoor);
+        if (hostWall.Location is not LocationCurve { Curve: Line wallLine })
+        {
+            return (null, "Skipped", $"{noDoor}, and host wall '{opening.HostWallKey}' is not straight, so Kanizu cannot cut it.");
+        }
+
+        BoundingBoxXYZ? wallBox = hostWall.get_BoundingBox(null);
+        if (wallBox is null)
+        {
+            return (null, "Skipped", $"{noDoor}, and host wall '{opening.HostWallKey}' has no extent to cut.");
+        }
+
+        XYZ wallStart = wallLine.GetEndPoint(0);
+        XYZ wallEnd = wallLine.GetEndPoint(1);
+        WallCutPlan plan = ProjectedHandoverV2WallCut.Plan(
+            new LocalPoint3DFeet(wallStart.X, wallStart.Y, wallStart.Z),
+            new LocalPoint3DFeet(wallEnd.X, wallEnd.Y, wallEnd.Z),
+            wallBox.Min.Z,
+            wallBox.Max.Z,
+            sillCenter,
+            widthFeet,
+            heightFeet,
+            MaxHostWallProjectionDistanceFeet);
+        if (plan.Rect is not WallCutRect rect)
+        {
+            return (null, "Skipped", $"{noDoor}, and host wall '{opening.HostWallKey}' cannot take a cut: {plan.Error}.");
+        }
+
+        using SubTransaction sub = new(doc);
+        if (sub.Start() != TransactionStatus.Started)
+        {
+            return (null, "Skipped", $"{noDoor}, and Kanizu could not start a SubTransaction to cut the wall.");
+        }
+
+        try
+        {
+            Opening cut = doc.Create.NewOpening(
+                hostWall,
+                new XYZ(rect.Start.XFeet, rect.Start.YFeet, rect.Start.ZFeet),
+                new XYZ(rect.End.XFeet, rect.End.YFeet, rect.End.ZFeet));
+            doc.Regenerate();
+
+            string? wrongCut = CheckWallCut(cut, hostWall, rect);
+            if (wrongCut is not null)
+            {
+                sub.RollBack();
+                return (null, "Skipped", $"{noDoor}; the wall cut was rolled back because {wrongCut}.");
+            }
+
+            StampSyncMetadata(cut, ownerAppId, opening.SyncKey, opening.Id);
+            if (sub.Commit() != TransactionStatus.Committed)
+            {
+                return (null, "Skipped", $"{noDoor}; the SubTransaction cutting the wall did not commit.");
+            }
+
+            notices.Add(
+                $"{noDoor}. Built it as build mode '{HostedWallCutBuildMode}': a rectangular cut in wall '{opening.HostWallKey}' with no door body.");
+            return (cut, HostedWallCutBuildMode, string.Empty);
+        }
+        catch (Exception ex)
+        {
+            if (sub.GetStatus() == TransactionStatus.Started)
+            {
+                sub.RollBack();
+            }
+
+            return (null, "Skipped", $"{noDoor}; cutting the wall failed and was rolled back: {ex.Message}");
+        }
+    }
+
+    private static string? CheckWallCut(Opening? cut, Wall hostWall, WallCutRect rect)
+    {
+        if (cut is null || !cut.IsValidObject)
+        {
+            return "Revit returned no opening";
+        }
+
+        if (cut.Host is not Wall host || host.Id != hostWall.Id)
+        {
+            return "Revit did not host the opening in the wall";
+        }
+
+        if (!cut.IsRectBoundary || cut.BoundaryRect is not { Count: 2 } corners)
+        {
+            return "Revit did not build a rectangular opening";
+        }
+
+        return ProjectedHandoverV2WallCut.Verify(
+            rect,
+            new LocalPoint3DFeet(corners[0].X, corners[0].Y, corners[0].Z),
+            new LocalPoint3DFeet(corners[1].X, corners[1].Y, corners[1].Z));
     }
 
     private static (Element? Element, string BuildMode, string Error) BuildGate(
