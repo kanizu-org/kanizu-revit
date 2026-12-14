@@ -1,0 +1,1419 @@
+{
+  "schema": "kanizu.station-shell",
+  "schema_version": 2,
+  "station_name": "SampleHub",
+  "model": "5a3c9e10-0000-4000-8000-00000000a017",
+  "handover_id": "h:a95f0516d0b00274",
+  "parent_handover_id": "h:0123456789abcdef",
+  "seq": 1,
+  "scope": {
+    "complete": true,
+    "kinds": [
+      "gate",
+      "level",
+      "locker",
+      "opening",
+      "slab",
+      "tactile",
+      "track",
+      "wall"
+    ]
+  },
+  "frame": {
+    "kind": "grid",
+    "epsg": 6677,
+    "quantum_m": 0.0001,
+    "eq_tol_m": 0.0005,
+    "height_basis": "level",
+    "revit_frame": {
+      "epsg": 6677,
+      "ew_ft": -39799.986,
+      "ns_ft": -145667.646,
+      "elev_ft": 10.498,
+      "angle_rad": 0.4084,
+      "location": "site-default"
+    }
+  },
+  "suppressed": [],
+  "elements": [
+    {
+      "id": "gate:1f:10000000-0000-4000-8000-000000000011",
+      "kind": "gate",
+      "level": "1F",
+      "sync": {
+        "key": "gate:10000000-0000-4000-8000-0000000003ed",
+        "steward": "kanizu",
+        "facets": {
+          "geometry": {
+            "depth_m": 1.7999999999999972,
+            "height_m": 1.02,
+            "path": [
+              [
+                -11981.996402595238,
+                -44346.02461469652,
+                0.0
+              ],
+              [
+                -11981.994814961316,
+                -44344.84473167781,
+                0.0
+              ]
+            ]
+          },
+          "type": {
+            "family": "KNZ_FIX_TicketGateBank",
+            "lanes": 1
+          },
+          "attrs": {
+            "ic_pads": "both_ends",
+            "paid_side": "east",
+            "symmetric": true
+          }
+        },
+        "hashes": {
+          "attrs": "990daccb773561e9",
+          "geometry": "1e6aa0bb845ccb61",
+          "type": "40d13bdb2f28ba3b"
+        }
+      }
+    },
+    {
+      "id": "level:1F",
+      "kind": "level",
+      "level": "1F",
+      "sync": {
+        "key": "level:1F",
+        "steward": "revit",
+        "adopts": "revit-lvl-1f",
+        "facets": {
+          "geometry": {
+            "elevation_m": 3.2
+          }
+        },
+        "hashes": {
+          "geometry": "5ab51bd2f4b6fffa"
+        }
+      }
+    },
+    {
+      "id": "level:2F",
+      "kind": "level",
+      "level": "2F",
+      "sync": {
+        "key": "level:2F",
+        "steward": "revit",
+        "adopts": "revit-lvl-2f",
+        "facets": {
+          "geometry": {
+            "elevation_m": 7.7
+          }
+        },
+        "hashes": {
+          "geometry": "a9ab8b28d7d96acf"
+        }
+      }
+    },
+    {
+      "id": "level:B1F",
+      "kind": "level",
+      "level": "B1F",
+      "sync": {
+        "key": "level:B1F",
+        "steward": "revit",
+        "adopts": "revit-lvl-b1f",
+        "facets": {
+          "geometry": {
+            "elevation_m": -1.3
+          }
+        },
+        "hashes": {
+          "geometry": "847adb30c6bdb9bb"
+        }
+      }
+    },
+    {
+      "id": "locker:1f:10000000-0000-4000-8000-000000000013",
+      "kind": "locker",
+      "level": "1F",
+      "sync": {
+        "key": "locker:10000000-0000-4000-8000-0000000003f2",
+        "steward": "kanizu",
+        "facets": {
+          "geometry": {
+            "depth_m": 0.5999999999999979,
+            "height_m": 1.98,
+            "path": [
+              [
+                -11998.974400928335,
+                -44330.90323886646,
+                0.0
+              ],
+              [
+                -11993.974896591775,
+                -44330.90996615801,
+                0.0
+              ]
+            ]
+          },
+          "type": {
+            "cols": 12,
+            "family": "KNZ_FIX_LockerBank",
+            "tier_seams_mm": [
+              560,
+              1060,
+              1480
+            ]
+          },
+          "attrs": {
+            "classified_by": "category",
+            "source": "fixture-polygon"
+          }
+        },
+        "hashes": {
+          "attrs": "f2195083d629d909",
+          "geometry": "dcecabfa70047c3e",
+          "type": "03410a6b382e2c44"
+        }
+      }
+    },
+    {
+      "id": "locker:1f:10000000-0000-4000-8000-000000000014",
+      "kind": "locker",
+      "level": "1F",
+      "sync": {
+        "key": "locker:10000000-0000-4000-8000-0000000003f3",
+        "steward": "kanizu",
+        "facets": {
+          "geometry": {
+            "depth_m": 0.5999999999999979,
+            "height_m": 1.98,
+            "path": [
+              [
+                -11991.97509485645,
+                -44330.91265707534,
+                0.0
+              ],
+              [
+                -11987.775511221647,
+                -44330.91830800025,
+                0.0
+              ]
+            ]
+          },
+          "type": {
+            "cols": 10,
+            "family": "KNZ_FIX_LockerBank",
+            "tier_seams_mm": [
+              560,
+              1060,
+              1480
+            ]
+          },
+          "attrs": {
+            "classified_by": "poi",
+            "source": "fixture-polygon"
+          }
+        },
+        "hashes": {
+          "attrs": "fe90662f574e7196",
+          "geometry": "7bf06cdda8e946ab",
+          "type": "a925610f6a44035d"
+        }
+      }
+    },
+    {
+      "id": "opening:1f:10000000-0000-4000-8000-000000000010",
+      "kind": "opening",
+      "level": "1F",
+      "sync": {
+        "key": "opening:10000000-0000-4000-8000-0000000003f4",
+        "steward": "kanizu",
+        "facets": {
+          "geometry": {
+            "height_m": 2.1,
+            "pts": [
+              [
+                -11977.383404075379,
+                -44336.03179516449,
+                0.0
+              ]
+            ],
+            "width_m": 1.1999999999999993
+          },
+          "type": {
+            "door_kind": "swing",
+            "family": "KNZ_OPEN_DoorSwing"
+          },
+          "attrs": {
+            "host": "wall:10000000-0000-4000-8000-000000000408"
+          }
+        },
+        "hashes": {
+          "attrs": "55e7d0162f8ca007",
+          "geometry": "9051bbffe1a37ac9",
+          "type": "0da57dbb76c3d459"
+        }
+      }
+    },
+    {
+      "id": "slab:b1f:10000000-0000-4000-8000-000000000001",
+      "kind": "slab",
+      "level": "B1F",
+      "sync": {
+        "key": "slab:10000000-0000-4000-8000-0000000003f6",
+        "steward": "kanizu",
+        "facets": {
+          "geometry": {
+            "ring": [
+              [
+                -12000.000000000528,
+                -44349.99999999989,
+                0.0
+              ],
+              [
+                -11960.003965488471,
+                -44350.05381811141,
+                0.0
+              ],
+              [
+                -11959.993201856685,
+                -44342.05461125613,
+                0.0
+              ],
+              [
+                -11999.98923636858,
+                -44342.000793050436,
+                0.0
+              ]
+            ],
+            "thickness_m": 0.2
+          },
+          "type": {
+            "floor_type": "KNZ_Floor_200"
+          }
+        },
+        "hashes": {
+          "geometry": "3f9d432255f9e78d",
+          "type": "0db930cb357f90e1"
+        }
+      }
+    },
+    {
+      "id": "slab:b1f:10000000-0000-4000-8000-000000000002",
+      "kind": "slab",
+      "level": "B1F",
+      "sync": {
+        "key": "slab:10000000-0000-4000-8000-0000000003f7",
+        "steward": "kanizu",
+        "facets": {
+          "geometry": {
+            "ring": [
+              [
+                -11966.000679729554,
+                -44348.045943677105,
+                0.0
+              ],
+              [
+                -11963.600917669608,
+                -44348.049172765015,
+                0.0
+              ],
+              [
+                -11963.598226762539,
+                -44346.04937104943,
+                0.0
+              ],
+              [
+                -11965.997988821526,
+                -44346.04614195939,
+                0.0
+              ]
+            ],
+            "thickness_m": 0.2
+          },
+          "type": {
+            "floor_type": "KNZ_Floor_200"
+          }
+        },
+        "hashes": {
+          "geometry": "2ec86269d2dd1bfe",
+          "type": "0db930cb357f90e1"
+        }
+      }
+    },
+    {
+      "id": "slab:1f:10000000-0000-4000-8000-000000000003",
+      "kind": "slab",
+      "level": "1F",
+      "sync": {
+        "key": "slab:10000000-0000-4000-8000-0000000003f8",
+        "steward": "kanizu",
+        "facets": {
+          "geometry": {
+            "ring": [
+              [
+                -12000.000000000528,
+                -44349.99999999989,
+                0.0
+              ],
+              [
+                -11982.001784410608,
+                -44350.024218148945,
+                0.0
+              ],
+              [
+                -11981.982948043109,
+                -44336.02560606334,
+                0.0
+              ],
+              [
+                -11981.974875295837,
+                -44330.02620088187,
+                0.0
+              ],
+              [
+                -11999.973090885189,
+                -44330.00198262661,
+                0.0
+              ]
+            ],
+            "thickness_m": 0.2
+          },
+          "type": {
+            "floor_type": "KNZ_Floor_200"
+          }
+        },
+        "hashes": {
+          "geometry": "98b9d0a75762a6c0",
+          "type": "0db930cb357f90e1"
+        }
+      }
+    },
+    {
+      "id": "slab:1f:10000000-0000-4000-8000-000000000004",
+      "kind": "slab",
+      "level": "1F",
+      "sync": {
+        "key": "slab:10000000-0000-4000-8000-0000000003f9",
+        "steward": "kanizu",
+        "facets": {
+          "geometry": {
+            "ring": [
+              [
+                -11981.982948043109,
+                -44336.02560606334,
+                0.0
+              ],
+              [
+                -11982.001784410608,
+                -44350.024218148945,
+                0.0
+              ],
+              [
+                -11960.003965488471,
+                -44350.05381811141,
+                0.0
+              ],
+              [
+                -11959.985129119934,
+                -44336.05520611432,
+                0.0
+              ],
+              [
+                -11969.98413770268,
+                -44336.04175154608,
+                0.0
+              ]
+            ],
+            "thickness_m": 0.2
+          },
+          "type": {
+            "floor_type": "KNZ_Floor_200"
+          }
+        },
+        "hashes": {
+          "geometry": "2e90a241b81ed652",
+          "type": "0db930cb357f90e1"
+        }
+      }
+    },
+    {
+      "id": "slab:1f:10000000-0000-4000-8000-000000000005",
+      "kind": "slab",
+      "level": "1F",
+      "sync": {
+        "key": "slab:10000000-0000-4000-8000-0000000003fa",
+        "steward": "kanizu",
+        "facets": {
+          "geometry": {
+            "ring": [
+              [
+                -11981.974875295837,
+                -44330.02620088187,
+                0.0
+              ],
+              [
+                -11981.982948043109,
+                -44336.02560606334,
+                0.0
+              ],
+              [
+                -11969.98413770268,
+                -44336.04175154608,
+                0.0
+              ],
+              [
+                -11969.976064958315,
+                -44330.04234638727,
+                0.0
+              ]
+            ],
+            "thickness_m": 0.2
+          },
+          "type": {
+            "floor_type": "KNZ_Floor_200"
+          }
+        },
+        "hashes": {
+          "geometry": "26854fabe7ac2b6f",
+          "type": "0db930cb357f90e1"
+        }
+      }
+    },
+    {
+      "id": "slab:1f:10000000-0000-4000-8000-000000000006",
+      "kind": "slab",
+      "level": "1F",
+      "sync": {
+        "key": "slab:10000000-0000-4000-8000-0000000003fb",
+        "steward": "kanizu",
+        "facets": {
+          "geometry": {
+            "ring": [
+              [
+                -11969.98413770268,
+                -44336.04175154608,
+                0.0
+              ],
+              [
+                -11959.985129119934,
+                -44336.05520611432,
+                0.0
+              ],
+              [
+                -11959.977056374917,
+                -44330.05580097463,
+                0.0
+              ],
+              [
+                -11969.976064958315,
+                -44330.04234638727,
+                0.0
+              ]
+            ],
+            "thickness_m": 0.2
+          },
+          "type": {
+            "floor_type": "KNZ_Ramp_Sloped"
+          },
+          "attrs": {
+            "role": "ramp"
+          }
+        },
+        "hashes": {
+          "attrs": "f2ba232da9851b08",
+          "geometry": "ce1964524404cf53",
+          "type": "5110e47aeca76941"
+        }
+      }
+    },
+    {
+      "id": "slab:1f:10000000-0000-4000-8000-000000000008",
+      "kind": "slab",
+      "level": "1F",
+      "sync": {
+        "key": "slab:10000000-0000-4000-8000-0000000003fc",
+        "steward": "kanizu",
+        "facets": {
+          "geometry": {
+            "ring": [
+              [
+                -11977.999490054683,
+                -44348.02979823686,
+                0.0
+              ],
+              [
+                -11970.000283166557,
+                -44348.04056186298,
+                0.0
+              ],
+              [
+                -11969.998668621383,
+                -44346.84068083321,
+                0.0
+              ],
+              [
+                -11977.997875509898,
+                -44346.82991720212,
+                0.0
+              ]
+            ],
+            "thickness_m": 0.2
+          },
+          "type": {
+            "floor_type": "KNZ_Floor_200"
+          }
+        },
+        "hashes": {
+          "geometry": "eaa460ca142b68c3",
+          "type": "0db930cb357f90e1"
+        }
+      }
+    },
+    {
+      "id": "slab:1f:10000000-0000-4000-8000-000000000009",
+      "kind": "slab",
+      "level": "1F",
+      "sync": {
+        "key": "slab:10000000-0000-4000-8000-0000000003fd",
+        "steward": "kanizu",
+        "facets": {
+          "geometry": {
+            "ring": [
+              [
+                -11995.992323803779,
+                -44344.005976604225,
+                0.0
+              ],
+              [
+                -11991.792740165078,
+                -44344.01162751568,
+                0.0
+              ],
+              [
+                -11991.790049254176,
+                -44342.0118257831,
+                0.0
+              ],
+              [
+                -11995.989632896388,
+                -44342.006174870934,
+                0.0
+              ]
+            ],
+            "thickness_m": 0.2
+          },
+          "type": {
+            "floor_type": "KNZ_Floor_200"
+          }
+        },
+        "hashes": {
+          "geometry": "2f850d193585f88e",
+          "type": "0db930cb357f90e1"
+        }
+      }
+    },
+    {
+      "id": "slab:1f:10000000-0000-4000-8000-00000000000a",
+      "kind": "slab",
+      "level": "1F",
+      "sync": {
+        "key": "slab:10000000-0000-4000-8000-0000000003fe",
+        "steward": "kanizu",
+        "facets": {
+          "geometry": {
+            "ring": [
+              [
+                -11991.59746908159,
+                -44347.51154963706,
+                0.0
+              ],
+              [
+                -11989.997627695819,
+                -44347.51370236328,
+                0.0
+              ],
+              [
+                -11989.993187696884,
+                -44344.2140295059,
+                0.0
+              ],
+              [
+                -11991.593029083217,
+                -44344.21187677897,
+                0.0
+              ]
+            ],
+            "thickness_m": 0.2
+          },
+          "type": {
+            "floor_type": "KNZ_Floor_200"
+          }
+        },
+        "hashes": {
+          "geometry": "cc2e1d612de07c1f",
+          "type": "0db930cb357f90e1"
+        }
+      }
+    },
+    {
+      "id": "slab:1f:10000000-0000-4000-8000-00000000000b",
+      "kind": "slab",
+      "level": "1F",
+      "sync": {
+        "key": "slab:10000000-0000-4000-8000-0000000003ff",
+        "steward": "kanizu",
+        "facets": {
+          "geometry": {
+            "ring": [
+              [
+                -11991.790049254176,
+                -44342.0118257831,
+                0.0
+              ],
+              [
+                -11991.792740165078,
+                -44344.01162751568,
+                0.0
+              ],
+              [
+                -11989.792938433202,
+                -44344.014318423804,
+                0.0
+              ],
+              [
+                -11989.790247523486,
+                -44342.01451669406,
+                0.0
+              ]
+            ],
+            "thickness_m": 0.2
+          },
+          "type": {
+            "floor_type": "KNZ_Floor_200"
+          }
+        },
+        "hashes": {
+          "geometry": "9e19210675c46120",
+          "type": "0db930cb357f90e1"
+        }
+      }
+    },
+    {
+      "id": "slab:1f:10000000-0000-4000-8000-00000000000c",
+      "kind": "slab",
+      "level": "1F",
+      "sync": {
+        "key": "slab:10000000-0000-4000-8000-000000000400",
+        "steward": "kanizu",
+        "facets": {
+          "geometry": {
+            "ring": [
+              [
+                -11989.790247523486,
+                -44342.01451669406,
+                0.0
+              ],
+              [
+                -11989.792938433202,
+                -44344.014318423804,
+                0.0
+              ],
+              [
+                -11985.593354799877,
+                -44344.01996933313,
+                0.0
+              ],
+              [
+                -11985.59066388896,
+                -44342.02016760409,
+                0.0
+              ]
+            ],
+            "thickness_m": 0.2
+          },
+          "type": {
+            "floor_type": "KNZ_Floor_200"
+          }
+        },
+        "hashes": {
+          "geometry": "aba2544fb15c440c",
+          "type": "0db930cb357f90e1"
+        }
+      }
+    },
+    {
+      "id": "slab:2f:10000000-0000-4000-8000-00000000000d",
+      "kind": "slab",
+      "level": "2F",
+      "sync": {
+        "key": "slab:10000000-0000-4000-8000-000000000401",
+        "steward": "kanizu",
+        "facets": {
+          "geometry": {
+            "ring": [
+              [
+                -12000.000000000528,
+                -44349.99999999989,
+                0.0
+              ],
+              [
+                -11960.003965488471,
+                -44350.05381811141,
+                0.0
+              ],
+              [
+                -11959.977056374917,
+                -44330.05580097463,
+                0.0
+              ],
+              [
+                -11999.973090885189,
+                -44330.00198262661,
+                0.0
+              ]
+            ],
+            "thickness_m": 0.2
+          },
+          "type": {
+            "floor_type": "KNZ_Floor_200"
+          }
+        },
+        "hashes": {
+          "geometry": "b2110f5e5b1136ae",
+          "type": "0db930cb357f90e1"
+        }
+      }
+    },
+    {
+      "id": "tactile:b1f:10000000-0000-4000-8000-000000000001",
+      "kind": "tactile",
+      "level": "B1F",
+      "sync": {
+        "key": "tactile:10000000-0000-4000-8000-000000000402",
+        "steward": "kanizu",
+        "facets": {
+          "geometry": {
+            "path": [
+              [
+                -11999.918729750529,
+                -44349.0502018097,
+                0.0
+              ],
+              [
+                -11960.082679376628,
+                -44349.103804660495,
+                0.0
+              ]
+            ],
+            "width_m": 0.30000000000000004
+          },
+          "type": {
+            "finish": "KNZ_Tactile_Yellow"
+          },
+          "attrs": {
+            "faces": "track:10000000-0000-4000-8000-000000000403"
+          }
+        },
+        "hashes": {
+          "attrs": "20ddaf6ba06b9868",
+          "geometry": "5dbe778af04698ac",
+          "type": "ee56b815e56d6963"
+        }
+      }
+    },
+    {
+      "id": "track:b1f:0",
+      "kind": "track",
+      "level": "B1F",
+      "sync": {
+        "key": "track:10000000-0000-4000-8000-000000000403",
+        "steward": "kanizu",
+        "facets": {
+          "geometry": {
+            "gauge_m": 1.067,
+            "path": [
+              [
+                -12000.002690905554,
+                -44351.99980173744,
+                -1.1
+              ],
+              [
+                -11960.006656392909,
+                -44352.05361982558,
+                -1.1
+              ]
+            ]
+          },
+          "type": {
+            "family": "KNZ_Track_1067"
+          }
+        },
+        "hashes": {
+          "geometry": "6cd9e704981b0e2e",
+          "type": "b3375096db34a313"
+        }
+      }
+    },
+    {
+      "id": "wall:1f:partition:10000000-0000-4000-8000-000000000003|10000000-0000-4000-8000-000000000005",
+      "kind": "wall",
+      "level": "1F",
+      "sync": {
+        "key": "wall:10000000-0000-4000-8000-000000000407",
+        "steward": "kanizu",
+        "facets": {
+          "geometry": {
+            "height_m": 2.4,
+            "pts": [
+              [
+                -11981.982948043109,
+                -44336.02560606334,
+                0.0
+              ],
+              [
+                -11981.974875295837,
+                -44330.02620088187,
+                0.0
+              ]
+            ],
+            "thickness_m": 0.15
+          },
+          "type": {
+            "wall_class": "partition",
+            "wall_type": "KNZ_Wall_Partition_150"
+          }
+        },
+        "hashes": {
+          "geometry": "c5cf2dba127a1d41",
+          "type": "f1f4346b558f8c55"
+        }
+      }
+    },
+    {
+      "id": "wall:1f:partition:10000000-0000-4000-8000-000000000004|10000000-0000-4000-8000-000000000005",
+      "kind": "wall",
+      "level": "1F",
+      "sync": {
+        "key": "wall:10000000-0000-4000-8000-000000000408",
+        "steward": "kanizu",
+        "facets": {
+          "geometry": {
+            "height_m": 2.4,
+            "pts": [
+              [
+                -11981.982948043109,
+                -44336.02560606334,
+                0.0
+              ],
+              [
+                -11969.98413770268,
+                -44336.04175154608,
+                0.0
+              ]
+            ],
+            "thickness_m": 0.15
+          },
+          "type": {
+            "wall_class": "partition",
+            "wall_type": "KNZ_Wall_Partition_150"
+          }
+        },
+        "hashes": {
+          "geometry": "4216004aee68339c",
+          "type": "f1f4346b558f8c55"
+        }
+      }
+    },
+    {
+      "id": "wall:1f:partition:10000000-0000-4000-8000-000000000005|10000000-0000-4000-8000-000000000006",
+      "kind": "wall",
+      "level": "1F",
+      "sync": {
+        "key": "wall:10000000-0000-4000-8000-000000000409",
+        "steward": "kanizu",
+        "facets": {
+          "geometry": {
+            "height_m": 2.4,
+            "pts": [
+              [
+                -11969.98413770268,
+                -44336.04175154608,
+                0.0
+              ],
+              [
+                -11969.976064958315,
+                -44330.04234638727,
+                0.0
+              ]
+            ],
+            "thickness_m": 0.15
+          },
+          "type": {
+            "wall_class": "partition",
+            "wall_type": "KNZ_Wall_Partition_150"
+          }
+        },
+        "hashes": {
+          "geometry": "42badb146ca7860d",
+          "type": "f1f4346b558f8c55"
+        }
+      }
+    },
+    {
+      "id": "wall:1f:perimeter:10000000-0000-4000-8000-000000000003|outside#1",
+      "kind": "wall",
+      "level": "1F",
+      "sync": {
+        "key": "wall:10000000-0000-4000-8000-00000000040a",
+        "steward": "kanizu",
+        "facets": {
+          "geometry": {
+            "height_m": 2.4,
+            "pts": [
+              [
+                -12000.000000000528,
+                -44349.99999999989,
+                0.0
+              ],
+              [
+                -11960.003965488471,
+                -44350.05381811141,
+                0.0
+              ]
+            ],
+            "thickness_m": 0.25
+          },
+          "type": {
+            "wall_class": "perimeter",
+            "wall_type": "KNZ_Wall_Perimeter_250"
+          }
+        },
+        "hashes": {
+          "geometry": "b5853089594fba34",
+          "type": "6342d124e7d8b169"
+        }
+      }
+    },
+    {
+      "id": "wall:1f:perimeter:10000000-0000-4000-8000-000000000003|outside",
+      "kind": "wall",
+      "level": "1F",
+      "sync": {
+        "key": "wall:10000000-0000-4000-8000-00000000040b",
+        "steward": "kanizu",
+        "facets": {
+          "geometry": {
+            "height_m": 2.4,
+            "pts": [
+              [
+                -12000.000000000528,
+                -44349.99999999989,
+                0.0
+              ],
+              [
+                -11999.973090885189,
+                -44330.00198262661,
+                0.0
+              ]
+            ],
+            "thickness_m": 0.25
+          },
+          "type": {
+            "wall_class": "perimeter",
+            "wall_type": "KNZ_Wall_Perimeter_250"
+          }
+        },
+        "hashes": {
+          "geometry": "c880fcfde3fa151c",
+          "type": "6342d124e7d8b169"
+        }
+      }
+    },
+    {
+      "id": "wall:1f:perimeter:10000000-0000-4000-8000-000000000003|outside#2",
+      "kind": "wall",
+      "level": "1F",
+      "sync": {
+        "key": "wall:10000000-0000-4000-8000-00000000040c",
+        "steward": "kanizu",
+        "facets": {
+          "geometry": {
+            "height_m": 2.4,
+            "pts": [
+              [
+                -11999.973090885189,
+                -44330.00198262661,
+                0.0
+              ],
+              [
+                -11981.974875295837,
+                -44330.02620088187,
+                0.0
+              ]
+            ],
+            "thickness_m": 0.25
+          },
+          "type": {
+            "wall_class": "perimeter",
+            "wall_type": "KNZ_Wall_Perimeter_250"
+          }
+        },
+        "hashes": {
+          "geometry": "8d922f13ece8b039",
+          "type": "6342d124e7d8b169"
+        }
+      }
+    },
+    {
+      "id": "wall:1f:perimeter:10000000-0000-4000-8000-000000000004|outside",
+      "kind": "wall",
+      "level": "1F",
+      "sync": {
+        "key": "wall:10000000-0000-4000-8000-00000000040d",
+        "steward": "kanizu",
+        "facets": {
+          "geometry": {
+            "height_m": 2.4,
+            "pts": [
+              [
+                -11960.003965488471,
+                -44350.05381811141,
+                0.0
+              ],
+              [
+                -11959.977056374917,
+                -44330.05580097463,
+                0.0
+              ]
+            ],
+            "thickness_m": 0.25
+          },
+          "type": {
+            "wall_class": "perimeter",
+            "wall_type": "KNZ_Wall_Perimeter_250"
+          }
+        },
+        "hashes": {
+          "geometry": "b418e2a0568fb5fe",
+          "type": "6342d124e7d8b169"
+        }
+      }
+    },
+    {
+      "id": "wall:1f:perimeter:10000000-0000-4000-8000-000000000005|outside",
+      "kind": "wall",
+      "level": "1F",
+      "sync": {
+        "key": "wall:10000000-0000-4000-8000-00000000040e",
+        "steward": "kanizu",
+        "facets": {
+          "geometry": {
+            "height_m": 2.4,
+            "pts": [
+              [
+                -11981.974875295837,
+                -44330.02620088187,
+                0.0
+              ],
+              [
+                -11969.976064958315,
+                -44330.04234638727,
+                0.0
+              ]
+            ],
+            "thickness_m": 0.25
+          },
+          "type": {
+            "wall_class": "perimeter",
+            "wall_type": "KNZ_Wall_Perimeter_250"
+          }
+        },
+        "hashes": {
+          "geometry": "76dfef1adfa15062",
+          "type": "6342d124e7d8b169"
+        }
+      }
+    },
+    {
+      "id": "wall:1f:perimeter:10000000-0000-4000-8000-000000000006|outside",
+      "kind": "wall",
+      "level": "1F",
+      "sync": {
+        "key": "wall:10000000-0000-4000-8000-00000000040f",
+        "steward": "kanizu",
+        "facets": {
+          "geometry": {
+            "height_m": 2.4,
+            "pts": [
+              [
+                -11969.976064958315,
+                -44330.04234638727,
+                0.0
+              ],
+              [
+                -11959.977056374917,
+                -44330.05580097463,
+                0.0
+              ]
+            ],
+            "thickness_m": 0.25
+          },
+          "type": {
+            "wall_class": "perimeter",
+            "wall_type": "KNZ_Wall_Perimeter_250"
+          }
+        },
+        "hashes": {
+          "geometry": "e434dc9a3e7f410d",
+          "type": "6342d124e7d8b169"
+        }
+      }
+    },
+    {
+      "id": "wall:2f:guard:10000000-0000-4000-8000-00000000000d|10000000-0000-4000-8000-00000000000f",
+      "kind": "wall",
+      "level": "2F",
+      "sync": {
+        "key": "wall:10000000-0000-4000-8000-000000000410",
+        "steward": "kanizu",
+        "facets": {
+          "geometry": {
+            "height_m": 1.1,
+            "pts": [
+              [
+                -11977.999490054683,
+                -44348.02979823686,
+                0.0
+              ],
+              [
+                -11977.997875509898,
+                -44346.82991720212,
+                0.0
+              ]
+            ],
+            "thickness_m": 0.06
+          },
+          "type": {
+            "wall_class": "guard",
+            "wall_type": "KNZ_Wall_Guard_60"
+          }
+        },
+        "hashes": {
+          "geometry": "4be56b6f914c9bc2",
+          "type": "12dae5f756d95a9a"
+        }
+      }
+    },
+    {
+      "id": "wall:2f:guard:10000000-0000-4000-8000-00000000000d|10000000-0000-4000-8000-00000000000f#1",
+      "kind": "wall",
+      "level": "2F",
+      "sync": {
+        "key": "wall:10000000-0000-4000-8000-000000000411",
+        "steward": "kanizu",
+        "facets": {
+          "geometry": {
+            "height_m": 1.1,
+            "pts": [
+              [
+                -11977.999490054683,
+                -44348.02979823686,
+                0.0
+              ],
+              [
+                -11970.000283166557,
+                -44348.04056186298,
+                0.0
+              ]
+            ],
+            "thickness_m": 0.06
+          },
+          "type": {
+            "wall_class": "guard",
+            "wall_type": "KNZ_Wall_Guard_60"
+          }
+        },
+        "hashes": {
+          "geometry": "4903c3af8918fe74",
+          "type": "12dae5f756d95a9a"
+        }
+      }
+    },
+    {
+      "id": "wall:2f:guard:10000000-0000-4000-8000-00000000000d|10000000-0000-4000-8000-00000000000f#2",
+      "kind": "wall",
+      "level": "2F",
+      "sync": {
+        "key": "wall:10000000-0000-4000-8000-000000000412",
+        "steward": "kanizu",
+        "facets": {
+          "geometry": {
+            "height_m": 1.1,
+            "pts": [
+              [
+                -11977.997875509898,
+                -44346.82991720212,
+                0.0
+              ],
+              [
+                -11969.998668621383,
+                -44346.84068083321,
+                0.0
+              ]
+            ],
+            "thickness_m": 0.06
+          },
+          "type": {
+            "wall_class": "guard",
+            "wall_type": "KNZ_Wall_Guard_60"
+          }
+        },
+        "hashes": {
+          "geometry": "5d7790d5e3cbeb24",
+          "type": "12dae5f756d95a9a"
+        }
+      }
+    },
+    {
+      "id": "wall:2f:perimeter:10000000-0000-4000-8000-00000000000d|outside",
+      "kind": "wall",
+      "level": "2F",
+      "sync": {
+        "key": "wall:10000000-0000-4000-8000-000000000413",
+        "steward": "kanizu",
+        "facets": {
+          "geometry": {
+            "height_m": 2.4,
+            "pts": [
+              [
+                -12000.000000000528,
+                -44349.99999999989,
+                0.0
+              ],
+              [
+                -11999.973090885189,
+                -44330.00198262661,
+                0.0
+              ]
+            ],
+            "thickness_m": 0.25
+          },
+          "type": {
+            "wall_class": "perimeter",
+            "wall_type": "KNZ_Wall_Perimeter_250"
+          }
+        },
+        "hashes": {
+          "geometry": "c880fcfde3fa151c",
+          "type": "6342d124e7d8b169"
+        }
+      }
+    },
+    {
+      "id": "wall:2f:perimeter:10000000-0000-4000-8000-00000000000d|outside#1",
+      "kind": "wall",
+      "level": "2F",
+      "sync": {
+        "key": "wall:10000000-0000-4000-8000-000000000414",
+        "steward": "kanizu",
+        "facets": {
+          "geometry": {
+            "height_m": 2.4,
+            "pts": [
+              [
+                -12000.000000000528,
+                -44349.99999999989,
+                0.0
+              ],
+              [
+                -11960.003965488471,
+                -44350.05381811141,
+                0.0
+              ]
+            ],
+            "thickness_m": 0.25
+          },
+          "type": {
+            "wall_class": "perimeter",
+            "wall_type": "KNZ_Wall_Perimeter_250"
+          }
+        },
+        "hashes": {
+          "geometry": "b5853089594fba34",
+          "type": "6342d124e7d8b169"
+        }
+      }
+    },
+    {
+      "id": "wall:2f:perimeter:10000000-0000-4000-8000-00000000000d|outside#2",
+      "kind": "wall",
+      "level": "2F",
+      "sync": {
+        "key": "wall:10000000-0000-4000-8000-000000000415",
+        "steward": "kanizu",
+        "facets": {
+          "geometry": {
+            "height_m": 2.4,
+            "pts": [
+              [
+                -11999.973090885189,
+                -44330.00198262661,
+                0.0
+              ],
+              [
+                -11959.977056374917,
+                -44330.05580097463,
+                0.0
+              ]
+            ],
+            "thickness_m": 0.25
+          },
+          "type": {
+            "wall_class": "perimeter",
+            "wall_type": "KNZ_Wall_Perimeter_250"
+          }
+        },
+        "hashes": {
+          "geometry": "1ea06c9ea376dc35",
+          "type": "6342d124e7d8b169"
+        }
+      }
+    },
+    {
+      "id": "wall:2f:perimeter:10000000-0000-4000-8000-00000000000d|outside#3",
+      "kind": "wall",
+      "level": "2F",
+      "sync": {
+        "key": "wall:10000000-0000-4000-8000-000000000416",
+        "steward": "kanizu",
+        "facets": {
+          "geometry": {
+            "height_m": 2.4,
+            "pts": [
+              [
+                -11960.003965488471,
+                -44350.05381811141,
+                0.0
+              ],
+              [
+                -11959.977056374917,
+                -44330.05580097463,
+                0.0
+              ]
+            ],
+            "thickness_m": 0.25
+          },
+          "type": {
+            "wall_class": "perimeter",
+            "wall_type": "KNZ_Wall_Perimeter_250"
+          }
+        },
+        "hashes": {
+          "geometry": "b418e2a0568fb5fe",
+          "type": "6342d124e7d8b169"
+        }
+      }
+    }
+  ]
+}
