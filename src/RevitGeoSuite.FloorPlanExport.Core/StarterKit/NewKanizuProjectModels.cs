@@ -78,12 +78,14 @@ public sealed class NewKanizuLevelSpec
         string name,
         int? ordinal,
         double elevationMeters,
-        string? shortName = null)
+        string? shortName = null,
+        string? desiredLevelId = null)
     {
         Name = name ?? string.Empty;
         Ordinal = ordinal;
         ElevationMeters = elevationMeters;
         ShortName = string.IsNullOrWhiteSpace(shortName) ? (name ?? string.Empty).Trim() : shortName!.Trim();
+        DesiredLevelId = string.IsNullOrWhiteSpace(desiredLevelId) ? null : desiredLevelId!.Trim();
     }
 
     public string Name { get; }
@@ -94,6 +96,10 @@ public sealed class NewKanizuLevelSpec
 
     /// <summary>Level elevation in meters (T.P. / project height).</summary>
     public double ElevationMeters { get; }
+
+    /// <summary>Optional pre-assigned GIS <c>level_id</c> (used by Kanizu Bootstrap Sync so StarterKit does not mint a conflicting ID).</summary>
+    [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+    public string? DesiredLevelId { get; }
 
     /// <summary>Level elevation converted to Revit internal feet.</summary>
     [JsonIgnore]

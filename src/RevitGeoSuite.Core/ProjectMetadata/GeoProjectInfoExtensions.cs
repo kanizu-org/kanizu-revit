@@ -70,6 +70,21 @@ public static class GeoProjectInfoExtensions
         {
             info.NorthReference = previous.NorthReference;
         }
+
+        if (string.IsNullOrWhiteSpace(info.StationUuid))
+        {
+            info.StationUuid = previous.StationUuid;
+        }
+
+        if (string.IsNullOrWhiteSpace(info.StationId))
+        {
+            info.StationId = previous.StationId;
+        }
+
+        if (string.IsNullOrWhiteSpace(info.StationName))
+        {
+            info.StationName = previous.StationName;
+        }
     }
 
     public static bool NeedsIdentityCarriedForward(this GeoProjectInfo info) =>
@@ -77,7 +92,10 @@ public static class GeoProjectInfoExtensions
         || string.IsNullOrWhiteSpace(info.GisStationFolder)
         || string.IsNullOrWhiteSpace(info.FederationMode)
         || !info.VerticalDatumEpsg.HasValue
-        || !info.NorthReference.HasValue;
+        || !info.NorthReference.HasValue
+        || string.IsNullOrWhiteSpace(info.StationUuid)
+        || string.IsNullOrWhiteSpace(info.StationId)
+        || string.IsNullOrWhiteSpace(info.StationName);
 
     public static void ApplyCanonicalLocation(
         this GeoProjectInfo info,

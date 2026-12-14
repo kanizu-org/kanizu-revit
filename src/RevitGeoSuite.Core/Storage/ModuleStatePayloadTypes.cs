@@ -13,13 +13,15 @@ public static class ModuleStatePayloadTypes
     public const string PlateauImport = "RevitGeoSuite.PlateauImport.PlateauImportState";
     public const string Tiles3DExport = "RevitGeoSuite.Tiles3DExport.Tiles3DExportState";
     public const string CityGmlExport = "RevitGeoSuite.CityGmlExport.CityGmlExportState";
+    public const string BootstrapSync = "RevitGeoSuite.FloorPlanExport.Core.Bootstrap.KanizuBootstrapSyncState";
 
     private static readonly Dictionary<string, string> ByModuleId = new Dictionary<string, string>(StringComparer.Ordinal)
     {
         [ModuleStateIds.Georeference] = Georeference,
         [ModuleStateIds.PlateauImport] = PlateauImport,
         [ModuleStateIds.Tiles3DExport] = Tiles3DExport,
-        [ModuleStateIds.CityGmlExport] = CityGmlExport
+        [ModuleStateIds.CityGmlExport] = CityGmlExport,
+        [ModuleStateIds.BootstrapSync] = BootstrapSync
     };
 
     public static string ForModule(string moduleId)

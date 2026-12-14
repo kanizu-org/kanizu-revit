@@ -248,11 +248,21 @@ public sealed class PlateauContextDxfImporter
         if (!document.IsModifiable)
         {
             using Transaction transaction = new Transaction(document, link ? "Link 2D Basemap DXF" : "Import 2D Basemap DXF");
-            transaction.Start();
+            if (transaction.Start() != TransactionStatus.Started)
+            {
+                throw new InvalidOperationException("Revit failed to start the DXF link/import transaction.");
+            }
+
             try
             {
                 ElementId importId = ImportOrLinkDxfCore(document, dxfPath, options, view, link);
-                transaction.Commit();
+                TransactionStatus commitStatus = transaction.Commit();
+                if (commitStatus != TransactionStatus.Committed)
+                {
+                    throw new InvalidOperationException(
+                        $"Revit did not commit the DXF link/import transaction (status: {commitStatus}).");
+                }
+
                 return importId;
             }
             catch

@@ -64,4 +64,23 @@ public sealed class GeoProjectInfo
     /// </summary>
     [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
     public NorthReference? NorthReference { get; set; }
+
+    /// <summary>
+    /// Stable lowercase hyphenated station UUID bound via Kanizu Bootstrap Sync (P0-3).
+    /// Absent on models not yet bound to a Kanizu station identity.
+    /// </summary>
+    [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+    public string? StationUuid { get; set; }
+
+    /// <summary>
+    /// Stable station slug (e.g. <c>synthetic</c>) bound alongside <see cref="StationUuid"/>.
+    /// </summary>
+    [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+    public string? StationId { get; set; }
+
+    /// <summary>
+    /// Display station name recorded at last Kanizu Bootstrap Sync (informational; never grants adoption authority alone).
+    /// </summary>
+    [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+    public string? StationName { get; set; }
 }

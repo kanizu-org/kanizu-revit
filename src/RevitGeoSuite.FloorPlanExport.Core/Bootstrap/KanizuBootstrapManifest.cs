@@ -37,11 +37,20 @@ public sealed class KanizuBootstrapManifest
     [JsonProperty("stationId")]
     public string StationId { get; set; } = string.Empty;
 
+    [JsonProperty("stationUuid")]
+    public string? StationUuid { get; set; }
+
     [JsonProperty("stationName")]
     public string StationName { get; set; } = string.Empty;
 
     [JsonProperty("stationNameJa")]
     public string? StationNameJa { get; set; }
+
+    [JsonProperty("modelId")]
+    public string? ModelId { get; set; }
+
+    [JsonProperty("anchorRevision")]
+    public int? AnchorRevision { get; set; }
 
     [JsonProperty("crs")]
     public KanizuBootstrapCrs? Crs { get; set; }
@@ -120,6 +129,9 @@ public sealed class KanizuBootstrapLevel
 
     [JsonProperty("gdb2dGeoJsonPath")]
     public string? Gdb2dGeoJsonPath { get; set; }
+
+    [JsonProperty("handoverLabels")]
+    public List<string>? HandoverLabels { get; set; }
 }
 
 /// <summary>Site map GeoJSON and DXF reference metadata.</summary>
@@ -148,18 +160,32 @@ public sealed class KanizuBootstrapHandover
 /// <summary>Resolved, path-traversal-validated file path for one bootstrap bundle artifact.</summary>
 public sealed class ResolvedBootstrapFile
 {
-    public ResolvedBootstrapFile(string relativePath, string fullPath, bool exists)
+    public ResolvedBootstrapFile(
+        string relativePath,
+        string fullPath,
+        bool exists,
+        bool isDeclared = true,
+        bool isBlank = false)
     {
         RelativePath = relativePath ?? string.Empty;
         FullPath = fullPath ?? string.Empty;
         Exists = exists;
+        IsDeclared = isDeclared;
+        IsBlank = isBlank;
     }
+
+    public static ResolvedBootstrapFile DeclaredBlank() =>
+        new(string.Empty, string.Empty, exists: false, isDeclared: true, isBlank: true);
 
     public string RelativePath { get; }
 
     public string FullPath { get; }
 
     public bool Exists { get; }
+
+    public bool IsDeclared { get; }
+
+    public bool IsBlank { get; }
 }
 
 /// <summary>Resolved, validated paths for every file referenced by a <see cref="KanizuBootstrapManifest"/>.</summary>

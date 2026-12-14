@@ -44,6 +44,7 @@ public sealed class StorageContractGoldenTests
         Assert.Equal("RevitGeoSuite.PlateauImport", ModuleStateIds.PlateauImport);
         Assert.Equal("RevitGeoSuite.Tiles3DExport", ModuleStateIds.Tiles3DExport);
         Assert.Equal("RevitGeoSuite.CityGmlExport", ModuleStateIds.CityGmlExport);
+        Assert.Equal("RevitGeoSuite.BootstrapSync", ModuleStateIds.BootstrapSync);
     }
 
     [Theory]
@@ -51,6 +52,7 @@ public sealed class StorageContractGoldenTests
     [InlineData("RevitGeoSuite.PlateauImport", "RevitGeoSuite.PlateauImport.PlateauImportState")]
     [InlineData("RevitGeoSuite.Tiles3DExport", "RevitGeoSuite.Tiles3DExport.Tiles3DExportState")]
     [InlineData("RevitGeoSuite.CityGmlExport", "RevitGeoSuite.CityGmlExport.CityGmlExportState")]
+    [InlineData("RevitGeoSuite.BootstrapSync", "RevitGeoSuite.FloorPlanExport.Core.Bootstrap.KanizuBootstrapSyncState")]
     public void Module_payload_types_are_frozen(string moduleId, string payloadType)
     {
         Assert.Equal(payloadType, ModuleStatePayloadTypes.ForModule(moduleId));

@@ -207,7 +207,9 @@ internal static class VerticalImportWork
     public static Prepared Prepare(
         Document doc,
         VerticalImportPlanRequest request,
-        VerticalCirculationDocument sourceDoc)
+        VerticalCirculationDocument sourceDoc,
+        VerticalImportLinkFile? existingLinkOverride = null,
+        bool loadSidecarLinkFile = true)
     {
         List<VerticalImportWarning> extraWarnings = new();
         List<VerticalImportTargetLevel> targetLevels = ReadTargetLevels(doc, out _);
@@ -303,7 +305,8 @@ internal static class VerticalImportWork
         }
 
         string linkPath = VerticalImportLinkFile.PathFor(request.Path);
-        VerticalImportLinkFile? existingLink = TryLoadExistingLinkFile(linkPath, extraWarnings);
+        VerticalImportLinkFile? existingLink = existingLinkOverride
+            ?? (loadSidecarLinkFile ? TryLoadExistingLinkFile(linkPath, extraWarnings) : null);
 
         VerticalImportPlan plan = VerticalImportPlanner.Plan(
             sourceDoc,
@@ -430,6 +433,17 @@ internal static class VerticalImportWork
         Prepared prepared,
         VerticalImportPlanRequest request)
     {
+        return Apply(doc, prepared, request, useOuterTransactionGroup: false, persistSidecarFile: true, out _);
+    }
+
+    public static VerticalImportApplyResponse Apply(
+        Document doc,
+        Prepared prepared,
+        VerticalImportPlanRequest request,
+        bool useOuterTransactionGroup,
+        bool persistSidecarFile,
+        out VerticalImportLinkFile? updatedLinkFile)
+    {
         VerticalImportPlan plan = prepared.Plan;
         List<VerticalImportApplyResultItem> results = new();
         List<VerticalImportWarning> warnings = new(prepared.ExtraWarnings);
@@ -470,9 +484,13 @@ internal static class VerticalImportWork
 
         WarningCollector swallower = new();
 
-        using (TransactionGroup group = new(doc, "Import vertical circulation"))
+        TransactionGroup? ownedGroup = useOuterTransactionGroup ? null : new TransactionGroup(doc, "Import vertical circulation");
+        try
         {
-            group.Start();
+            if (ownedGroup is not null && ownedGroup.Start() != TransactionStatus.Started)
+            {
+                throw new InvalidOperationException("Revit failed to start the vertical circulation import transaction group.");
+            }
 
             // 1. Delete previously linked elements marked for Update (and any upgraded FallbackDirectShape families).
             HashSet<string> updateCanonicalIds = CollectIdsToDeleteBeforeCreate(doc, plan, previousById);
@@ -808,23 +826,48 @@ internal static class VerticalImportWork
                 }
             }
 
-            group.Assimilate();
+            if (ownedGroup is not null)
+            {
+                TransactionStatus assimilateStatus = ownedGroup.Assimilate();
+                if (assimilateStatus != TransactionStatus.Committed)
+                {
+                    throw new InvalidOperationException(
+                        $"Revit did not assimilate the vertical circulation import transaction group (status: {assimilateStatus}).");
+                }
+            }
+        }
+        catch
+        {
+            if (ownedGroup is not null && ownedGroup.GetStatus() == TransactionStatus.Started)
+            {
+                ownedGroup.RollBack();
+            }
+
+            throw;
+        }
+        finally
+        {
+            ownedGroup?.Dispose();
         }
 
+        updatedLinkFile = nextLink;
         string? savedLinkPath = null;
-        try
+        if (persistSidecarFile)
         {
-            nextLink.Save(prepared.LinkFilePath);
-            savedLinkPath = prepared.LinkFilePath;
-        }
-        catch (Exception ex)
-        {
-            warnings.Add(new VerticalImportWarning(
-                "VI-LINK-002",
-                "verticalImport.warn.linkSaveFailed",
-                string.Empty,
-                VerticalImportWarningSeverity.Warning,
-                $"Vertical circulation was imported, but the link file could not be written: {ex.Message}"));
+            try
+            {
+                nextLink.Save(prepared.LinkFilePath);
+                savedLinkPath = prepared.LinkFilePath;
+            }
+            catch (Exception ex)
+            {
+                warnings.Add(new VerticalImportWarning(
+                    "VI-LINK-002",
+                    "verticalImport.warn.linkSaveFailed",
+                    string.Empty,
+                    VerticalImportWarningSeverity.Warning,
+                    $"Vertical circulation was imported, but the link file could not be written: {ex.Message}"));
+            }
         }
 
         if (swallower.WarningCount > 0)
@@ -2582,9 +2625,29 @@ internal static class VerticalImportWork
         FailureHandlingOptions options = tx.GetFailureHandlingOptions();
         options.SetFailuresPreprocessor(swallower);
         tx.SetFailureHandlingOptions(options);
-        tx.Start();
-        body();
-        tx.Commit();
+        if (tx.Start() != TransactionStatus.Started)
+        {
+            throw new InvalidOperationException($"Revit failed to start transaction '{name}'.");
+        }
+
+        try
+        {
+            body();
+            TransactionStatus status = tx.Commit();
+            if (status != TransactionStatus.Committed)
+            {
+                throw new InvalidOperationException($"Revit did not commit transaction '{name}' (status: {status}).");
+            }
+        }
+        catch
+        {
+            if (tx.GetStatus() == TransactionStatus.Started)
+            {
+                tx.RollBack();
+            }
+
+            throw;
+        }
     }
 
     private static bool IsActionable(VerticalImportElementAction action) =>

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -11,7 +12,7 @@ namespace RevitGeoSuite.FloorPlanExport.Core.Bootstrap;
 /// <summary>
 /// Pure-C# planner that computes a deterministic, idempotent <see cref="KanizuBootstrapSyncPlan"/>
 /// from a validated <see cref="LoadedKanizuBootstrap"/> manifest, user options, and optional
-/// existing Revit document snapshot.
+/// existing Revit document snapshot while enforcing P0-1, P0-3, and P0-4 safety guards.
 /// </summary>
 public static class KanizuBootstrapSyncPlanner
 {
@@ -24,7 +25,12 @@ public static class KanizuBootstrapSyncPlanner
     public const string StepShellImport = "7.shell-import";
     public const string StepVerticalImport = "8.vertical-import";
 
-    private const double LevelElevationMatchToleranceMeters = 0.01d; // 10 mm
+    public const double LevelElevationMatchToleranceMeters = 0.01d; // 10 mm
+    public const double AnchorProjectedToleranceMeters = 0.0005d;   // 0.5 mm per projected/elevation component
+    public const double AnchorAngleToleranceRadians = 1e-8d;        // wrapped angular tolerance
+    public const double AnchorGeographicToleranceDegrees = 1e-8d;   // per geographic component
+
+    private const double DegreesToRadiansFactor = Math.PI / 180.0d;
 
     private static readonly string[] CanonicalStepOrder =
     {
@@ -39,7 +45,63 @@ public static class KanizuBootstrapSyncPlanner
     };
 
     /// <summary>
+    /// Shared external DXF output directory resolver used by interactive, headless, and RPC sync paths (P0-1).
+    /// Defaults to <c>Path.Combine(B.Parent.FullName, B.Name + "-dxf-ref")</c> and rejects any destination
+    /// equal to or beneath <paramref name="bootstrapDirectory"/> (including reparse-point escapes).
+    /// </summary>
+    public static string ResolveDxfOutputDirectory(string bootstrapDirectory, string? explicitDir)
+    {
+        return KanizuBootstrapDxfPathResolver.ResolveOutputDirectory(bootstrapDirectory, explicitDir);
+    }
+
+    /// <summary>
+    /// Computes the wrapped angular difference in radians in <c>[0, pi]</c>.
+    /// </summary>
+    public static double WrappedAngleDifferenceRadians(double aRadians, double bRadians)
+    {
+        double diff = (aRadians - bRadians) % (2.0d * Math.PI);
+        if (diff > Math.PI)
+        {
+            diff -= 2.0d * Math.PI;
+        }
+        else if (diff < -Math.PI)
+        {
+            diff += 2.0d * Math.PI;
+        }
+
+        return Math.Abs(diff);
+    }
+
+    /// <summary>
+    /// Inspects all P0-3 and P0-4 safety guards and explicit authorization requirements without throwing
+    /// for flag-gated changes, enabling interactive dialogs to present existing vs incoming values
+    /// before execution.
+    /// </summary>
+    public static IReadOnlyList<BootstrapAuthorizationRequirement> InspectAuthorizationRequirements(
+        LoadedKanizuBootstrap loaded,
+        KanizuBootstrapSyncOptions? options = null,
+        KanizuBootstrapExistingDocumentState? existingDocument = null)
+    {
+        if (loaded is null)
+        {
+            throw new ArgumentNullException(nameof(loaded));
+        }
+
+        KanizuBootstrapSyncOptions effectiveOptions = options ?? new KanizuBootstrapSyncOptions();
+        KanizuBootstrapManifest manifest = loaded.Manifest;
+        List<BootstrapAuthorizationRequirement> requirements = new();
+
+        ValidateProjectIdentityAndModelId(manifest, effectiveOptions, existingDocument, requirements);
+        EvaluateCoordinateAndDriftGuards(manifest, effectiveOptions, existingDocument, requirements, out _);
+        MatchAndValidateLevels(manifest, effectiveOptions, existingDocument, requirements);
+
+        return Array.AsReadOnly(requirements.ToArray());
+    }
+
+    /// <summary>
     /// Computes the ordered bootstrap sync execution plan.
+    /// Enforces P0-1 external DXF path isolation, P0-3 identity/CRS/level-metadata guards, and P0-4
+    /// anchor-drift guards before returning an executable plan.
     /// Optionally pass <paramref name="siteMapGeoJsonContentOverride"/> for pure in-memory testing
     /// without reading <c>site-map.geojson</c> from disk.
     /// </summary>
@@ -59,25 +121,40 @@ public static class KanizuBootstrapSyncPlanner
         KanizuBootstrapResolvedPaths paths = loaded.Paths;
         List<string> warnings = new(loaded.Warnings);
 
+        // P0-1: Resolve & validate external DXF output directory (rejects paths equal to or beneath B and reparse escapes).
         string dxfOutputDir = ResolveDxfOutputDirectory(paths.BootstrapDirectory, effectiveOptions.DxfOutputDirectory);
+
+        // P0-3 & P0-4: Evaluate all identity, CRS, anchor-drift, and level-matching/metadata guards.
+        List<BootstrapAuthorizationRequirement> requirements = new();
+        ValidateProjectIdentityAndModelId(manifest, effectiveOptions, existingDocument, requirements);
+        BootstrapCoordinateSetupPlan coordinatePlan = EvaluateCoordinateAndDriftGuards(
+            manifest,
+            effectiveOptions,
+            existingDocument,
+            requirements,
+            out List<string> coordWarnings);
+        List<BootstrapLevelSyncItem> levelPlans = MatchAndValidateLevels(
+            manifest,
+            effectiveOptions,
+            existingDocument,
+            requirements);
+
+        EnforceAuthorizationRequirements(requirements, effectiveOptions);
+        warnings.AddRange(coordWarnings);
 
         // Step 1: Template resolution
         BootstrapTemplatePlan templatePlan = PlanTemplate(effectiveOptions, warnings);
 
-        // Step 2: Shared coordinate setup
-        BootstrapCoordinateSetupPlan coordinatePlan = PlanCoordinates(manifest, existingDocument, warnings);
-
-        // Step 3: Levels sorted ascending by elevationTpM, then ordinal, then name
-        List<BootstrapLevelSyncItem> levelPlans = PlanLevels(manifest, existingDocument);
-
         // Step 4: Site Map DXF plan (ImportPlacement.Shared, ThisViewOnly = false)
+        List<string> legacyFilesForCleanup = new();
         BootstrapLevelSyncItem? siteTargetLevel = SelectSiteTargetLevel(levelPlans, manifest);
         BootstrapDxfLinkPlan siteMapDxfPlan = PlanSiteMapDxf(
             paths,
             dxfOutputDir,
             siteTargetLevel,
             effectiveOptions,
-            existingDocument);
+            existingDocument,
+            legacyFilesForCleanup);
 
         // Step 5: Per-floor 2D GDB Reference DXFs (ImportPlacement.Shared, ThisViewOnly = true)
         List<BootstrapDxfLinkPlan> floorGdbDxfPlans = PlanFloorGdbDxfs(
@@ -85,7 +162,8 @@ public static class KanizuBootstrapSyncPlanner
             paths,
             dxfOutputDir,
             effectiveOptions,
-            existingDocument);
+            existingDocument,
+            legacyFilesForCleanup);
 
         // Step 6: Lightweight toggleable 3D surrounding PLATEAU buildings (KNZ_Ref_ContextBuildings_3D)
         BootstrapContextBuildingsPlan contextBuildingsPlan = PlanContextBuildings(
@@ -122,7 +200,9 @@ public static class KanizuBootstrapSyncPlanner
             shellPlan,
             verticalPlan,
             Array.AsReadOnly(CanonicalStepOrder),
-            Array.AsReadOnly(warnings.ToArray()));
+            Array.AsReadOnly(warnings.ToArray()),
+            dxfOutputDir,
+            Array.AsReadOnly(legacyFilesForCleanup.Distinct(StringComparer.OrdinalIgnoreCase).ToArray()));
     }
 
     /// <summary>Lightweight pure-C# descriptor of a candidate FloorPlan view for one Revit level.</summary>
@@ -254,6 +334,963 @@ public static class KanizuBootstrapSyncPlanner
         throw new InvalidOperationException($"Unable to allocate a unique floor GDB DXF filename for level '{levelName}'.");
     }
 
+    private static void EnforceAuthorizationRequirements(
+        IReadOnlyList<BootstrapAuthorizationRequirement> requirements,
+        KanizuBootstrapSyncOptions options)
+    {
+        foreach (BootstrapAuthorizationRequirement req in requirements)
+        {
+            if (req.IsHardBlock)
+            {
+                throw new KanizuBootstrapPreflightException(req.Code, req.Message);
+            }
+
+            bool authorized = req.FlagName switch
+            {
+                nameof(KanizuBootstrapSyncOptions.AllowProjectAdoption) => options.AllowProjectAdoption,
+                nameof(KanizuBootstrapSyncOptions.AllowCrsChange) => options.AllowCrsChange,
+                nameof(KanizuBootstrapSyncOptions.AllowLevelMetadataOverwrite) => options.AllowLevelMetadataOverwrite,
+                nameof(KanizuBootstrapSyncOptions.AllowReanchor) => options.AllowReanchor,
+                _ => false,
+            };
+
+            if (!authorized)
+            {
+                throw new KanizuBootstrapPreflightException(req.Code, req.Message);
+            }
+        }
+    }
+
+    private static void ValidateProjectIdentityAndModelId(
+        KanizuBootstrapManifest manifest,
+        KanizuBootstrapSyncOptions options,
+        KanizuBootstrapExistingDocumentState? existingDocument,
+        List<BootstrapAuthorizationRequirement> requirements)
+    {
+        string incomingModelId = (manifest.ModelId ?? string.Empty).Trim();
+        string existingModelId = (existingDocument?.ExistingModelId ?? string.Empty).Trim();
+
+        // P0-3 Hard Rule 1: Reject a nonempty incoming modelId that differs from the existing model's ID.
+        // Never overwrite or clone an existing model identity to resolve a conflict.
+        if (incomingModelId.Length > 0)
+        {
+            if (options.Mode == KanizuBootstrapSyncMode.CreateNewProject)
+            {
+                requirements.Add(new BootstrapAuthorizationRequirement(
+                    "BS-ID-MODEL-CLONE",
+                    flagName: null,
+                    isHardBlock: true,
+                    existingValue: "(new project)",
+                    incomingValue: incomingModelId,
+                    message: $"Manifest declares modelId '{incomingModelId}', which cannot be cloned onto a newly created project. Export an unbound bundle (modelId=\"\") or sync into the matching existing model."));
+            }
+            else if (existingModelId.Length == 0)
+            {
+                requirements.Add(new BootstrapAuthorizationRequirement(
+                    "BS-ID-MODEL-MISMATCH",
+                    flagName: null,
+                    isHardBlock: true,
+                    existingValue: "(none)",
+                    incomingValue: incomingModelId,
+                    message: $"Manifest declares modelId '{incomingModelId}', but the target document has no matching ModelId. Never clone an existing model identity onto an unbound document."));
+            }
+            else if (!string.Equals(incomingModelId, existingModelId, StringComparison.OrdinalIgnoreCase))
+            {
+                requirements.Add(new BootstrapAuthorizationRequirement(
+                    "BS-ID-MODEL-MISMATCH",
+                    flagName: null,
+                    isHardBlock: true,
+                    existingValue: existingModelId,
+                    incomingValue: incomingModelId,
+                    message: $"Manifest modelId '{incomingModelId}' does not match existing document ModelId '{existingModelId}'. Refusing to overwrite or clone model identity."));
+            }
+        }
+
+        if (options.Mode != KanizuBootstrapSyncMode.SyncIntoOpenDocument
+            || existingDocument is null
+            || !existingDocument.HasPopulatedState)
+        {
+            return;
+        }
+
+        string incomingStationUuid = (manifest.StationUuid ?? string.Empty).Trim();
+        string existingStationUuid = (existingDocument.ExistingStationUuid ?? string.Empty).Trim();
+
+        // P0-3 Hard Rule 3 & station identity protection:
+        if (incomingStationUuid.Length == 0)
+        {
+            // Legacy manifest lacking stable stationUuid into a populated document always requires AllowProjectAdoption.
+            // A display-name match alone grants NO authority.
+            string existingLabel = existingStationUuid.Length > 0
+                ? existingStationUuid
+                : !string.IsNullOrWhiteSpace(existingDocument.ExistingStationName)
+                    ? $"name='{existingDocument.ExistingStationName}' (no stationUuid)"
+                    : "(populated document)";
+            requirements.Add(new BootstrapAuthorizationRequirement(
+                "BS-ID-LEGACY-ADOPT",
+                nameof(KanizuBootstrapSyncOptions.AllowProjectAdoption),
+                isHardBlock: false,
+                existingValue: existingLabel,
+                incomingValue: $"legacy manifest '{manifest.StationId}' ('{manifest.StationName}') without stationUuid",
+                message: $"Legacy manifest '{manifest.StationId}' lacks a stable stationUuid and cannot sync into a populated document without explicit AllowProjectAdoption authorization (a display-name match alone grants no authority)."));
+        }
+        else if (existingStationUuid.Length == 0)
+        {
+            // Populated project has no stationUuid bound yet -> requires AllowProjectAdoption.
+            string existingLabel = !string.IsNullOrWhiteSpace(existingDocument.ExistingStationId)
+                ? $"stationId='{existingDocument.ExistingStationId}' (no stationUuid)"
+                : !string.IsNullOrWhiteSpace(existingDocument.ExistingStationName)
+                    ? $"name='{existingDocument.ExistingStationName}' (no stationUuid)"
+                    : "(unidentified populated project)";
+            requirements.Add(new BootstrapAuthorizationRequirement(
+                "BS-ID-UNBOUND-ADOPT",
+                nameof(KanizuBootstrapSyncOptions.AllowProjectAdoption),
+                isHardBlock: false,
+                existingValue: existingLabel,
+                incomingValue: incomingStationUuid,
+                message: $"Populated document has no bound stationUuid; adopting station '{manifest.StationName}' ({incomingStationUuid}) requires explicit AllowProjectAdoption authorization."));
+        }
+        else if (!string.Equals(incomingStationUuid, existingStationUuid, StringComparison.OrdinalIgnoreCase))
+        {
+            // Different stationUuid -> switching station identity requires AllowProjectAdoption.
+            requirements.Add(new BootstrapAuthorizationRequirement(
+                "BS-ID-STATION-MISMATCH",
+                nameof(KanizuBootstrapSyncOptions.AllowProjectAdoption),
+                isHardBlock: false,
+                existingValue: existingStationUuid,
+                incomingValue: incomingStationUuid,
+                message: $"Existing document is bound to stationUuid '{existingStationUuid}', which differs from manifest stationUuid '{incomingStationUuid}'. Switching station identity requires explicit AllowProjectAdoption authorization."));
+        }
+    }
+
+    private static BootstrapCoordinateSetupPlan EvaluateCoordinateAndDriftGuards(
+        KanizuBootstrapManifest manifest,
+        KanizuBootstrapSyncOptions options,
+        KanizuBootstrapExistingDocumentState? existingDocument,
+        List<BootstrapAuthorizationRequirement> requirements,
+        out List<string> warnings)
+    {
+        warnings = new List<string>();
+        KanizuBootstrapCrs crs = manifest.Crs!;
+        KanizuBootstrapAnchor anchor = manifest.Anchor!;
+
+        NorthReference? parsedNorth = null;
+        if (!string.IsNullOrWhiteSpace(crs.NorthReference)
+            && NorthReferenceExtensions.TryParse(crs.NorthReference, out NorthReference nr))
+        {
+            parsedNorth = nr;
+        }
+
+        int? effectiveVerticalDatum = crs.VerticalDatumEpsg;
+        NorthReference? effectiveNorthRef = parsedNorth;
+        BootstrapCoordinateAction action = BootstrapCoordinateAction.ApplySharedCoordinates;
+
+        if (options.Mode == KanizuBootstrapSyncMode.SyncIntoOpenDocument && existingDocument is not null)
+        {
+            // P0-4 Step A: Independently compare live project location against persisted transform.
+            if (existingDocument.PersistedTransform is not null && existingDocument.LiveTransform is not null)
+            {
+                if (DetectTransformDrift(existingDocument.PersistedTransform, existingDocument.LiveTransform, out string liveDriftDetail))
+                {
+                    requirements.Add(new BootstrapAuthorizationRequirement(
+                        "BS-DRIFT-LIVE",
+                        flagName: null,
+                        isHardBlock: true,
+                        existingValue: FormatTransformSummary(existingDocument.PersistedTransform),
+                        incomingValue: FormatTransformSummary(existingDocument.LiveTransform),
+                        message: $"Unexplained live shared-coordinate drift detected in Revit document since last adopted sync ({liveDriftDetail}). Restore the adopted project location before re-syncing."));
+                }
+            }
+
+            // P0-3 Step B: Check CRS changes (projected EPSG, vertical datum, north reference) independently.
+            int? existingEpsg = existingDocument.AdoptedAnchor?.ProjectEpsg ?? existingDocument.ExistingProjectEpsg;
+            int? existingVDatum = existingDocument.AdoptedAnchor?.VerticalDatumEpsg ?? existingDocument.ExistingVerticalDatumEpsg;
+            NorthReference? existingNorth = existingDocument.AdoptedAnchor?.NorthReference ?? existingDocument.ExistingNorthReference;
+
+            bool epsgChanged = existingEpsg.HasValue && existingEpsg.Value > 0 && existingEpsg.Value != crs.ProjectEpsg;
+            bool vDatumChanged = existingVDatum.HasValue
+                && crs.VerticalDatumEpsg.HasValue
+                && existingVDatum.Value != crs.VerticalDatumEpsg.Value;
+            bool northChanged = existingNorth.HasValue
+                && parsedNorth.HasValue
+                && existingNorth.Value != parsedNorth.Value;
+
+            if (!effectiveVerticalDatum.HasValue && existingVDatum.HasValue)
+            {
+                effectiveVerticalDatum = existingVDatum;
+            }
+
+            if (!effectiveNorthRef.HasValue && existingNorth.HasValue)
+            {
+                effectiveNorthRef = existingNorth;
+            }
+
+            if (epsgChanged)
+            {
+                requirements.Add(new BootstrapAuthorizationRequirement(
+                    "BS-CRS-EPSG",
+                    nameof(KanizuBootstrapSyncOptions.AllowCrsChange),
+                    isHardBlock: false,
+                    existingValue: $"EPSG:{existingEpsg!.Value}",
+                    incomingValue: $"EPSG:{crs.ProjectEpsg}",
+                    message: $"Existing document projected CRS EPSG:{existingEpsg.Value} differs from manifest EPSG:{crs.ProjectEpsg}. Changing projected CRS requires explicit AllowCrsChange authorization."));
+            }
+
+            if (vDatumChanged)
+            {
+                requirements.Add(new BootstrapAuthorizationRequirement(
+                    "BS-CRS-VDATUM",
+                    nameof(KanizuBootstrapSyncOptions.AllowCrsChange),
+                    isHardBlock: false,
+                    existingValue: JapanVerticalDatums.Describe(existingVDatum),
+                    incomingValue: JapanVerticalDatums.Describe(crs.VerticalDatumEpsg),
+                    message: $"Existing document vertical datum EPSG:{existingVDatum!.Value} differs from manifest EPSG:{crs.VerticalDatumEpsg!.Value}. Changing vertical datum requires explicit AllowCrsChange authorization."));
+            }
+
+            if (northChanged)
+            {
+                requirements.Add(new BootstrapAuthorizationRequirement(
+                    "BS-CRS-NORTH",
+                    nameof(KanizuBootstrapSyncOptions.AllowCrsChange),
+                    isHardBlock: false,
+                    existingValue: existingNorth!.Value.ToContractString(),
+                    incomingValue: parsedNorth!.Value.ToContractString(),
+                    message: $"Existing document north reference '{existingNorth.Value.ToContractString()}' differs from manifest '{parsedNorth.Value.ToContractString()}'. Changing north reference requires explicit AllowCrsChange authorization."));
+            }
+
+            bool crsChanged = epsgChanged || vDatumChanged || northChanged;
+            if (crsChanged && options.AllowCrsChange)
+            {
+                warnings.Add(
+                    $"Authorized CRS change applied (EPSG:{existingEpsg?.ToString(CultureInfo.InvariantCulture) ?? "none"} -> EPSG:{crs.ProjectEpsg}).");
+            }
+
+            // P0-4 Step C: Compare incoming anchor against persisted AdoptedAnchor (or established georeference).
+            if (existingDocument.AdoptedAnchor is not null)
+            {
+                AdoptedBootstrapAnchorSnapshot adopted = existingDocument.AdoptedAnchor;
+                int adoptedRev = adopted.AnchorRevision ?? 0;
+
+                if (adopted.AnchorRevision.HasValue
+                    && manifest.AnchorRevision.HasValue
+                    && manifest.AnchorRevision.Value < adopted.AnchorRevision.Value)
+                {
+                    requirements.Add(new BootstrapAuthorizationRequirement(
+                        "BS-ANCHOR-REGRESSION",
+                        flagName: null,
+                        isHardBlock: true,
+                        existingValue: $"anchorRevision={adopted.AnchorRevision.Value}",
+                        incomingValue: $"anchorRevision={manifest.AnchorRevision.Value}",
+                        message: $"Incoming manifest anchorRevision ({manifest.AnchorRevision.Value}) is lower than the document's adopted anchorRevision ({adopted.AnchorRevision.Value})."));
+                }
+
+                bool anchorChanged = DetectAnchorDifference(adopted, anchor, out string anchorDiffDetail);
+                if (anchorChanged)
+                {
+                    if (!manifest.AnchorRevision.HasValue || manifest.AnchorRevision.Value <= adoptedRev)
+                    {
+                        requirements.Add(new BootstrapAuthorizationRequirement(
+                            "BS-ANCHOR-REV",
+                            flagName: null,
+                            isHardBlock: true,
+                            existingValue: $"anchorRevision={adoptedRev}",
+                            incomingValue: $"anchorRevision={manifest.AnchorRevision?.ToString(CultureInfo.InvariantCulture) ?? "none"} ({anchorDiffDetail})",
+                            message: $"Incoming anchor differs from adopted placement ({anchorDiffDetail}) without a higher anchorRevision (adopted: {adoptedRev}, incoming: {manifest.AnchorRevision?.ToString(CultureInfo.InvariantCulture) ?? "none"}). Re-export with --reanchor to increment anchorRevision."));
+                    }
+                    else
+                    {
+                        requirements.Add(new BootstrapAuthorizationRequirement(
+                            "BS-ANCHOR-REANCHOR",
+                            nameof(KanizuBootstrapSyncOptions.AllowReanchor),
+                            isHardBlock: false,
+                            existingValue: FormatAnchorSummary(adopted),
+                            incomingValue: FormatAnchorSummary(anchor, manifest.AnchorRevision),
+                            message: $"Incoming anchor (revision {manifest.AnchorRevision.Value}) differs from adopted placement ({anchorDiffDetail}). Re-anchoring requires explicit AllowReanchor authorization."));
+                    }
+
+                    action = BootstrapCoordinateAction.UpdateSharedCoordinates;
+                }
+                else if (crsChanged)
+                {
+                    action = BootstrapCoordinateAction.UpdateSharedCoordinates;
+                }
+                else
+                {
+                    // P0-4: Skip placement completely on an unchanged already-adopted frame.
+                    action = BootstrapCoordinateAction.SkipUnchangedAdoptedFrame;
+                }
+            }
+            else if (existingDocument.IsGeoreferenced)
+            {
+                if (existingDocument.LiveTransform is not null
+                    && DetectAnchorVsLiveTransformDifference(anchor, existingDocument.LiveTransform, out string liveVsIncomingDiff))
+                {
+                    requirements.Add(new BootstrapAuthorizationRequirement(
+                        "BS-ANCHOR-REANCHOR",
+                        nameof(KanizuBootstrapSyncOptions.AllowReanchor),
+                        isHardBlock: false,
+                        existingValue: FormatTransformSummary(existingDocument.LiveTransform),
+                        incomingValue: FormatAnchorSummary(anchor, manifest.AnchorRevision),
+                        message: $"Existing georeferenced placement differs from incoming manifest anchor ({liveVsIncomingDiff}). Changing an established placement requires explicit AllowReanchor authorization."));
+                    action = BootstrapCoordinateAction.UpdateSharedCoordinates;
+                }
+                else if (existingDocument.LiveTransform is not null && !crsChanged)
+                {
+                    action = BootstrapCoordinateAction.SkipUnchangedAdoptedFrame;
+                }
+                else
+                {
+                    action = BootstrapCoordinateAction.UpdateSharedCoordinates;
+                }
+            }
+        }
+
+        return new BootstrapCoordinateSetupPlan
+        {
+            Action = action,
+            ProjectEpsg = crs.ProjectEpsg,
+            VerticalDatumEpsg = effectiveVerticalDatum,
+            NorthReference = effectiveNorthRef,
+            CombinedScaleFactor = crs.CombinedScaleFactor,
+            MeridianConvergenceRad = crs.MeridianConvergenceRad,
+            AnchorRevision = manifest.AnchorRevision,
+            Latitude = anchor.Latitude,
+            Longitude = anchor.Longitude,
+            EastingMeters = anchor.EastingM,
+            NorthingMeters = anchor.NorthingM,
+            ElevationTpMeters = anchor.ElevationTpM,
+            TrueNorthAngleDeg = anchor.TrueNorthAngleDeg,
+        };
+    }
+
+    /// <summary>
+    /// Compares two sampled Revit transforms against the exact P0-4 drift tolerances:
+    /// <c>0.0005 m</c> per projected/elevation component, <c>1e-8 rad</c> wrapped angular difference,
+    /// and <c>1e-8 deg</c> per geographic component.
+    /// </summary>
+    public static bool DetectTransformDrift(
+        SampledSharedCoordinateTransformSnapshot persisted,
+        SampledSharedCoordinateTransformSnapshot live,
+        out string detail)
+    {
+        List<string> diffs = new();
+
+        if (!string.IsNullOrWhiteSpace(persisted.ActiveProjectLocationUniqueId)
+            && !string.IsNullOrWhiteSpace(live.ActiveProjectLocationUniqueId)
+            && !string.Equals(persisted.ActiveProjectLocationUniqueId.Trim(), live.ActiveProjectLocationUniqueId.Trim(), StringComparison.Ordinal))
+        {
+            diffs.Add($"ActiveProjectLocation changed ('{persisted.ActiveProjectLocationName}' -> '{live.ActiveProjectLocationName}')");
+        }
+        else if (string.IsNullOrWhiteSpace(persisted.ActiveProjectLocationUniqueId)
+            && !string.IsNullOrWhiteSpace(persisted.ActiveProjectLocationName)
+            && !string.IsNullOrWhiteSpace(live.ActiveProjectLocationName)
+            && !string.Equals(persisted.ActiveProjectLocationName.Trim(), live.ActiveProjectLocationName.Trim(), StringComparison.Ordinal))
+        {
+            diffs.Add($"ActiveProjectLocation name changed ('{persisted.ActiveProjectLocationName}' -> '{live.ActiveProjectLocationName}')");
+        }
+
+        double dE = Math.Abs(live.SurveyPointEastWestMeters - persisted.SurveyPointEastWestMeters);
+        if (dE > AnchorProjectedToleranceMeters)
+        {
+            diffs.Add(string.Format(CultureInfo.InvariantCulture, "dE={0:F6} m (> {1} m)", dE, AnchorProjectedToleranceMeters));
+        }
+
+        double dN = Math.Abs(live.SurveyPointNorthSouthMeters - persisted.SurveyPointNorthSouthMeters);
+        if (dN > AnchorProjectedToleranceMeters)
+        {
+            diffs.Add(string.Format(CultureInfo.InvariantCulture, "dN={0:F6} m (> {1} m)", dN, AnchorProjectedToleranceMeters));
+        }
+
+        double dZ = Math.Abs(live.SurveyPointElevationMeters - persisted.SurveyPointElevationMeters);
+        if (dZ > AnchorProjectedToleranceMeters)
+        {
+            diffs.Add(string.Format(CultureInfo.InvariantCulture, "dZ={0:F6} m (> {1} m)", dZ, AnchorProjectedToleranceMeters));
+        }
+
+        double dAngle = WrappedAngleDifferenceRadians(live.TrueNorthAngleRadians, persisted.TrueNorthAngleRadians);
+        if (dAngle > AnchorAngleToleranceRadians)
+        {
+            diffs.Add(string.Format(CultureInfo.InvariantCulture, "dAngle={0:E3} rad (> {1:E1} rad)", dAngle, AnchorAngleToleranceRadians));
+        }
+
+        double dLat = Math.Abs(live.SiteLatitudeDeg - persisted.SiteLatitudeDeg);
+        if (dLat > AnchorGeographicToleranceDegrees)
+        {
+            diffs.Add(string.Format(CultureInfo.InvariantCulture, "dLat={0:E3} deg (> {1:E1} deg)", dLat, AnchorGeographicToleranceDegrees));
+        }
+
+        double dLon = Math.Abs(live.SiteLongitudeDeg - persisted.SiteLongitudeDeg);
+        if (dLon > AnchorGeographicToleranceDegrees)
+        {
+            diffs.Add(string.Format(CultureInfo.InvariantCulture, "dLon={0:E3} deg (> {1:E1} deg)", dLon, AnchorGeographicToleranceDegrees));
+        }
+
+        detail = string.Join(", ", diffs);
+        return diffs.Count > 0;
+    }
+
+    /// <summary>
+    /// Compares a persisted adopted anchor against an incoming manifest anchor using the exact P0-4 tolerances.
+    /// </summary>
+    public static bool DetectAnchorDifference(
+        AdoptedBootstrapAnchorSnapshot adopted,
+        KanizuBootstrapAnchor incoming,
+        out string detail)
+    {
+        List<string> diffs = new();
+
+        double dE = Math.Abs(incoming.EastingM - adopted.EastingMeters);
+        if (dE > AnchorProjectedToleranceMeters)
+        {
+            diffs.Add(string.Format(CultureInfo.InvariantCulture, "dE={0:F6} m", dE));
+        }
+
+        double dN = Math.Abs(incoming.NorthingM - adopted.NorthingMeters);
+        if (dN > AnchorProjectedToleranceMeters)
+        {
+            diffs.Add(string.Format(CultureInfo.InvariantCulture, "dN={0:F6} m", dN));
+        }
+
+        double dZ = Math.Abs(incoming.ElevationTpM - adopted.ElevationTpMeters);
+        if (dZ > AnchorProjectedToleranceMeters)
+        {
+            diffs.Add(string.Format(CultureInfo.InvariantCulture, "dZ={0:F6} m", dZ));
+        }
+
+        double dAngle = WrappedAngleDifferenceRadians(
+            incoming.TrueNorthAngleDeg * DegreesToRadiansFactor,
+            adopted.TrueNorthAngleDeg * DegreesToRadiansFactor);
+        if (dAngle > AnchorAngleToleranceRadians)
+        {
+            diffs.Add(string.Format(CultureInfo.InvariantCulture, "dAngle={0:E3} rad", dAngle));
+        }
+
+        double dLat = Math.Abs(incoming.Latitude - adopted.Latitude);
+        if (dLat > AnchorGeographicToleranceDegrees)
+        {
+            diffs.Add(string.Format(CultureInfo.InvariantCulture, "dLat={0:E3} deg", dLat));
+        }
+
+        double dLon = Math.Abs(incoming.Longitude - adopted.Longitude);
+        if (dLon > AnchorGeographicToleranceDegrees)
+        {
+            diffs.Add(string.Format(CultureInfo.InvariantCulture, "dLon={0:E3} deg", dLon));
+        }
+
+        detail = string.Join(", ", diffs);
+        return diffs.Count > 0;
+    }
+
+    private static bool DetectAnchorVsLiveTransformDifference(
+        KanizuBootstrapAnchor incoming,
+        SampledSharedCoordinateTransformSnapshot live,
+        out string detail)
+    {
+        AdoptedBootstrapAnchorSnapshot asAdopted = new()
+        {
+            EastingMeters = live.SurveyPointEastWestMeters,
+            NorthingMeters = live.SurveyPointNorthSouthMeters,
+            ElevationTpMeters = live.SurveyPointElevationMeters,
+            TrueNorthAngleDeg = live.TrueNorthAngleRadians / DegreesToRadiansFactor,
+            Latitude = live.SiteLatitudeDeg,
+            Longitude = live.SiteLongitudeDeg,
+        };
+        return DetectAnchorDifference(asAdopted, incoming, out detail);
+    }
+
+    /// <summary>
+    /// P0-3 Hard Rules 4 &amp; 5:
+    /// Matches levels in strict order (<c>sync.adopts</c> -&gt; persisted binding -&gt; GIS <c>level_id</c>
+    /// -&gt; unique exact name -&gt; unique elevation within 10 mm), rejects ambiguous matches and conflicting
+    /// strong identifiers, and protects populated <c>level_id</c>, <c>short_name</c>, and <c>ordinal</c>
+    /// (preserving <c>0</c> as populated!) unless <see cref="KanizuBootstrapSyncOptions.AllowLevelMetadataOverwrite"/> is set.
+    /// </summary>
+    private static List<BootstrapLevelSyncItem> MatchAndValidateLevels(
+        KanizuBootstrapManifest manifest,
+        KanizuBootstrapSyncOptions options,
+        KanizuBootstrapExistingDocumentState? existingDocument,
+        List<BootstrapAuthorizationRequirement> requirements)
+    {
+        double anchorElevationTp = manifest.Anchor!.ElevationTpM;
+        IReadOnlyList<ExistingBootstrapLevelSnapshot> existingLevels =
+            existingDocument?.ExistingLevels ?? new List<ExistingBootstrapLevelSnapshot>();
+        IReadOnlyList<PersistedBootstrapLevelBinding> persistedBindings =
+            existingDocument?.PersistedLevelBindings ?? new List<PersistedBootstrapLevelBinding>();
+        IDictionary<string, string> adoptsMap =
+            existingDocument?.LevelAdoptsByManifestLevelId ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        List<KanizuBootstrapLevel> sortedLevels = manifest.Levels
+            .OrderBy(l => l.ElevationTpM)
+            .ThenBy(l => l.Ordinal)
+            .ThenBy(l => l.Name, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        HashSet<string> allManifestLevelIds = new(
+            sortedLevels.Select(l => l.Id.Trim()),
+            StringComparer.OrdinalIgnoreCase);
+
+        Dictionary<int, (ExistingBootstrapLevelSnapshot Level, string Method)> matchedByIndex = new();
+        HashSet<long> claimedExistingElementIds = new();
+
+        // Pass 1: sync.adopts (exact Revit Level.UniqueId)
+        for (int i = 0; i < sortedLevels.Count; i++)
+        {
+            KanizuBootstrapLevel level = sortedLevels[i];
+            string levelId = level.Id.Trim();
+            string? adoptsUniqueId = ResolveAdoptsTargetUniqueId(level, levelId, adoptsMap, requirements);
+            if (string.IsNullOrWhiteSpace(adoptsUniqueId))
+            {
+                continue;
+            }
+
+            List<ExistingBootstrapLevelSnapshot> matches = existingLevels
+                .Where(e => !string.IsNullOrWhiteSpace(e.UniqueId)
+                    && string.Equals(e.UniqueId!.Trim(), adoptsUniqueId!.Trim(), StringComparison.Ordinal))
+                .ToList();
+
+            if (matches.Count == 0)
+            {
+                requirements.Add(new BootstrapAuthorizationRequirement(
+                    "BS-LVL-ADOPTS-MISSING",
+                    flagName: null,
+                    isHardBlock: true,
+                    existingValue: "(not found)",
+                    incomingValue: adoptsUniqueId!,
+                    message: $"Level '{level.Name}' ({levelId}) declares sync.adopts='{adoptsUniqueId}', which does not match any existing Revit Level.UniqueId."));
+                continue;
+            }
+
+            if (matches.Count > 1 || !claimedExistingElementIds.Add(matches[0].ElementId))
+            {
+                requirements.Add(new BootstrapAuthorizationRequirement(
+                    "BS-LVL-ADOPTS-CONFLICT",
+                    flagName: null,
+                    isHardBlock: true,
+                    existingValue: adoptsUniqueId!,
+                    incomingValue: levelId,
+                    message: $"Level '{level.Name}' ({levelId}) sync.adopts='{adoptsUniqueId}' conflicts with another matched level or duplicate UniqueId."));
+                continue;
+            }
+
+            VerifyNoConflictingStrongIdsForStrongMatch(levelId, matches[0], existingLevels, persistedBindings, requirements);
+            matchedByIndex[i] = (matches[0], "sync.adopts");
+        }
+
+        // Pass 2: Persisted binding (ManifestLevelId -> RevitLevelUniqueId)
+        for (int i = 0; i < sortedLevels.Count; i++)
+        {
+            if (matchedByIndex.ContainsKey(i))
+            {
+                continue;
+            }
+
+            KanizuBootstrapLevel level = sortedLevels[i];
+            string levelId = level.Id.Trim();
+            List<PersistedBootstrapLevelBinding> matchingBindings = persistedBindings
+                .Where(b => string.Equals(b.ManifestLevelId?.Trim(), levelId, StringComparison.OrdinalIgnoreCase)
+                    && !string.IsNullOrWhiteSpace(b.RevitLevelUniqueId))
+                .ToList();
+
+            if (matchingBindings.Count == 0)
+            {
+                continue;
+            }
+
+            List<string> distinctTargets = matchingBindings
+                .Select(b => b.RevitLevelUniqueId.Trim())
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
+            if (distinctTargets.Count > 1)
+            {
+                requirements.Add(new BootstrapAuthorizationRequirement(
+                    "BS-LVL-BINDING-AMBIGUOUS",
+                    flagName: null,
+                    isHardBlock: true,
+                    existingValue: string.Join(", ", distinctTargets),
+                    incomingValue: levelId,
+                    message: $"Ambiguous persisted level bindings for '{levelId}': multiple Revit Level.UniqueIds ({string.Join(", ", distinctTargets)})."));
+                continue;
+            }
+
+            string targetUniqueId = distinctTargets[0];
+            ExistingBootstrapLevelSnapshot? target = existingLevels.FirstOrDefault(e =>
+                !string.IsNullOrWhiteSpace(e.UniqueId)
+                && string.Equals(e.UniqueId!.Trim(), targetUniqueId, StringComparison.Ordinal));
+            if (target is null)
+            {
+                // Bound level was deleted from Revit; fall through to lower tiers or recreate cleanly.
+                continue;
+            }
+
+            if (!claimedExistingElementIds.Add(target.ElementId))
+            {
+                requirements.Add(new BootstrapAuthorizationRequirement(
+                    "BS-LVL-BINDING-CONFLICT",
+                    flagName: null,
+                    isHardBlock: true,
+                    existingValue: targetUniqueId,
+                    incomingValue: levelId,
+                    message: $"Persisted level binding for '{levelId}' targets Revit level '{target.Name}' ({targetUniqueId}), which is already claimed by another level."));
+                continue;
+            }
+
+            VerifyNoConflictingGisLevelIdOnOtherLevel(levelId, target, existingLevels, requirements);
+            matchedByIndex[i] = (target, "persisted-binding");
+        }
+
+        // Pass 3: GIS level_id (exact unique match)
+        for (int i = 0; i < sortedLevels.Count; i++)
+        {
+            if (matchedByIndex.ContainsKey(i))
+            {
+                continue;
+            }
+
+            KanizuBootstrapLevel level = sortedLevels[i];
+            string levelId = level.Id.Trim();
+            List<ExistingBootstrapLevelSnapshot> byId = existingLevels
+                .Where(e => !string.IsNullOrWhiteSpace(e.GisLevelId)
+                    && string.Equals(e.GisLevelId!.Trim(), levelId, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+
+            if (byId.Count > 1)
+            {
+                requirements.Add(new BootstrapAuthorizationRequirement(
+                    "BS-LVL-ID-AMBIGUOUS",
+                    flagName: null,
+                    isHardBlock: true,
+                    existingValue: string.Join(", ", byId.Select(e => $"{e.Name} (#{e.ElementId})")),
+                    incomingValue: levelId,
+                    message: $"Ambiguous GIS level_id '{levelId}': {byId.Count} existing Revit levels share the same level_id."));
+                continue;
+            }
+
+            if (byId.Count == 1)
+            {
+                if (!claimedExistingElementIds.Add(byId[0].ElementId))
+                {
+                    requirements.Add(new BootstrapAuthorizationRequirement(
+                        "BS-LVL-ID-CONFLICT",
+                        flagName: null,
+                        isHardBlock: true,
+                        existingValue: byId[0].Name,
+                        incomingValue: levelId,
+                        message: $"GIS level_id '{levelId}' matched level '{byId[0].Name}' (#{byId[0].ElementId}), which is already claimed by another level."));
+                    continue;
+                }
+
+                matchedByIndex[i] = (byId[0], "gis-level-id");
+            }
+        }
+
+        // Pass 4: Unique exact name match
+        for (int i = 0; i < sortedLevels.Count; i++)
+        {
+            if (matchedByIndex.ContainsKey(i))
+            {
+                continue;
+            }
+
+            KanizuBootstrapLevel level = sortedLevels[i];
+            string levelName = level.Name.Trim();
+            List<ExistingBootstrapLevelSnapshot> byName = existingLevels
+                .Where(e => !claimedExistingElementIds.Contains(e.ElementId)
+                    && string.Equals(e.Name?.Trim(), levelName, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+
+            if (byName.Count > 1)
+            {
+                requirements.Add(new BootstrapAuthorizationRequirement(
+                    "BS-LVL-NAME-AMBIGUOUS",
+                    flagName: null,
+                    isHardBlock: true,
+                    existingValue: string.Join(", ", byName.Select(e => $"{e.Name} (#{e.ElementId})")),
+                    incomingValue: levelName,
+                    message: $"Ambiguous level name match for '{levelName}': {byName.Count} unclaimed Revit levels share this exact name."));
+                continue;
+            }
+
+            if (byName.Count == 1)
+            {
+                VerifyUnclaimedMatchHasNoOtherManifestStrongId(level.Id.Trim(), byName[0], allManifestLevelIds, requirements);
+                claimedExistingElementIds.Add(byName[0].ElementId);
+                matchedByIndex[i] = (byName[0], "exact-name");
+            }
+        }
+
+        // Pass 5: Unique elevation match within 10 mm
+        for (int i = 0; i < sortedLevels.Count; i++)
+        {
+            if (matchedByIndex.ContainsKey(i))
+            {
+                continue;
+            }
+
+            KanizuBootstrapLevel level = sortedLevels[i];
+            double internalElevationMeters = level.ElevationTpM - anchorElevationTp;
+            List<ExistingBootstrapLevelSnapshot> byElev = existingLevels
+                .Where(e => !claimedExistingElementIds.Contains(e.ElementId)
+                    && Math.Abs(e.InternalElevationMeters - internalElevationMeters) <= LevelElevationMatchToleranceMeters)
+                .ToList();
+
+            if (byElev.Count > 1)
+            {
+                requirements.Add(new BootstrapAuthorizationRequirement(
+                    "BS-LVL-ELEV-AMBIGUOUS",
+                    flagName: null,
+                    isHardBlock: true,
+                    existingValue: string.Join(", ", byElev.Select(e => $"{e.Name} ({e.InternalElevationMeters:F4} m)")),
+                    incomingValue: $"{level.Name} ({internalElevationMeters:F4} m)",
+                    message: $"Ambiguous level elevation match for '{level.Name}' ({internalElevationMeters:F4} m): {byElev.Count} unclaimed Revit levels lie within 10 mm."));
+                continue;
+            }
+
+            if (byElev.Count == 1)
+            {
+                VerifyUnclaimedMatchHasNoOtherManifestStrongId(level.Id.Trim(), byElev[0], allManifestLevelIds, requirements);
+                claimedExistingElementIds.Add(byElev[0].ElementId);
+                matchedByIndex[i] = (byElev[0], "elevation");
+            }
+        }
+
+        // Build final items & enforce P0-3 Hard Rule 5 (level metadata protection, preserving ordinal 0 as populated!).
+        List<BootstrapLevelSyncItem> items = new(sortedLevels.Count);
+        for (int i = 0; i < sortedLevels.Count; i++)
+        {
+            KanizuBootstrapLevel level = sortedLevels[i];
+            string levelId = level.Id.Trim();
+            string levelName = level.Name.Trim();
+            double internalElevationMeters = level.ElevationTpM - anchorElevationTp;
+            IReadOnlyList<string> handoverLabels = level.HandoverLabels is { Count: > 0 }
+                ? Array.AsReadOnly(level.HandoverLabels.ToArray())
+                : Array.Empty<string>();
+
+            ExistingBootstrapLevelSnapshot? matched = null;
+            string matchMethod = "create";
+            if (matchedByIndex.TryGetValue(i, out (ExistingBootstrapLevelSnapshot Level, string Method) found))
+            {
+                matched = found.Level;
+                matchMethod = found.Method;
+            }
+
+            bool writeLevelId = true;
+            bool writeShortName = true;
+            bool writeOrdinal = true;
+
+            if (matched is not null)
+            {
+                // 1. level_id
+                string existingGisLevelId = (matched.GisLevelId ?? string.Empty).Trim();
+                if (existingGisLevelId.Length == 0)
+                {
+                    writeLevelId = true;
+                }
+                else if (string.Equals(existingGisLevelId, levelId, StringComparison.OrdinalIgnoreCase))
+                {
+                    writeLevelId = false;
+                }
+                else
+                {
+                    requirements.Add(new BootstrapAuthorizationRequirement(
+                        "BS-LVL-META-ID",
+                        nameof(KanizuBootstrapSyncOptions.AllowLevelMetadataOverwrite),
+                        isHardBlock: false,
+                        existingValue: $"level '{matched.Name}' level_id='{existingGisLevelId}'",
+                        incomingValue: $"level_id='{levelId}'",
+                        message: $"Matched level '{matched.Name}' already has populated level_id '{existingGisLevelId}' (incoming: '{levelId}'). Overwriting populated level metadata requires AllowLevelMetadataOverwrite."));
+                    writeLevelId = options.AllowLevelMetadataOverwrite;
+                }
+
+                // 2. short_name
+                string existingShortName = (matched.GisShortName ?? string.Empty).Trim();
+                if (existingShortName.Length == 0)
+                {
+                    writeShortName = true;
+                }
+                else if (string.Equals(existingShortName, levelName, StringComparison.Ordinal))
+                {
+                    writeShortName = false;
+                }
+                else
+                {
+                    requirements.Add(new BootstrapAuthorizationRequirement(
+                        "BS-LVL-META-SHORTNAME",
+                        nameof(KanizuBootstrapSyncOptions.AllowLevelMetadataOverwrite),
+                        isHardBlock: false,
+                        existingValue: $"level '{matched.Name}' short_name='{existingShortName}'",
+                        incomingValue: $"short_name='{levelName}'",
+                        message: $"Matched level '{matched.Name}' already has populated short_name '{existingShortName}' (incoming: '{levelName}'). Overwriting populated level metadata requires AllowLevelMetadataOverwrite."));
+                    writeShortName = options.AllowLevelMetadataOverwrite;
+                }
+
+                // 3. ordinal (nullable int? — 0 IS populated!)
+                if (!matched.GisOrdinal.HasValue)
+                {
+                    writeOrdinal = true;
+                }
+                else if (matched.GisOrdinal.Value == level.Ordinal)
+                {
+                    writeOrdinal = false;
+                }
+                else
+                {
+                    requirements.Add(new BootstrapAuthorizationRequirement(
+                        "BS-LVL-META-ORDINAL",
+                        nameof(KanizuBootstrapSyncOptions.AllowLevelMetadataOverwrite),
+                        isHardBlock: false,
+                        existingValue: $"level '{matched.Name}' ordinal={matched.GisOrdinal.Value}",
+                        incomingValue: $"ordinal={level.Ordinal}",
+                        message: $"Matched level '{matched.Name}' already has populated ordinal {matched.GisOrdinal.Value} (incoming: {level.Ordinal}). Overwriting populated level metadata requires AllowLevelMetadataOverwrite."));
+                    writeOrdinal = options.AllowLevelMetadataOverwrite;
+                }
+            }
+
+            bool hasFloorPlan = matched is not null && matched.FloorPlanViewId.HasValue && matched.FloorPlanViewId.Value > 0;
+            string targetViewName = hasFloorPlan && !string.IsNullOrWhiteSpace(matched!.FloorPlanViewName)
+                ? matched.FloorPlanViewName!
+                : levelName;
+
+            items.Add(new BootstrapLevelSyncItem
+            {
+                LevelId = levelId,
+                Name = levelName,
+                Ordinal = level.Ordinal,
+                ElevationTpMeters = level.ElevationTpM,
+                InternalElevationMeters = internalElevationMeters,
+                FloorHeightMeters = level.FloorHeightM,
+                Action = matched is not null ? BootstrapLevelAction.ReuseExistingLevel : BootstrapLevelAction.CreateLevel,
+                MatchedLevelElementId = matched?.ElementId,
+                MatchedLevelUniqueId = matched?.UniqueId,
+                MatchMethod = matchMethod,
+                WriteGisLevelId = writeLevelId,
+                WriteGisShortName = writeShortName,
+                WriteGisOrdinal = writeOrdinal,
+                HandoverLabels = handoverLabels,
+                NeedsFloorPlanView = !hasFloorPlan,
+                MatchedFloorPlanViewId = hasFloorPlan ? matched!.FloorPlanViewId : null,
+                TargetFloorPlanViewName = targetViewName,
+            });
+        }
+
+        return items;
+    }
+
+    private static string? ResolveAdoptsTargetUniqueId(
+        KanizuBootstrapLevel level,
+        string levelId,
+        IDictionary<string, string> adoptsMap,
+        List<BootstrapAuthorizationRequirement> requirements)
+    {
+        HashSet<string> targets = new(StringComparer.Ordinal);
+        if (adoptsMap.TryGetValue(levelId, out string? byId) && !string.IsNullOrWhiteSpace(byId))
+        {
+            targets.Add(byId.Trim());
+        }
+
+        if (level.HandoverLabels is not null)
+        {
+            foreach (string label in level.HandoverLabels)
+            {
+                if (!string.IsNullOrWhiteSpace(label)
+                    && adoptsMap.TryGetValue(label.Trim(), out string? byLabel)
+                    && !string.IsNullOrWhiteSpace(byLabel))
+                {
+                    targets.Add(byLabel.Trim());
+                }
+            }
+        }
+
+        if (targets.Count > 1)
+        {
+            requirements.Add(new BootstrapAuthorizationRequirement(
+                "BS-LVL-ADOPTS-AMBIGUOUS",
+                flagName: null,
+                isHardBlock: true,
+                existingValue: string.Join(", ", targets),
+                incomingValue: levelId,
+                message: $"Level '{level.Name}' ({levelId}) has conflicting sync.adopts targets: {string.Join(", ", targets)}."));
+            return null;
+        }
+
+        return targets.FirstOrDefault();
+    }
+
+    private static void VerifyNoConflictingStrongIdsForStrongMatch(
+        string manifestLevelId,
+        ExistingBootstrapLevelSnapshot matched,
+        IReadOnlyList<ExistingBootstrapLevelSnapshot> allExisting,
+        IReadOnlyList<PersistedBootstrapLevelBinding> persistedBindings,
+        List<BootstrapAuthorizationRequirement> requirements)
+    {
+        // Reject if persisted binding for this manifestLevelId points to a DIFFERENT existing Revit level.
+        foreach (PersistedBootstrapLevelBinding binding in persistedBindings)
+        {
+            if (string.Equals(binding.ManifestLevelId?.Trim(), manifestLevelId, StringComparison.OrdinalIgnoreCase)
+                && !string.IsNullOrWhiteSpace(binding.RevitLevelUniqueId)
+                && !string.Equals(binding.RevitLevelUniqueId.Trim(), matched.UniqueId?.Trim(), StringComparison.Ordinal))
+            {
+                bool otherStillExists = allExisting.Any(e =>
+                    !string.IsNullOrWhiteSpace(e.UniqueId)
+                    && string.Equals(e.UniqueId!.Trim(), binding.RevitLevelUniqueId.Trim(), StringComparison.Ordinal));
+                if (otherStillExists)
+                {
+                    requirements.Add(new BootstrapAuthorizationRequirement(
+                        "BS-LVL-STRONG-CONFLICT",
+                        flagName: null,
+                        isHardBlock: true,
+                        existingValue: binding.RevitLevelUniqueId,
+                        incomingValue: matched.UniqueId ?? string.Empty,
+                        message: $"Conflicting strong level identifiers for '{manifestLevelId}': sync.adopts targets '{matched.UniqueId}', but persisted binding targets existing level '{binding.RevitLevelUniqueId}'."));
+                }
+            }
+        }
+
+        VerifyNoConflictingGisLevelIdOnOtherLevel(manifestLevelId, matched, allExisting, requirements);
+    }
+
+    private static void VerifyNoConflictingGisLevelIdOnOtherLevel(
+        string manifestLevelId,
+        ExistingBootstrapLevelSnapshot matched,
+        IReadOnlyList<ExistingBootstrapLevelSnapshot> allExisting,
+        List<BootstrapAuthorizationRequirement> requirements)
+    {
+        ExistingBootstrapLevelSnapshot? conflictingOther = allExisting.FirstOrDefault(e =>
+            e.ElementId != matched.ElementId
+            && !string.IsNullOrWhiteSpace(e.GisLevelId)
+            && string.Equals(e.GisLevelId!.Trim(), manifestLevelId, StringComparison.OrdinalIgnoreCase));
+        if (conflictingOther is not null)
+        {
+            requirements.Add(new BootstrapAuthorizationRequirement(
+                "BS-LVL-STRONG-CONFLICT",
+                flagName: null,
+                isHardBlock: true,
+                existingValue: $"{conflictingOther.Name} (#{conflictingOther.ElementId})",
+                incomingValue: $"{matched.Name} (#{matched.ElementId})",
+                message: $"Conflicting strong level identifiers for '{manifestLevelId}': matched level '{matched.Name}' (#{matched.ElementId}) conflicts with another level '{conflictingOther.Name}' (#{conflictingOther.ElementId}) that already carries level_id='{manifestLevelId}'."));
+        }
+    }
+
+    private static void VerifyUnclaimedMatchHasNoOtherManifestStrongId(
+        string manifestLevelId,
+        ExistingBootstrapLevelSnapshot matched,
+        HashSet<string> allManifestLevelIds,
+        List<BootstrapAuthorizationRequirement> requirements)
+    {
+        string existingGisId = (matched.GisLevelId ?? string.Empty).Trim();
+        if (existingGisId.Length > 0
+            && !string.Equals(existingGisId, manifestLevelId, StringComparison.OrdinalIgnoreCase)
+            && allManifestLevelIds.Contains(existingGisId))
+        {
+            requirements.Add(new BootstrapAuthorizationRequirement(
+                "BS-LVL-STRONG-CONFLICT",
+                flagName: null,
+                isHardBlock: true,
+                existingValue: existingGisId,
+                incomingValue: manifestLevelId,
+                message: $"Conflicting strong level identifiers: level '{matched.Name}' (#{matched.ElementId}) carries level_id='{existingGisId}' belonging to another manifest level and cannot match '{manifestLevelId}'."));
+        }
+    }
+
     private static string SanitizeFloorToken(string? levelName)
     {
         string raw = string.IsNullOrWhiteSpace(levelName) ? "FLOOR" : levelName!.Trim();
@@ -304,144 +1341,6 @@ public static class KanizuBootstrapSyncPlanner
         };
     }
 
-    private static BootstrapCoordinateSetupPlan PlanCoordinates(
-        KanizuBootstrapManifest manifest,
-        KanizuBootstrapExistingDocumentState? existingDocument,
-        List<string> warnings)
-    {
-        KanizuBootstrapCrs crs = manifest.Crs!;
-        KanizuBootstrapAnchor anchor = manifest.Anchor!;
-
-        NorthReference? parsedNorth = null;
-        if (!string.IsNullOrWhiteSpace(crs.NorthReference)
-            && NorthReferenceExtensions.TryParse(crs.NorthReference, out NorthReference nr))
-        {
-            parsedNorth = nr;
-        }
-
-        BootstrapCoordinateAction action = existingDocument is not null && existingDocument.IsGeoreferenced
-            ? BootstrapCoordinateAction.UpdateSharedCoordinates
-            : BootstrapCoordinateAction.ApplySharedCoordinates;
-
-        if (existingDocument is not null
-            && existingDocument.IsGeoreferenced
-            && existingDocument.ExistingProjectEpsg.HasValue
-            && existingDocument.ExistingProjectEpsg.Value > 0
-            && existingDocument.ExistingProjectEpsg.Value != crs.ProjectEpsg)
-        {
-            warnings.Add(
-                $"Existing document CRS EPSG:{existingDocument.ExistingProjectEpsg.Value} differs from bootstrap manifest EPSG:{crs.ProjectEpsg}; shared coordinates will be updated to EPSG:{crs.ProjectEpsg}.");
-        }
-
-        return new BootstrapCoordinateSetupPlan
-        {
-            Action = action,
-            ProjectEpsg = crs.ProjectEpsg,
-            VerticalDatumEpsg = crs.VerticalDatumEpsg,
-            NorthReference = parsedNorth,
-            CombinedScaleFactor = crs.CombinedScaleFactor,
-            MeridianConvergenceRad = crs.MeridianConvergenceRad,
-            Latitude = anchor.Latitude,
-            Longitude = anchor.Longitude,
-            EastingMeters = anchor.EastingM,
-            NorthingMeters = anchor.NorthingM,
-            ElevationTpMeters = anchor.ElevationTpM,
-            TrueNorthAngleDeg = anchor.TrueNorthAngleDeg,
-        };
-    }
-
-    private static List<BootstrapLevelSyncItem> PlanLevels(
-        KanizuBootstrapManifest manifest,
-        KanizuBootstrapExistingDocumentState? existingDocument)
-    {
-        double anchorElevationTp = manifest.Anchor!.ElevationTpM;
-        IReadOnlyList<ExistingBootstrapLevelSnapshot> existingLevels =
-            existingDocument?.ExistingLevels ?? new List<ExistingBootstrapLevelSnapshot>();
-        HashSet<long> claimedExistingIds = new();
-
-        List<KanizuBootstrapLevel> sortedLevels = manifest.Levels
-            .OrderBy(l => l.ElevationTpM)
-            .ThenBy(l => l.Ordinal)
-            .ThenBy(l => l.Name, StringComparer.OrdinalIgnoreCase)
-            .ToList();
-
-        List<BootstrapLevelSyncItem> items = new(sortedLevels.Count);
-        foreach (KanizuBootstrapLevel level in sortedLevels)
-        {
-            string levelId = level.Id.Trim();
-            string levelName = level.Name.Trim();
-            double internalElevationMeters = level.ElevationTpM - anchorElevationTp;
-
-            ExistingBootstrapLevelSnapshot? matched = MatchExistingLevel(
-                existingLevels,
-                claimedExistingIds,
-                levelId,
-                levelName,
-                internalElevationMeters);
-
-            if (matched is not null)
-            {
-                claimedExistingIds.Add(matched.ElementId);
-            }
-
-            bool hasFloorPlan = matched is not null && matched.FloorPlanViewId.HasValue && matched.FloorPlanViewId.Value > 0;
-            string targetViewName = hasFloorPlan && !string.IsNullOrWhiteSpace(matched!.FloorPlanViewName)
-                ? matched.FloorPlanViewName!
-                : levelName;
-
-            items.Add(new BootstrapLevelSyncItem
-            {
-                LevelId = levelId,
-                Name = levelName,
-                Ordinal = level.Ordinal,
-                ElevationTpMeters = level.ElevationTpM,
-                InternalElevationMeters = internalElevationMeters,
-                FloorHeightMeters = level.FloorHeightM,
-                Action = matched is not null ? BootstrapLevelAction.ReuseExistingLevel : BootstrapLevelAction.CreateLevel,
-                MatchedLevelElementId = matched?.ElementId,
-                NeedsFloorPlanView = !hasFloorPlan,
-                MatchedFloorPlanViewId = hasFloorPlan ? matched!.FloorPlanViewId : null,
-                TargetFloorPlanViewName = targetViewName,
-            });
-        }
-
-        return items;
-    }
-
-    private static ExistingBootstrapLevelSnapshot? MatchExistingLevel(
-        IReadOnlyList<ExistingBootstrapLevelSnapshot> existingLevels,
-        HashSet<long> claimedIds,
-        string levelId,
-        string levelName,
-        double internalElevationMeters)
-    {
-        // Priority 1: exact GIS level_id match
-        ExistingBootstrapLevelSnapshot? byId = existingLevels.FirstOrDefault(e =>
-            !claimedIds.Contains(e.ElementId)
-            && !string.IsNullOrWhiteSpace(e.GisLevelId)
-            && string.Equals(e.GisLevelId!.Trim(), levelId, StringComparison.OrdinalIgnoreCase));
-        if (byId is not null)
-        {
-            return byId;
-        }
-
-        // Priority 2: exact Revit level name match
-        ExistingBootstrapLevelSnapshot? byName = existingLevels.FirstOrDefault(e =>
-            !claimedIds.Contains(e.ElementId)
-            && string.Equals(e.Name?.Trim(), levelName, StringComparison.OrdinalIgnoreCase));
-        if (byName is not null)
-        {
-            return byName;
-        }
-
-        // Priority 3: close elevation match (within 10 mm)
-        return existingLevels
-            .Where(e => !claimedIds.Contains(e.ElementId)
-                && Math.Abs(e.InternalElevationMeters - internalElevationMeters) <= LevelElevationMatchToleranceMeters)
-            .OrderBy(e => Math.Abs(e.InternalElevationMeters - internalElevationMeters))
-            .FirstOrDefault();
-    }
-
     private static BootstrapLevelSyncItem? SelectSiteTargetLevel(
         IReadOnlyList<BootstrapLevelSyncItem> levels,
         KanizuBootstrapManifest manifest)
@@ -470,7 +1369,8 @@ public static class KanizuBootstrapSyncPlanner
         string dxfOutputDir,
         BootstrapLevelSyncItem? siteTargetLevel,
         KanizuBootstrapSyncOptions options,
-        KanizuBootstrapExistingDocumentState? existingDocument)
+        KanizuBootstrapExistingDocumentState? existingDocument,
+        List<string> legacyFilesForCleanup)
     {
         string dxfFileName = paths.SiteMapDxfFileName;
         string outputPath = Path.Combine(dxfOutputDir, dxfFileName);
@@ -511,9 +1411,17 @@ public static class KanizuBootstrapSyncPlanner
 
         ExistingCadLinkSnapshot? existingLink = MatchExistingCadLink(
             existingDocument?.ExistingCadLinks,
+            paths.BootstrapDirectory,
             dxfFileName,
             outputPath,
-            preferredOwnerViewId: null);
+            thisViewOnly: false,
+            preferredOwnerViewId: null,
+            out bool isLegacyMigration);
+
+        if (isLegacyMigration && existingLink is not null && !string.IsNullOrWhiteSpace(existingLink.FullPath))
+        {
+            legacyFilesForCleanup.Add(existingLink.FullPath);
+        }
 
         return new BootstrapDxfLinkPlan
         {
@@ -530,6 +1438,9 @@ public static class KanizuBootstrapSyncPlanner
             TargetLevelName = siteTargetLevel?.Name,
             TargetViewName = siteTargetLevel?.TargetFloorPlanViewName,
             ExistingCadLinkTypeId = existingLink?.CadLinkTypeId,
+            ExistingOwnerViewId = existingLink?.OwnerViewId,
+            IsMigrationFromLegacyBundleDir = isLegacyMigration,
+            LegacySourcePath = isLegacyMigration ? existingLink?.FullPath : null,
         };
     }
 
@@ -538,7 +1449,8 @@ public static class KanizuBootstrapSyncPlanner
         KanizuBootstrapResolvedPaths paths,
         string dxfOutputDir,
         KanizuBootstrapSyncOptions options,
-        KanizuBootstrapExistingDocumentState? existingDocument)
+        KanizuBootstrapExistingDocumentState? existingDocument,
+        List<string> legacyFilesForCleanup)
     {
         List<BootstrapDxfLinkPlan> plans = new();
         HashSet<string> usedFileNames = new(StringComparer.OrdinalIgnoreCase)
@@ -558,6 +1470,7 @@ public static class KanizuBootstrapSyncPlanner
 
             BootstrapDxfLinkAction action;
             ExistingCadLinkSnapshot? existingLink = null;
+            bool isLegacyMigration = false;
             if (!options.IncludeFloorGdbDxfs)
             {
                 action = BootstrapDxfLinkAction.SkipDisabled;
@@ -570,12 +1483,19 @@ public static class KanizuBootstrapSyncPlanner
             {
                 existingLink = MatchExistingCadLink(
                     existingDocument?.ExistingCadLinks,
+                    paths.BootstrapDirectory,
                     dxfFileName,
                     outputPath,
-                    preferredOwnerViewId: level.MatchedFloorPlanViewId);
+                    thisViewOnly: true,
+                    preferredOwnerViewId: level.MatchedFloorPlanViewId,
+                    out isLegacyMigration);
                 action = existingLink is not null
                     ? BootstrapDxfLinkAction.ReloadExistingLink
                     : BootstrapDxfLinkAction.CreateNewLink;
+                if (isLegacyMigration && existingLink is not null && !string.IsNullOrWhiteSpace(existingLink.FullPath))
+                {
+                    legacyFilesForCleanup.Add(existingLink.FullPath);
+                }
             }
 
             plans.Add(new BootstrapDxfLinkPlan
@@ -591,6 +1511,9 @@ public static class KanizuBootstrapSyncPlanner
                 TargetLevelName = level.Name,
                 TargetViewName = level.TargetFloorPlanViewName,
                 ExistingCadLinkTypeId = existingLink?.CadLinkTypeId,
+                ExistingOwnerViewId = existingLink?.OwnerViewId,
+                IsMigrationFromLegacyBundleDir = isLegacyMigration,
+                LegacySourcePath = isLegacyMigration ? existingLink?.FullPath : null,
             });
         }
 
@@ -664,22 +1587,19 @@ public static class KanizuBootstrapSyncPlanner
             };
         }
 
-        if (resolvedFile is null || !resolvedFile.Exists)
+        if (resolvedFile is null)
         {
-            if (resolvedFile is null)
-            {
-                warnings.Add($"Optional handover '{kind}' is not specified in kanizu-bootstrap.json; skipping.");
-            }
-
+            warnings.Add($"Optional handover '{kind}' is not specified in kanizu-bootstrap.json; skipping.");
             return new BootstrapHandoverStepPlan
             {
                 HandoverKind = kind,
                 Action = BootstrapHandoverAction.SkipMissingFile,
-                FilePath = resolvedFile?.FullPath,
+                FilePath = null,
                 UpdateExistingOnChange = true,
             };
         }
 
+        // Declared and enabled: return ExecuteImport so fail-fast preflight validates blank/missing/corrupt/unsupported handovers.
         return new BootstrapHandoverStepPlan
         {
             HandoverKind = kind,
@@ -689,49 +1609,149 @@ public static class KanizuBootstrapSyncPlanner
         };
     }
 
+    /// <summary>
+    /// Matches an existing managed CAD link by canonical original path (either external target or
+    /// legacy <c>B/dxf-ref</c>), expected filename, and owner view (P0-1).
+    /// </summary>
     private static ExistingCadLinkSnapshot? MatchExistingCadLink(
         IReadOnlyList<ExistingCadLinkSnapshot>? existingLinks,
+        string bootstrapDirectory,
         string dxfFileName,
         string expectedOutputPath,
-        long? preferredOwnerViewId)
+        bool thisViewOnly,
+        long? preferredOwnerViewId,
+        out bool isLegacyMigration)
     {
+        isLegacyMigration = false;
         if (existingLinks is null || existingLinks.Count == 0)
         {
             return null;
         }
 
-        List<ExistingCadLinkSnapshot> matches = existingLinks
-            .Where(link =>
-                string.Equals(link.FileName?.Trim(), dxfFileName, StringComparison.OrdinalIgnoreCase)
-                || string.Equals(Path.GetFileName(link.FullPath ?? string.Empty), dxfFileName, StringComparison.OrdinalIgnoreCase)
-                || string.Equals(link.FullPath?.Trim(), expectedOutputPath, StringComparison.OrdinalIgnoreCase))
-            .ToList();
+        string normalizedExpected = TryNormalizePath(expectedOutputPath);
+        string legacyExpected = TryNormalizePath(Path.Combine(
+            KanizuBootstrapDxfPathResolver.NormalizeLogicalPath(bootstrapDirectory),
+            KanizuBootstrapDxfPathResolver.LegacyBundleDxfSubdirectoryName,
+            dxfFileName));
 
-        if (matches.Count == 0)
+        List<ExistingCadLinkSnapshot> candidates = new();
+        foreach (ExistingCadLinkSnapshot link in existingLinks)
+        {
+            if (link is null)
+            {
+                continue;
+            }
+
+            if (thisViewOnly)
+            {
+                if (!link.IsViewSpecific || !preferredOwnerViewId.HasValue || link.OwnerViewId != preferredOwnerViewId.Value)
+                {
+                    continue;
+                }
+            }
+            else if (link.IsViewSpecific)
+            {
+                continue;
+            }
+
+            string linkNormalizedPath = TryNormalizePath(link.FullPath);
+            string linkFileName = !string.IsNullOrWhiteSpace(link.FileName)
+                ? link.FileName.Trim()
+                : Path.GetFileName(link.FullPath ?? string.Empty);
+
+            bool exactExternalMatch = !string.IsNullOrEmpty(linkNormalizedPath)
+                && string.Equals(linkNormalizedPath, normalizedExpected, StringComparison.OrdinalIgnoreCase);
+            bool exactLegacyMatch = !string.IsNullOrEmpty(linkNormalizedPath)
+                && string.Equals(linkNormalizedPath, legacyExpected, StringComparison.OrdinalIgnoreCase);
+            bool fileNameMatch = string.Equals(linkFileName, dxfFileName, StringComparison.OrdinalIgnoreCase);
+
+            if (exactExternalMatch || exactLegacyMatch || fileNameMatch)
+            {
+                candidates.Add(link);
+            }
+        }
+
+        if (candidates.Count == 0)
         {
             return null;
         }
 
-        if (preferredOwnerViewId.HasValue)
-        {
-            ExistingCadLinkSnapshot? viewMatch = matches.FirstOrDefault(m =>
-                m.IsViewSpecific && m.OwnerViewId == preferredOwnerViewId.Value);
-            if (viewMatch is not null)
+        // Prefer exact external path match first, then exact legacy B/dxf-ref path match, then filename match.
+        ExistingCadLinkSnapshot chosen = candidates
+            .OrderBy(c =>
             {
-                return viewMatch;
-            }
-        }
+                string p = TryNormalizePath(c.FullPath);
+                if (string.Equals(p, normalizedExpected, StringComparison.OrdinalIgnoreCase))
+                {
+                    return 0;
+                }
 
-        return matches[0];
+                if (string.Equals(p, legacyExpected, StringComparison.OrdinalIgnoreCase))
+                {
+                    return 1;
+                }
+
+                return 2;
+            })
+            .ThenBy(c => c.CadLinkTypeId)
+            .First();
+
+        isLegacyMigration = KanizuBootstrapDxfPathResolver.IsInsideLegacyBundleDxfDirectory(
+            chosen.FullPath,
+            bootstrapDirectory);
+        return chosen;
     }
 
-    private static string ResolveDxfOutputDirectory(string bootstrapDirectory, string? explicitDir)
+    private static string TryNormalizePath(string? raw)
     {
-        if (!string.IsNullOrWhiteSpace(explicitDir))
+        if (string.IsNullOrWhiteSpace(raw))
         {
-            return Path.GetFullPath(explicitDir!.Trim());
+            return string.Empty;
         }
 
-        return Path.Combine(bootstrapDirectory, "dxf-ref");
+        try
+        {
+            return KanizuBootstrapDxfPathResolver.NormalizeLogicalPath(raw!);
+        }
+        catch (Exception)
+        {
+            return raw!.Trim();
+        }
     }
+
+    private static string FormatAnchorSummary(AdoptedBootstrapAnchorSnapshot anchor) =>
+        string.Format(
+            CultureInfo.InvariantCulture,
+            "rev={0}, E={1:F4} m, N={2:F4} m, Z={3:F4} m, angle={4:F6} deg, lat={5:F8}, lon={6:F8}",
+            anchor.AnchorRevision?.ToString(CultureInfo.InvariantCulture) ?? "none",
+            anchor.EastingMeters,
+            anchor.NorthingMeters,
+            anchor.ElevationTpMeters,
+            anchor.TrueNorthAngleDeg,
+            anchor.Latitude,
+            anchor.Longitude);
+
+    private static string FormatAnchorSummary(KanizuBootstrapAnchor anchor, int? revision) =>
+        string.Format(
+            CultureInfo.InvariantCulture,
+            "rev={0}, E={1:F4} m, N={2:F4} m, Z={3:F4} m, angle={4:F6} deg, lat={5:F8}, lon={6:F8}",
+            revision?.ToString(CultureInfo.InvariantCulture) ?? "none",
+            anchor.EastingM,
+            anchor.NorthingM,
+            anchor.ElevationTpM,
+            anchor.TrueNorthAngleDeg,
+            anchor.Latitude,
+            anchor.Longitude);
+
+    private static string FormatTransformSummary(SampledSharedCoordinateTransformSnapshot transform) =>
+        string.Format(
+            CultureInfo.InvariantCulture,
+            "loc='{0}', E={1:F4} m, N={2:F4} m, Z={3:F4} m, angle={4:F6} rad, lat={5:F8}, lon={6:F8}",
+            transform.ActiveProjectLocationName,
+            transform.SurveyPointEastWestMeters,
+            transform.SurveyPointNorthSouthMeters,
+            transform.SurveyPointElevationMeters,
+            transform.TrueNorthAngleRadians,
+            transform.SiteLatitudeDeg,
+            transform.SiteLongitudeDeg);
 }

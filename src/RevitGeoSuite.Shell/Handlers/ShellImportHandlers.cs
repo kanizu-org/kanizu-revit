@@ -218,7 +218,9 @@ internal static class ShellImportWork
     public static Prepared Prepare(
         Document doc,
         ShellImportPlanRequest request,
-        StationShellDocument sourceDoc)
+        StationShellDocument sourceDoc,
+        ShellImportLinkFile? existingLinkOverride = null,
+        bool loadSidecarLinkFile = true)
     {
         List<ShellImportWarning> extraWarnings = new();
         List<VerticalImportTargetLevel> targetLevels = ReadTargetLevels(doc, out _);
@@ -344,7 +346,8 @@ internal static class ShellImportWork
         }
 
         string linkPath = ShellImportLinkFile.PathFor(request.Path);
-        ShellImportLinkFile? existingLink = TryLoadExistingLinkFile(linkPath, extraWarnings);
+        ShellImportLinkFile? existingLink = existingLinkOverride
+            ?? (loadSidecarLinkFile ? TryLoadExistingLinkFile(linkPath, extraWarnings) : null);
 
         ShellImportPlan plan = ShellImportPlanner.Plan(
             sourceDoc,
@@ -473,6 +476,17 @@ internal static class ShellImportWork
         Prepared prepared,
         ShellImportPlanRequest request)
     {
+        return Apply(doc, prepared, request, useOuterTransactionGroup: false, persistSidecarFile: true, out _);
+    }
+
+    public static ShellImportApplyResponse Apply(
+        Document doc,
+        Prepared prepared,
+        ShellImportPlanRequest request,
+        bool useOuterTransactionGroup,
+        bool persistSidecarFile,
+        out ShellImportLinkFile? updatedLinkFile)
+    {
         ShellImportPlan plan = prepared.Plan;
         List<ShellImportApplyResultItem> results = new();
         List<ShellImportWarning> warnings = new(prepared.ExtraWarnings);
@@ -511,9 +525,13 @@ internal static class ShellImportWork
 
         WarningCollector swallower = new();
 
-        using (TransactionGroup group = new(doc, "Import station shell"))
+        TransactionGroup? ownedGroup = useOuterTransactionGroup ? null : new TransactionGroup(doc, "Import station shell");
+        try
         {
-            group.Start();
+            if (ownedGroup is not null && ownedGroup.Start() != TransactionStatus.Started)
+            {
+                throw new InvalidOperationException("Revit failed to start the station shell import transaction group.");
+            }
 
             // 1. Delete previously linked elements marked for Update (and any upgraded FallbackDirectShape ticket gates).
             // Delete openings and ticket gates before walls so cascading Revit wall->door deletes never cause double-delete errors.
@@ -817,23 +835,48 @@ internal static class ShellImportWork
                 }
             }
 
-            group.Assimilate();
+            if (ownedGroup is not null)
+            {
+                TransactionStatus assimilateStatus = ownedGroup.Assimilate();
+                if (assimilateStatus != TransactionStatus.Committed)
+                {
+                    throw new InvalidOperationException(
+                        $"Revit did not assimilate the station shell import transaction group (status: {assimilateStatus}).");
+                }
+            }
+        }
+        catch
+        {
+            if (ownedGroup is not null && ownedGroup.GetStatus() == TransactionStatus.Started)
+            {
+                ownedGroup.RollBack();
+            }
+
+            throw;
+        }
+        finally
+        {
+            ownedGroup?.Dispose();
         }
 
+        updatedLinkFile = nextLink;
         string? savedLinkPath = null;
-        try
+        if (persistSidecarFile)
         {
-            nextLink.Save(prepared.LinkFilePath);
-            savedLinkPath = prepared.LinkFilePath;
-        }
-        catch (Exception ex)
-        {
-            warnings.Add(new ShellImportWarning(
-                "SH-LINK-002",
-                "shellImport.warn.linkSaveFailed",
-                string.Empty,
-                VerticalImportWarningSeverity.Warning,
-                $"Station shell was imported, but the link file could not be written: {ex.Message}"));
+            try
+            {
+                nextLink.Save(prepared.LinkFilePath);
+                savedLinkPath = prepared.LinkFilePath;
+            }
+            catch (Exception ex)
+            {
+                warnings.Add(new ShellImportWarning(
+                    "SH-LINK-002",
+                    "shellImport.warn.linkSaveFailed",
+                    string.Empty,
+                    VerticalImportWarningSeverity.Warning,
+                    $"Station shell was imported, but the link file could not be written: {ex.Message}"));
+            }
         }
 
         if (swallower.WarningCount > 0)
@@ -2406,9 +2449,29 @@ internal static class ShellImportWork
         FailureHandlingOptions options = tx.GetFailureHandlingOptions();
         options.SetFailuresPreprocessor(swallower);
         tx.SetFailureHandlingOptions(options);
-        tx.Start();
-        body();
-        tx.Commit();
+        if (tx.Start() != TransactionStatus.Started)
+        {
+            throw new InvalidOperationException($"Revit failed to start transaction '{name}'.");
+        }
+
+        try
+        {
+            body();
+            TransactionStatus status = tx.Commit();
+            if (status != TransactionStatus.Committed)
+            {
+                throw new InvalidOperationException($"Revit did not commit transaction '{name}' (status: {status}).");
+            }
+        }
+        catch
+        {
+            if (tx.GetStatus() == TransactionStatus.Started)
+            {
+                tx.RollBack();
+            }
+
+            throw;
+        }
     }
 
     private static bool IsActionable(ShellImportElementAction action) =>
