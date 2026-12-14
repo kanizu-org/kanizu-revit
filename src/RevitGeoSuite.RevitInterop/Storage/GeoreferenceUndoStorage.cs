@@ -92,6 +92,21 @@ public sealed class GeoreferenceUndoStorage
         GeoreferenceUndoSnapshotSerializer.ValidateForRestore(snapshot);
     }
 
+    public static void ValidateTargetProjectLocation(
+        GeoreferenceUndoSnapshot snapshot,
+        string? activeProjectLocationUniqueId,
+        string? activeProjectLocationName,
+        bool capturedLocationStillExists = true,
+        string? activeSiteLocationUniqueId = null)
+    {
+        GeoreferenceUndoSnapshot.ValidateTargetProjectLocation(
+            snapshot,
+            activeProjectLocationUniqueId,
+            activeProjectLocationName,
+            capturedLocationStillExists,
+            activeSiteLocationUniqueId);
+    }
+
     public static double NormalizeAngleRadians(double angleRadians)
     {
         return GeoreferenceUndoSnapshotSerializer.NormalizeAngleRadians(angleRadians);

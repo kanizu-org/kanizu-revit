@@ -148,6 +148,9 @@ public sealed class ShellImportLinkSource
 
 public sealed class ShellImportLinkModel
 {
+    [JsonProperty("modelId", NullValueHandling = NullValueHandling.Ignore)]
+    public string? ModelId { get; set; }
+
     [JsonProperty("title")]
     public string Title { get; set; } = string.Empty;
 

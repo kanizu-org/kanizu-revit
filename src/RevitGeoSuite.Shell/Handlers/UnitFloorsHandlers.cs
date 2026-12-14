@@ -262,6 +262,9 @@ internal static class UnitFloorsWork
         link.Level.Name = level.Name ?? string.Empty;
 
         List<UnitFloorsUnit> unplaced = new();
+        List<PlannedUnitFloor> createdUnits = new();
+        List<PlannedUnitFloor> failedUnits = new();
+        IReadOnlyList<HostFloorCoverage>? postCreationHosts = null;
         int created = 0;
         int deleted = 0;
         WarningSwallower swallower = new();
@@ -296,12 +299,14 @@ internal static class UnitFloorsWork
                 Floor? floor = TryCreate(doc, loops, typeId, level.Id);
                 if (floor is null)
                 {
+                    failedUnits.Add(unit);
                     unplaced.Add(new UnitFloorsUnit { Key = unit.Unit.Key, Status = "Failed", AreaSquareMetres = Math.Round(unit.Area, 2) });
                     link.Skipped.Add(new UnitFloorLinkSkipped { Key = unit.Unit.Key, Reason = "Failed" });
                     continue;
                 }
 
                 CopyOffset(unit.Host, doc, floor);
+                createdUnits.Add(unit);
                 created++;
                 link.Floors.Add(new UnitFloorLinkFloor
                 {
@@ -314,22 +319,27 @@ internal static class UnitFloorsWork
                 });
             }
 
+            // P0-3: Compute deletion eligibility strictly from the geometric union of actually created
+            // unit floors and never delete any host floor that had a unit floor fail creation.
+            postCreationHosts = UnitFloorPlanner.EvaluateDeletionEligibility(prepared.Plan, createdUnits, failedUnits);
+
             if (request.DeleteReplaced)
             {
-                foreach (HostFloorCoverage host in prepared.Plan.Hosts.Where(host => host.Replaceable))
+                foreach (HostFloorCoverage host in postCreationHosts.Where(host => host.Replaceable))
                 {
-                    ElementId id = new(host.Host.ElementId);
-                    if (doc.GetElement(id) is null)
+                    if (string.IsNullOrWhiteSpace(host.Host.UniqueId)
+                        || doc.GetElement(host.Host.UniqueId) is not Floor liveHost
+                        || !liveHost.IsValidObject)
                     {
                         continue;
                     }
 
-                    doc.Delete(id);
+                    doc.Delete(liveHost.Id);
                     deleted++;
                     link.ReplacedFloors.Add(new UnitFloorLinkReplaced
                     {
                         UniqueId = host.Host.UniqueId,
-                        ElementId = host.Host.ElementId,
+                        ElementId = liveHost.Id.Value,
                         TypeName = host.Host.TypeName,
                         CoveredShare = Math.Round(host.CoveredShare, 4),
                     });
@@ -340,6 +350,22 @@ internal static class UnitFloorsWork
             {
                 throw new InvalidOperationException("Revit did not commit the new floors.");
             }
+        }
+
+        if (postCreationHosts is not null)
+        {
+            response.Hosts = postCreationHosts
+                .OrderByDescending(host => host.UnitCount)
+                .ThenBy(host => host.Host.TypeName, StringComparer.Ordinal)
+                .Select(host => new UnitFloorsHost
+                {
+                    ElementId = host.Host.ElementId,
+                    TypeName = host.Host.TypeName,
+                    UnitCount = host.UnitCount,
+                    CoveredShare = Math.Round(host.CoveredShare, 4),
+                    Replaceable = host.Replaceable,
+                })
+                .ToArray();
         }
 
         string linkPath = UnitFloorLinkFile.PathFor(request.Path, request.Table, level.Name ?? "level");

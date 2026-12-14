@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using NetTopologySuite.Geometries;
+using NetTopologySuite.Operation.Union;
 using NtsGeometry = NetTopologySuite.Geometries.Geometry;
 using Polygon = NetTopologySuite.Geometries.Polygon;
 
@@ -221,26 +222,158 @@ public static class UnitFloorPlanner
                 : new PlannedUnitFloor(unit, UnitFloorStatus.NoHost, polygons, null, bestShare));
         }
 
-        List<Polygon> created = planned.Where(unit => unit.WillCreate).SelectMany(unit => unit.Polygons).ToList();
+        List<Polygon> plannedPolygons = planned.Where(unit => unit.WillCreate).SelectMany(unit => unit.Polygons).ToList();
         List<HostFloorCoverage> coverage = new(cleanHosts.Count);
         foreach ((HostFloorOutline host, NtsGeometry outline) in cleanHosts)
         {
             int unitCount = planned.Count(unit => ReferenceEquals(unit.Host, host));
-            double covered = 0;
-            foreach (Polygon polygon in created)
-            {
-                if (polygon.EnvelopeInternal.Intersects(outline.EnvelopeInternal))
-                {
-                    covered += SafeIntersectionArea(outline, polygon);
-                }
-            }
-
-            double hostArea = outline.Area;
-            double share = hostArea > 0 ? Math.Min(1, covered / hostArea) : 0;
+            double share = ComputeCoveredShare(outline, plannedPolygons);
             coverage.Add(new HostFloorCoverage(host, unitCount, share, share >= options.ReplaceCoverage));
         }
 
         return new UnitFloorPlan(planned, coverage);
+    }
+
+    /// <summary>
+    /// Computes host-floor deletion eligibility strictly from the geometric union of actually created
+    /// unit floors, and guarantees that any host floor with any failed unit floor (either assigned to
+    /// that host or overlapping its outline) is never eligible for deletion (P0-3).
+    /// </summary>
+    public static IReadOnlyList<HostFloorCoverage> EvaluateDeletionEligibility(
+        UnitFloorPlan plan,
+        IReadOnlyCollection<PlannedUnitFloor> createdUnits,
+        IReadOnlyCollection<PlannedUnitFloor> failedUnits,
+        UnitFloorPlanOptions? options = null)
+    {
+        if (plan is null)
+        {
+            throw new ArgumentNullException(nameof(plan));
+        }
+
+        if (createdUnits is null)
+        {
+            throw new ArgumentNullException(nameof(createdUnits));
+        }
+
+        if (failedUnits is null)
+        {
+            throw new ArgumentNullException(nameof(failedUnits));
+        }
+
+        options ??= new UnitFloorPlanOptions();
+
+        List<Polygon> createdPolygons = createdUnits
+            .Where(unit => unit is not null)
+            .SelectMany(unit => unit.Polygons)
+            .ToList();
+
+        List<HostFloorCoverage> evaluated = new(plan.Hosts.Count);
+        foreach (HostFloorCoverage hostCoverage in plan.Hosts)
+        {
+            HostFloorOutline host = hostCoverage.Host;
+            NtsGeometry outline = Clean(host.Outline);
+            int createdUnitCount = createdUnits.Count(unit =>
+                unit is not null && IsSameHost(unit.Host, host));
+
+            bool hasFailedUnit = failedUnits.Any(unit =>
+                unit is not null && AffectsHost(unit, host, outline));
+
+            double share = ComputeCoveredShare(outline, createdPolygons);
+            bool replaceable = !hasFailedUnit && share >= options.ReplaceCoverage;
+            evaluated.Add(new HostFloorCoverage(host, createdUnitCount, share, replaceable));
+        }
+
+        return evaluated;
+    }
+
+    private static bool IsSameHost(HostFloorOutline? candidate, HostFloorOutline target)
+    {
+        if (candidate is null)
+        {
+            return false;
+        }
+
+        return ReferenceEquals(candidate, target)
+            || (!string.IsNullOrWhiteSpace(candidate.UniqueId)
+                && string.Equals(candidate.UniqueId, target.UniqueId, StringComparison.Ordinal));
+    }
+
+    private static bool AffectsHost(PlannedUnitFloor unit, HostFloorOutline host, NtsGeometry cleanHostOutline)
+    {
+        if (IsSameHost(unit.Host, host))
+        {
+            return true;
+        }
+
+        if (cleanHostOutline.IsEmpty || unit.Polygons.Count == 0)
+        {
+            return false;
+        }
+
+        foreach (Polygon polygon in unit.Polygons)
+        {
+            if (polygon is not null
+                && !polygon.IsEmpty
+                && polygon.EnvelopeInternal.Intersects(cleanHostOutline.EnvelopeInternal)
+                && SafeIntersectionArea(cleanHostOutline, polygon) > 1e-6d)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static double ComputeCoveredShare(NtsGeometry hostOutline, IReadOnlyList<Polygon> coveringPolygons)
+    {
+        double hostArea = hostOutline.Area;
+        if (hostArea <= 0d || coveringPolygons.Count == 0)
+        {
+            return 0d;
+        }
+
+        List<NtsGeometry> candidates = new();
+        foreach (Polygon polygon in coveringPolygons)
+        {
+            if (polygon is not null
+                && !polygon.IsEmpty
+                && polygon.EnvelopeInternal.Intersects(hostOutline.EnvelopeInternal))
+            {
+                candidates.Add(polygon);
+            }
+        }
+
+        if (candidates.Count == 0)
+        {
+            return 0d;
+        }
+
+        NtsGeometry union = SafeUnion(candidates);
+        if (union.IsEmpty)
+        {
+            return 0d;
+        }
+
+        double covered = SafeIntersectionArea(hostOutline, union);
+        return Math.Min(1d, Math.Max(0d, covered / hostArea));
+    }
+
+    private static NtsGeometry SafeUnion(IReadOnlyList<NtsGeometry> geometries)
+    {
+        if (geometries.Count == 1)
+        {
+            return geometries[0];
+        }
+
+        try
+        {
+            return UnaryUnionOp.Union(geometries);
+        }
+        catch (TopologyException)
+        {
+            List<NtsGeometry> cleaned = geometries.Select(geometry => geometry.Buffer(0)).ToList();
+            return UnaryUnionOp.Union(cleaned);
+        }
     }
 
     /// <summary>

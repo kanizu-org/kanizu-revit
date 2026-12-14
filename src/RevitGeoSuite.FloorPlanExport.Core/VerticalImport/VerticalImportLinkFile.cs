@@ -190,6 +190,9 @@ public sealed class VerticalImportLinkSource
 
 public sealed class VerticalImportLinkModel
 {
+    [JsonProperty("modelId", NullValueHandling = NullValueHandling.Ignore)]
+    public string? ModelId { get; set; }
+
     [JsonProperty("title")]
     public string Title { get; set; } = string.Empty;
 

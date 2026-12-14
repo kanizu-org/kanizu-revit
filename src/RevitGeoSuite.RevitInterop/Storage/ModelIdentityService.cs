@@ -140,7 +140,9 @@ public sealed class ModelIdentityService
         try
         {
             transaction.Start();
-            storage.Save(handle, info);
+            // P1-1: info was just loaded from storage; pass carryForwardIdentity=false when clearing
+            // GisStationFolder so GeoProjectInfoStorage.Save does not immediately restore the old folder.
+            storage.Save(handle, info, carryForwardIdentity: folder is not null);
             if (transaction.Commit() == TransactionStatus.Committed)
             {
                 return true;

@@ -2,6 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 using Newtonsoft.Json;
 
 namespace RevitGeoSuite.CesiumHandoff;
@@ -19,6 +22,25 @@ public static class CesiumPackageFolderComposer
 {
     public static CesiumPackageManifest ComposeFromFolder(string folder, CesiumPackageBuildInputs inputs)
     {
+        CesiumPackageManifest manifest = ComposeManifest(folder, inputs, out bool isVersionFolder);
+        if (!isVersionFolder)
+        {
+            WriteManifest(folder, manifest);
+        }
+
+        return manifest;
+    }
+
+    /// <summary>
+    /// Composes the <see cref="CesiumPackageManifest"/> for <paramref name="folder"/> in memory without
+    /// modifying <c>cesium-package.json</c> on disk, preserving existing valid CRS, anchor, level map,
+    /// GIS rules, model id, and export metadata from a same-model manifest (P1-5).
+    /// </summary>
+    public static CesiumPackageManifest ComposeManifest(
+        string folder,
+        CesiumPackageBuildInputs inputs,
+        out bool isVersionFolder)
+    {
         if (string.IsNullOrWhiteSpace(folder))
         {
             throw new ArgumentException("An export folder is required.", nameof(folder));
@@ -32,6 +54,7 @@ public static class CesiumPackageFolderComposer
         string root = folder.Trim();
         if (CesiumStationFolder.IsVersionFolder(root))
         {
+            isVersionFolder = true;
             // Kanizu reads this manifest, and a version never changes once published.
             string manifestPath = Path.Combine(root, "cesium-package.json");
             if (!File.Exists(manifestPath))
@@ -43,6 +66,7 @@ public static class CesiumPackageFolderComposer
             return CesiumPackageManifestSerializer.Deserialize(File.ReadAllText(manifestPath));
         }
 
+        isVersionFolder = false;
         string? enclosingVersion = CesiumStationFolder.FindEnclosingVersionFolder(root);
         if (enclosingVersion != null)
         {
@@ -50,21 +74,21 @@ public static class CesiumPackageFolderComposer
                 $"'{root}' is inside the station version '{enclosingVersion}'. Send the version folder itself.");
         }
 
+        CesiumPackageManifest? previous = ReadPreviousManifestOfSameModel(root, inputs);
         CesiumPackageTiles? tiles = FindTiles(root);
-        CesiumPackageGis? gis = FindGis(root, inputs);
+        CesiumPackageGis? gis = FindGis(root, inputs, previous?.Gis);
         if (tiles is null && gis is null)
         {
             throw new InvalidOperationException(
                 $"'{root}' contains neither a tileset.json nor GIS artifacts (.gpkg/.shp); nothing to send.");
         }
 
-        CesiumPackageManifest? previous = ReadPreviousManifestOfSameModel(root, inputs);
         string? modelId = !string.IsNullOrWhiteSpace(previous?.Source?.ModelId)
             ? previous!.Source!.ModelId
             : inputs.ModelId;
         string? modelRole = CesiumModelRoles.Normalize(inputs.ModelRole)
             ?? CesiumModelRoles.Normalize(previous?.Source?.ModelRole);
-        var manifest = new CesiumPackageManifest
+        return new CesiumPackageManifest
         {
             PackageId = Guid.NewGuid().ToString(),
             CreatedUtc = DateTime.UtcNow,
@@ -80,23 +104,109 @@ public static class CesiumPackageFolderComposer
             {
                 Id = inputs.BuildingId,
                 Name = inputs.BuildingName,
-                Aliases = inputs.BuildingAliases is { Count: > 0 } ? inputs.BuildingAliases : null,
+                Aliases = inputs.BuildingAliases is { Count: > 0 } ? inputs.BuildingAliases : previous?.Building?.Aliases,
             },
-            Crs = CesiumPackageLayoutBuilder.CreateCrs(inputs),
-            Anchor = CesiumPackageLayoutBuilder.CreateAnchor(inputs),
+            Crs = CesiumPackageLayoutBuilder.CreateCrs(inputs) ?? previous?.Crs,
+            Anchor = CesiumPackageLayoutBuilder.CreateAnchor(inputs) ?? previous?.Anchor,
             Tiles = tiles,
             Gis = gis,
-            LevelMap = inputs.LevelMap is { Count: > 0 } ? inputs.LevelMap : null,
+            LevelMap = inputs.LevelMap is { Count: > 0 } ? inputs.LevelMap : previous?.LevelMap,
             Export = tiles is null ? null : inputs.Export ?? previous?.Export,
             ContentHash = CesiumPackageContentHasher.Compute(
                 root,
                 CesiumPackagePayloadResolver.Resolve(root, new CesiumPackageManifest { Tiles = tiles, Gis = gis })),
         };
+    }
 
-        File.WriteAllText(
-            Path.Combine(root, "cesium-package.json"),
-            CesiumPackageManifestSerializer.Serialize(manifest));
-        return manifest;
+    /// <summary>Atomically persists <paramref name="manifest"/> to <c>cesium-package.json</c> in <paramref name="folder"/>.</summary>
+    public static void WriteManifest(string folder, CesiumPackageManifest manifest)
+    {
+        if (string.IsNullOrWhiteSpace(folder))
+        {
+            throw new ArgumentException("An export folder is required.", nameof(folder));
+        }
+
+        if (manifest is null)
+        {
+            throw new ArgumentNullException(nameof(manifest));
+        }
+
+        string root = folder.Trim();
+        if (CesiumStationFolder.IsVersionFolder(root) || CesiumStationFolder.FindEnclosingVersionFolder(root) is not null)
+        {
+            throw new InvalidOperationException($"Refusing to modify manifest inside immutable station version '{root}'.");
+        }
+
+        string manifestPath = Path.Combine(root, "cesium-package.json");
+        string tempPath = Path.Combine(root, $".cesium-package.{Guid.NewGuid():N}.tmp");
+        try
+        {
+            File.WriteAllText(tempPath, CesiumPackageManifestSerializer.Serialize(manifest), new UTF8Encoding(false));
+            if (File.Exists(manifestPath))
+            {
+                File.Replace(tempPath, manifestPath, null);
+            }
+            else
+            {
+                File.Move(tempPath, manifestPath);
+            }
+        }
+        finally
+        {
+            if (File.Exists(tempPath))
+            {
+                try
+                {
+                    File.Delete(tempPath);
+                }
+                catch (IOException)
+                {
+                }
+                catch (UnauthorizedAccessException)
+                {
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Composes a manifest in memory (preserving existing CRS &amp; anchor metadata), pushes it to the
+    /// Cesium viewer without mutating <c>cesium-package.json</c> beforehand, and persists the updated
+    /// manifest ONLY after the push succeeds (P1-5).
+    /// </summary>
+    public static async Task<(CesiumPackageManifest Manifest, CesiumViewerPushResult PushResult)> PushFolderAsync(
+        string folder,
+        CesiumPackageBuildInputs inputs,
+        Func<CesiumViewerPushRequest, CancellationToken, Task<CesiumViewerPushResult>> pushAsync,
+        string viewerUrl,
+        string? token,
+        CancellationToken cancellationToken,
+        Action<CesiumPackageManifest>? validateBeforePush = null)
+    {
+        if (pushAsync is null)
+        {
+            throw new ArgumentNullException(nameof(pushAsync));
+        }
+
+        CesiumPackageManifest manifest = ComposeManifest(folder, inputs, out bool isVersionFolder);
+        validateBeforePush?.Invoke(manifest);
+
+        CesiumViewerPushResult pushResult = await pushAsync(
+            new CesiumViewerPushRequest
+            {
+                ViewerUrl = viewerUrl,
+                PackageRoot = folder,
+                Token = token,
+                ManifestOverride = isVersionFolder ? null : manifest,
+            },
+            cancellationToken).ConfigureAwait(false);
+
+        if (pushResult.Status == CesiumViewerPushStatus.Success && !isVersionFolder)
+        {
+            WriteManifest(folder, manifest);
+        }
+
+        return (manifest, pushResult);
     }
 
     /// <summary>
@@ -123,8 +233,17 @@ public static class CesiumPackageFolderComposer
         }
 
         string previousDocument = previous.Source?.DocumentKey ?? string.Empty;
-        return previousDocument.Length > 0 &&
-               string.Equals(previousDocument, inputs.DocumentKey, StringComparison.OrdinalIgnoreCase)
+        if (previousDocument.Length > 0 &&
+            string.Equals(previousDocument, inputs.DocumentKey, StringComparison.OrdinalIgnoreCase))
+        {
+            return previous;
+        }
+
+        string previousModelId = previous.Source?.ModelId?.Trim() ?? string.Empty;
+        string inputModelId = inputs.ModelId?.Trim() ?? string.Empty;
+        return previousModelId.Length > 0 &&
+               inputModelId.Length > 0 &&
+               string.Equals(previousModelId, inputModelId, StringComparison.OrdinalIgnoreCase)
             ? previous
             : null;
     }
@@ -153,7 +272,7 @@ public static class CesiumPackageFolderComposer
         };
     }
 
-    private static CesiumPackageGis? FindGis(string root, CesiumPackageBuildInputs inputs)
+    private static CesiumPackageGis? FindGis(string root, CesiumPackageBuildInputs inputs, CesiumPackageGis? previousGis)
     {
         List<string> gpkg = FindRelative(root, "*.gpkg");
         List<string> shp = FindRelative(root, "*.shp");
@@ -163,6 +282,18 @@ public static class CesiumPackageFolderComposer
             return null;
         }
 
+        Dictionary<string, List<string>> previousLayersByPath = new(StringComparer.OrdinalIgnoreCase);
+        if (previousGis?.Artifacts is { Count: > 0 })
+        {
+            foreach (CesiumPackageGisArtifact prevArtifact in previousGis.Artifacts)
+            {
+                if (!string.IsNullOrWhiteSpace(prevArtifact.Path) && prevArtifact.Layers is { Count: > 0 })
+                {
+                    previousLayersByPath[prevArtifact.Path] = prevArtifact.Layers;
+                }
+            }
+        }
+
         return new CesiumPackageGis
         {
             Format = gpkg.Count > 0 ? "geopackage" : "shapefile",
@@ -170,11 +301,13 @@ public static class CesiumPackageFolderComposer
                 .Select(path => new CesiumPackageGisArtifact
                 {
                     Path = path,
-                    Layers = inputs.GisLayers is { Count: > 0 } ? inputs.GisLayers : null,
+                    Layers = inputs.GisLayers is { Count: > 0 }
+                        ? inputs.GisLayers
+                        : (previousLayersByPath.TryGetValue(path, out List<string>? prevLayers) ? prevLayers : null),
                 })
                 .ToList(),
             PackageManifest = FindRelative(root, "package-manifest.json").FirstOrDefault(),
-            Rules = inputs.GisRules,
+            Rules = inputs.GisRules ?? previousGis?.Rules,
         };
     }
 
