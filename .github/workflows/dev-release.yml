@@ -18,13 +18,12 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: dev-release
-  cancel-in-progress: true
-
 jobs:
   build-dev-installer-2024:
     runs-on: windows-latest
+    concurrency:
+      group: dev-release-build-2024
+      cancel-in-progress: true
 
     steps:
       - name: Checkout
@@ -114,6 +113,9 @@ jobs:
 
   build-dev-installer-2027:
     runs-on: windows-latest
+    concurrency:
+      group: dev-release-build-2027
+      cancel-in-progress: true
 
     steps:
       - name: Checkout
@@ -209,6 +211,9 @@ jobs:
       - build-dev-installer-2024
       - build-dev-installer-2027
     runs-on: ubuntu-latest
+    concurrency:
+      group: dev-release-publish
+      cancel-in-progress: false
     permissions:
       contents: write
     env:
@@ -249,6 +254,7 @@ jobs:
           )
 
       - name: Publish or update rolling dev-latest pre-release
+        id: publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -275,6 +281,13 @@ jobs:
               printf '| `%s` | `%s` |\n' "$(basename "$f")" "$(sha256sum "$f" | awk '{print $1}')"
             done
           } > notes.md
+
+          main_head=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/main" --jq .object.sha)
+          if [[ "$main_head" != "$GITHUB_SHA" ]]; then
+            echo "Skipping publish: main moved to $main_head (built $GITHUB_SHA)"
+            echo "published=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
 
           # Point the rolling tag at the exact commit SHA before creating or updating the release.
           if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" >/dev/null 2>&1; then
@@ -316,8 +329,10 @@ jobs:
               --prerelease \
               --latest=false
           fi
+          echo "published=true" >> "$GITHUB_OUTPUT"
 
       - name: Confirm dev-latest state and signed Latest safety
+        if: steps.publish.outputs.published == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
