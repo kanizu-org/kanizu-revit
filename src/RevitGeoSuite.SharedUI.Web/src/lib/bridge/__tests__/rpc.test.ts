@@ -296,9 +296,12 @@ describe('rpc bridge', () => {
       AssertEqual<RpcMethods['plateau.importGround'], { request: PlateauGroundImportRequest; response: JobStarted }>,
       AssertEqual<RpcMethods['bootstrapSync.inspect'], { request: BootstrapSyncRequest; response: BootstrapSyncInspectResponse }>,
       AssertEqual<RpcMethods['bootstrapSync.run'], { request: BootstrapSyncRequest; response: BootstrapSyncRunResponse }>,
+      AssertEqual<BootstrapSyncInspectResponse['anchorRevision'], number | null | undefined>,
+      AssertEqual<BootstrapSyncInspectResponse['stationNameJa'], string | null | undefined>,
+      AssertEqual<BootstrapSyncRunResponse['failureReason'], string | null | undefined>,
       AssertEqual<'echo' extends keyof RpcMethods ? true : false, false>
-    ] = [true, true, true, true, true, true, true, true, true, true, true, true]
-    expect(_checks).toHaveLength(12)
+    ] = [true, true, true, true, true, true, true, true, true, true, true, true, true, true, true]
+    expect(_checks).toHaveLength(15)
 
     const p = request('window.resize', { direction: 'bottom-right' })
     const sent = postedMessages[0] as RpcEnvelope

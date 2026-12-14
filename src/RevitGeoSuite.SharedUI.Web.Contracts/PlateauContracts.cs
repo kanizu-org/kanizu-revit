@@ -37,7 +37,7 @@ public sealed class PlateauGroundImportRequest
     /// <summary>Selected tile IDs to read DEM surfaces from (required non-empty when <see cref="Source"/> is "local").</summary>
     public string[]? TileIds { get; set; }
 
-    /// <summary>Grid sampling spacing in metres (defaults to 5 m).</summary>
+    /// <summary>Grid sampling spacing in metres (defaults to 10 m).</summary>
     public double? GridSpacingMeters { get; set; }
 
     /// <summary>Sampling radius in metres around the anchor when <see cref="Source"/> is "online" (defaults to 600 m).</summary>

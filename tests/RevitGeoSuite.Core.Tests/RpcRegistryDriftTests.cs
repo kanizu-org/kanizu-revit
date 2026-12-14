@@ -430,6 +430,10 @@ public sealed class RpcRegistryDriftTests
             },
             bootstrapInspectJson.Properties().Select(p => p.Name).OrderBy(n => n, StringComparer.Ordinal).ToArray());
 
+        // The WebView bridge preserves explicit nulls for missing project metadata.
+        Assert.Equal(JTokenType.Null, bootstrapInspectJson["anchorRevision"]!.Type);
+        Assert.Equal(JTokenType.Null, bootstrapInspectJson["stationNameJa"]!.Type);
+
         // 6. BootstrapSyncRunResponse properties stay in exact 1-to-1 sync with KanizuBootstrapSyncResult
         string coordinatorText = File.ReadAllText(TestPaths.GetRepoPath(
             Path.Combine("src", "RevitGeoSuite.Shell", "Bootstrap", "KanizuBootstrapSyncCoordinator.cs")));

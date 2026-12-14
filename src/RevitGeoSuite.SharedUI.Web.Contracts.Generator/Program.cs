@@ -90,6 +90,12 @@ public static class Program
             string propName = ToCamelCase(prop.Name);
             string tsType = MapType(prop.PropertyType);
             bool isOptional = IsOptional(prop);
+            // The host serializes nullable properties as explicit nulls. Clients
+            // can also omit them on requests or when reading older responses.
+            if (isOptional)
+            {
+                tsType += " | null";
+            }
 
             sb.AppendLine($"  {propName}{(isOptional ? "?" : "")}: {tsType}");
         }
