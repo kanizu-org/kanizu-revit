@@ -20,8 +20,53 @@ public sealed class PlateauImportRequest
     /// <summary>"solids" (default) builds 3D DirectShapes; "dxf" imports a lightweight 2D CAD basemap.</summary>
     public string Mode { get; set; } = "solids";
 
-    /// <summary>Optional active document identity captured before starting the import.</summary>
+    /// <summary>Optional active document identity captured before starting the import. Required with <see cref="FeatureTypes"/> or <see cref="GeometryMode"/>.</summary>
     public string? DocumentId { get; set; }
+
+    /// <summary>
+    /// Local solids only: themes to build and replace, from <c>plateau.selectionContext</c> <c>featureTypes</c>.
+    /// Omit for all six. Unknown or empty explicit selections are refused with <c>PLATEAU_IMPORT_CHOICES_INVALID</c>.
+    /// </summary>
+    public string[]? FeatureTypes { get; set; }
+
+    /// <summary>
+    /// Local solids only: one of <c>plateau.selectionContext</c> <c>geometryModes</c>. Omit for
+    /// <c>LightweightExtrusion</c>. <c>LightweightMassOnRelief</c> samples local DEM without importing terrain.
+    /// </summary>
+    public string? GeometryMode { get; set; }
+}
+
+/// <summary>Payload of the <c>plateau.selectionContext</c> request.</summary>
+[TsExport]
+public sealed class PlateauSelectionContextRequest
+{
+    /// <summary>The <c>documentId</c> from <c>project.getSnapshot</c>.</summary>
+    public string DocumentId { get; set; } = string.Empty;
+}
+
+/// <summary>
+/// Response of <c>plateau.selectionContext</c>: read-only selection context for the verified project. Location
+/// values are null when unknown. Refused with a <c>PLATEAU_SELECTION_*</c> code when the project is no longer active.
+/// </summary>
+[TsExport]
+public sealed class PlateauSelectionContextResponse
+{
+    public string DocumentId { get; set; } = string.Empty;
+
+    /// <summary>WGS84 latitude of the working project base point, as PLATEAU import places it.</summary>
+    public double? Latitude { get; set; }
+
+    /// <summary>WGS84 longitude of the working project base point, as PLATEAU import places it.</summary>
+    public double? Longitude { get; set; }
+
+    /// <summary>Approximate station footprint: a GeoJSON FeatureCollection with one lon/lat Polygon, the convex hull of host floor extents.</summary>
+    public string? FootprintGeoJson { get; set; }
+
+    /// <summary>Theme codes the local solids import accepts.</summary>
+    public string[] FeatureTypes { get; set; } = Array.Empty<string>();
+
+    /// <summary>Geometry codes the local solids import accepts.</summary>
+    public string[] GeometryModes { get; set; } = Array.Empty<string>();
 }
 
 /// <summary>Payload of the <c>plateau.importGround</c> request.</summary>

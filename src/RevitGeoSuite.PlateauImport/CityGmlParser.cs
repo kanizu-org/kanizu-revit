@@ -3,6 +3,8 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Runtime.ExceptionServices;
+using System.Xml;
 using System.Xml.Linq;
 using NetTopologySuite.Geometries;
 using NetTopologySuite.Operation.Union;
@@ -22,7 +24,8 @@ public sealed class CityGmlParser
         new SupportedFeatureDescriptor(PlateauConstants.ReliefNamespace, PlateauFeatureType.Relief, "ReliefFeature", "TINRelief", "MassPointRelief", "BreaklineRelief"),
         new SupportedFeatureDescriptor(PlateauConstants.LandUseNamespace, PlateauFeatureType.LandUse, "LandUse")
     };
-    private static readonly Dictionary<XName, SupportedFeatureDescriptor> SupportedFeatureLookup = BuildSupportedFeatureLookup();
+    private static readonly Dictionary<XName, int> SupportedFeatureIndex = BuildSupportedFeatureIndex();
+    private static readonly HashSet<string> SupportedNamespaces = BuildSupportedNamespaces();
 
     private readonly ConcurrentDictionary<string, CodelistRegistry?> codelistCache =
         new ConcurrentDictionary<string, CodelistRegistry?>(StringComparer.OrdinalIgnoreCase);
@@ -40,31 +43,9 @@ public sealed class CityGmlParser
             throw new FileNotFoundException("CityGML file could not be found.", filePath);
         }
 
-        XDocument document = XDocument.Load(filePath);
-        XNamespace gml = PlateauConstants.GmlNamespace;
-        Dictionary<SupportedFeatureDescriptor, List<XElement>> matchedElements = CreateMatchedElementBuckets();
-        string envelopeSrsName = string.Empty;
-        foreach (XElement element in document.Descendants())
-        {
-            if (string.IsNullOrWhiteSpace(envelopeSrsName)
-                && element.Name == gml + "Envelope")
-            {
-                envelopeSrsName = (string?)element.Attribute("srsName") ?? string.Empty;
-            }
-
-            if (SupportedFeatureLookup.TryGetValue(element.Name, out SupportedFeatureDescriptor? descriptor))
-            {
-                matchedElements[descriptor].Add(element);
-            }
-        }
-
-        string? srsName = document.Root?.Attribute("srsName")?.Value;
-        if (string.IsNullOrWhiteSpace(srsName))
-        {
-            srsName = envelopeSrsName;
-        }
-
-        srsName ??= string.Empty;
+        using FileStream stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, FileOptions.SequentialScan);
+        string srsName = ReadSpatialReference(stream, filePath);
+        stream.Position = 0;
 
         int? epsgCode = PlateauSchemaHelper.TryExtractEpsgCode(srsName, out int parsedEpsg)
             ? parsedEpsg
@@ -74,20 +55,111 @@ public sealed class CityGmlParser
             ?? Path.GetFileNameWithoutExtension(filePath)
             ?? string.Empty;
 
+        // Only the finished features and the current supported subtree stay in memory.
+        FeatureCollector collector = new FeatureCollector();
+        using (XmlReader reader = CreateReader(stream, filePath))
+        {
+            reader.Read();
+            while (!reader.EOF)
+            {
+                if (reader.NodeType == XmlNodeType.Element
+                    && SupportedNamespaces.Contains(reader.NamespaceURI)
+                    && SupportedFeatureIndex.ContainsKey(XName.Get(reader.LocalName, reader.NamespaceURI)))
+                {
+                    XElement featureElement = (XElement)XNode.ReadFrom(reader);
+                    ParseFeatureSubtree(featureElement, filePath, tileId, epsgCode, collector);
+                    continue;
+                }
+
+                reader.Read();
+            }
+        }
+
+        List<PlateauContextFeature> features = collector.Complete(out HashSet<PlateauFeatureType> rejected);
+        return new PlateauCityModel
+        {
+            SourcePath = filePath,
+            SrsName = PlateauSchemaHelper.NormalizeSrsName(srsName),
+            EpsgCode = epsgCode,
+            FileTileId = PlateauSchemaHelper.TryExtractTileIdFromPath(filePath),
+            RejectedFeatureTypes = rejected,
+            Features = features
+        };
+    }
+
+    // Same reader settings as XDocument.Load(string).
+    private static XmlReader CreateReader(Stream stream, string filePath)
+    {
+        XmlReaderSettings settings = new XmlReaderSettings
+        {
+            IgnoreWhitespace = true,
+            DtdProcessing = DtdProcessing.Parse,
+            MaxCharactersFromEntities = 10_000_000L,
+            CloseInput = false
+        };
+        return XmlReader.Create(stream, settings, filePath);
+    }
+
+    // The root srsName wins; otherwise the first envelope with a nonblank srsName,
+    // wherever it is in the document.
+    private static string ReadSpatialReference(Stream stream, string filePath)
+    {
+        using XmlReader reader = CreateReader(stream, filePath);
+        reader.MoveToContent();
+        string? rootSrsName = reader.NodeType == XmlNodeType.Element ? reader.GetAttribute("srsName", string.Empty) : null;
+        if (!string.IsNullOrWhiteSpace(rootSrsName))
+        {
+            return rootSrsName!;
+        }
+
+        string envelopeSrsName = string.Empty;
+        do
+        {
+            if (reader.NodeType == XmlNodeType.Element
+                && reader.LocalName == "Envelope"
+                && reader.NamespaceURI == PlateauConstants.GmlNamespace.NamespaceName)
+            {
+                envelopeSrsName = reader.GetAttribute("srsName", string.Empty) ?? string.Empty;
+                if (!string.IsNullOrWhiteSpace(envelopeSrsName))
+                {
+                    break;
+                }
+            }
+        }
+        while (reader.Read());
+
+        return envelopeSrsName;
+    }
+
+    // Parses one outermost supported feature and every supported feature nested in it.
+    // Features are bucketed by descriptor so the result keeps whole-document order.
+    private void ParseFeatureSubtree(XElement subtreeRoot, string filePath, string tileId, int? epsgCode, FeatureCollector collector)
+    {
+        XNamespace gml = PlateauConstants.GmlNamespace;
+        List<(XElement Element, int Ordinal)>?[] matchedElements = new List<(XElement, int)>?[SupportedFeatures.Length];
+        foreach (XElement element in subtreeRoot.DescendantsAndSelf())
+        {
+            if (SupportedFeatureIndex.TryGetValue(element.Name, out int index))
+            {
+                (matchedElements[index] ??= new List<(XElement, int)>()).Add((element, collector.NextOrdinal()));
+            }
+        }
+
         Dictionary<XElement, RoadChildSummary> roadChildSummaries = new Dictionary<XElement, RoadChildSummary>();
-        HashSet<PlateauFeatureType> rejected = new HashSet<PlateauFeatureType>();
         HashSet<XElement> consumedSidewalkAreas = new HashSet<XElement>();
-        List<PlateauContextFeature> features = new List<PlateauContextFeature>();
         for (int descriptorIndex = 0; descriptorIndex < SupportedFeatures.Length; descriptorIndex++)
         {
-            SupportedFeatureDescriptor descriptor = SupportedFeatures[descriptorIndex];
-            List<XElement> elements = matchedElements[descriptor];
+            List<(XElement Element, int Ordinal)>? elements = matchedElements[descriptorIndex];
+            if (elements is null)
+            {
+                continue;
+            }
 
+            SupportedFeatureDescriptor descriptor = SupportedFeatures[descriptorIndex];
             if (descriptor.FeatureType == PlateauFeatureType.Road)
             {
-                for (int elementIndex = 0; elementIndex < elements.Count; elementIndex++)
+                foreach ((XElement element, int ordinal) in elements)
                 {
-                    XElement element = elements[elementIndex];
                     if (!string.Equals(element.Name.LocalName, "Road", StringComparison.OrdinalIgnoreCase))
                     {
                         continue;
@@ -98,13 +170,13 @@ public sealed class CityGmlParser
                         continue;
                     }
 
-                    AppendFeatures(features, ParseRoadSidewalkGroup(element, descriptor.Namespace, gml, filePath, tileId, epsgCode, consumedSidewalkAreas, rejected));
+                    collector.Add(descriptorIndex, FeatureCollector.SidewalkGroupPhase, ordinal,
+                        rejected => ParseRoadSidewalkGroup(element, descriptor.Namespace, gml, filePath, tileId, epsgCode, consumedSidewalkAreas, rejected));
                 }
             }
 
-            for (int elementIndex = 0; elementIndex < elements.Count; elementIndex++)
+            foreach ((XElement element, int ordinal) in elements)
             {
-                XElement element = elements[elementIndex];
                 if (consumedSidewalkAreas.Contains(element))
                 {
                     continue;
@@ -115,22 +187,15 @@ public sealed class CityGmlParser
                     continue;
                 }
 
-                var parsed = ParseFeatures(element, descriptor.FeatureType, gml, filePath, tileId, epsgCode, rejected);
-                // A road with only vertical curb faces can parse but emit nothing.
-                if (parsed.Count == 0) rejected.Add(descriptor.FeatureType);
-                AppendFeatures(features, parsed);
+                collector.Add(descriptorIndex, FeatureCollector.FeaturePhase, ordinal, rejected =>
+                {
+                    var parsed = ParseFeatures(element, descriptor.FeatureType, gml, filePath, tileId, epsgCode, rejected);
+                    // A road with only vertical curb faces can parse but emit nothing.
+                    if (parsed.Count == 0) rejected.Add(descriptor.FeatureType);
+                    return parsed;
+                });
             }
         }
-
-        return new PlateauCityModel
-        {
-            SourcePath = filePath,
-            SrsName = PlateauSchemaHelper.NormalizeSrsName(srsName),
-            EpsgCode = epsgCode,
-            FileTileId = PlateauSchemaHelper.TryExtractTileIdFromPath(filePath),
-            RejectedFeatureTypes = rejected,
-            Features = features
-        };
     }
 
     private static bool ShouldSkipFeatureElement(
@@ -1562,38 +1627,121 @@ public sealed class CityGmlParser
         }
     }
 
-    private static void AppendFeatures(ICollection<PlateauContextFeature> features, IReadOnlyCollection<PlateauContextFeature> parsedFeatures)
+    private static Dictionary<XName, int> BuildSupportedFeatureIndex()
     {
-        foreach (PlateauContextFeature feature in parsedFeatures)
-        {
-            features.Add(feature);
-        }
-    }
-
-    private static Dictionary<SupportedFeatureDescriptor, List<XElement>> CreateMatchedElementBuckets()
-    {
-        Dictionary<SupportedFeatureDescriptor, List<XElement>> buckets = new Dictionary<SupportedFeatureDescriptor, List<XElement>>(SupportedFeatures.Length);
-        for (int index = 0; index < SupportedFeatures.Length; index++)
-        {
-            buckets[SupportedFeatures[index]] = new List<XElement>();
-        }
-
-        return buckets;
-    }
-
-    private static Dictionary<XName, SupportedFeatureDescriptor> BuildSupportedFeatureLookup()
-    {
-        Dictionary<XName, SupportedFeatureDescriptor> lookup = new Dictionary<XName, SupportedFeatureDescriptor>();
+        Dictionary<XName, int> lookup = new Dictionary<XName, int>();
         for (int descriptorIndex = 0; descriptorIndex < SupportedFeatures.Length; descriptorIndex++)
         {
             SupportedFeatureDescriptor descriptor = SupportedFeatures[descriptorIndex];
             foreach (string localName in descriptor.LocalNames)
             {
-                lookup[descriptor.Namespace + localName] = descriptor;
+                lookup[descriptor.Namespace + localName] = descriptorIndex;
             }
         }
 
         return lookup;
+    }
+
+    private static HashSet<string> BuildSupportedNamespaces()
+    {
+        HashSet<string> namespaces = new HashSet<string>(StringComparer.Ordinal);
+        foreach (SupportedFeatureDescriptor descriptor in SupportedFeatures)
+        {
+            namespaces.Add(descriptor.Namespace.NamespaceName);
+        }
+
+        return namespaces;
+    }
+
+    // Reproduces the whole-document processing order: descriptors in order, and within
+    // the road descriptor every grouped sidewalk before the road elements themselves.
+    // That order fixes the feature order, the rejected kinds' order (it orders
+    // ContextGeometryBuilder's warnings) and which parse failure is reported. A failure
+    // is rethrown only after the whole file has been read, so an XML error still wins.
+    private sealed class FeatureCollector
+    {
+        public const int SidewalkGroupPhase = 0;
+        public const int FeaturePhase = 1;
+
+        private readonly List<PlateauContextFeature>?[] buckets = new List<PlateauContextFeature>?[SupportedFeatures.Length * 2];
+        private readonly HashSet<PlateauFeatureType> itemRejected = new HashSet<PlateauFeatureType>();
+        private readonly Dictionary<PlateauFeatureType, (int Bucket, int Ordinal, int Sequence)> firstRejection =
+            new Dictionary<PlateauFeatureType, (int, int, int)>();
+        private int nextOrdinal;
+        private (int Bucket, int Ordinal) failureKey;
+        private ExceptionDispatchInfo? failure;
+
+        public int NextOrdinal() => nextOrdinal++;
+
+        public void Add(
+            int descriptorIndex,
+            int phase,
+            int ordinal,
+            Func<ISet<PlateauFeatureType>, IReadOnlyCollection<PlateauContextFeature>> parse)
+        {
+            int bucket = (descriptorIndex * 2) + phase;
+            if (failure is not null
+                && (bucket > failureKey.Bucket || (bucket == failureKey.Bucket && ordinal > failureKey.Ordinal)))
+            {
+                return;
+            }
+
+            itemRejected.Clear();
+            try
+            {
+                IReadOnlyCollection<PlateauContextFeature> parsed = parse(itemRejected);
+                if (parsed.Count > 0)
+                {
+                    (buckets[bucket] ??= new List<PlateauContextFeature>()).AddRange(parsed);
+                }
+            }
+            catch (Exception ex)
+            {
+                failure = ExceptionDispatchInfo.Capture(ex);
+                failureKey = (bucket, ordinal);
+                return;
+            }
+
+            int sequence = 0;
+            foreach (PlateauFeatureType kind in itemRejected)
+            {
+                (int Bucket, int Ordinal, int Sequence) key = (bucket, ordinal, sequence++);
+                if (!firstRejection.TryGetValue(kind, out var existing) || key.CompareTo(existing) < 0)
+                {
+                    firstRejection[kind] = key;
+                }
+            }
+        }
+
+        public List<PlateauContextFeature> Complete(out HashSet<PlateauFeatureType> rejected)
+        {
+            failure?.Throw();
+            List<KeyValuePair<PlateauFeatureType, (int Bucket, int Ordinal, int Sequence)>> rejections =
+                new List<KeyValuePair<PlateauFeatureType, (int, int, int)>>(firstRejection);
+            rejections.Sort((left, right) => left.Value.CompareTo(right.Value));
+            rejected = new HashSet<PlateauFeatureType>();
+            foreach (var rejection in rejections)
+            {
+                rejected.Add(rejection.Key);
+            }
+
+            int count = 0;
+            foreach (List<PlateauContextFeature>? bucket in buckets)
+            {
+                count += bucket?.Count ?? 0;
+            }
+
+            List<PlateauContextFeature> features = new List<PlateauContextFeature>(count);
+            foreach (List<PlateauContextFeature>? bucket in buckets)
+            {
+                if (bucket is not null)
+                {
+                    features.AddRange(bucket);
+                }
+            }
+
+            return features;
+        }
     }
 
     private static RoadChildSummary GetRoadChildSummary(

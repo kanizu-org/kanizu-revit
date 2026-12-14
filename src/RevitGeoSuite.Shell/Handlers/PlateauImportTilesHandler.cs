@@ -40,7 +40,55 @@ public sealed class PlateauImportTilesHandler : IRpcHandler
         string path,
         Action<PlateauScanProgress>? progress,
         IReadOnlyCollection<string> selectedTileIds) =>
-        new PlateauFolderScanService(new CityGmlParser()).ScanFolder(path, progress, selectedTileIds, ContextTypes);
+        ScanLocalContextFolder(path, progress, selectedTileIds, ContextTypes);
+
+    private static PlateauFolderScanResult ScanLocalContextFolder(
+        string path,
+        Action<PlateauScanProgress>? progress,
+        IReadOnlyCollection<string> selectedTileIds,
+        IReadOnlyCollection<PlateauFeatureType> featureTypes) =>
+        new PlateauFolderScanService(new CityGmlParser()).ScanFolder(path, progress, selectedTileIds, featureTypes);
+
+    /// <summary>
+    /// Plan and replace only the chosen themes. Mass on relief also needs the DEM as a sample source.
+    /// </summary>
+    internal static ContextImportPlan PlanLocalImport(
+        string path,
+        IReadOnlyCollection<string> tileIds,
+        PlateauLocalImportChoices choices,
+        PlateauImportReferenceContext referenceContext,
+        ICoordinateTransformer transformer,
+        Action<PlateauScanProgress>? progress,
+        Action? scanned = null)
+    {
+        // Refresh must see the same mixed files as an all-theme import. A building can live in a
+        // transport file, and missing it here could remove the existing building during replacement.
+        var scanTypes = choices.ScanTypes.Contains(PlateauFeatureType.Relief)
+            ? (PlateauFeatureType[])Enum.GetValues(typeof(PlateauFeatureType))
+            : ContextTypes;
+        PlateauFolderScanResult scanResult = ScanLocalContextFolder(path, progress, tileIds, scanTypes)
+            .ForFeatureTypes(choices.ScanTypes);
+        scanned?.Invoke();
+        return new ContextGeometryBuilder(transformer).BuildPlan(
+            scanResult,
+            referenceContext,
+            selectedFeatureTypes: choices.FeatureTypes,
+            selectedTileIds: tileIds,
+            choices.GeometryMode);
+    }
+
+    /// <summary>The working project base point every PLATEAU placement and selection reads. API thread only.</summary>
+    internal static PlateauImportReferenceContext? ResolveReference(
+        Document doc,
+        ICoordinateTransformer transformer,
+        ModuleStateStorage moduleStateStore)
+    {
+        var geoStore = new GeoProjectInfoStorage();
+        var currentState = new ProjectLocationReader(geoStore, moduleStateStore: moduleStateStore).Read(doc);
+        var info = geoStore.Load(new RevitDocumentHandle(doc));
+        var resolver = new PlateauImportReferenceResolver(transformer, new RevitPlateauImportLocalBasisProvider(doc));
+        return resolver.Resolve(currentState, info, PlateauImportReferenceSource.WorkingProjectBasePoint);
+    }
 
     public Task<object?> HandleAsync(object? payload)
     {
@@ -60,6 +108,9 @@ public sealed class PlateauImportTilesHandler : IRpcHandler
             throw new InvalidOperationException("At least one tile ID is required.");
         }
 
+        // Refuse unknown or empty choices before any job starts or the model is touched.
+        PlateauLocalImportChoices choices = PlateauLocalImportChoices.Parse(jobj);
+
         string jobId = jobs.Start(async (ct, progress) =>
         {
             var transformer = new CoordinateTransformer(new CrsRegistry());
@@ -69,15 +120,9 @@ public sealed class PlateauImportTilesHandler : IRpcHandler
             progress.Report(new JobProgress { Phase = "preparing", Percent = 0, Message = "Resolving georeference…" });
             ImportPrep prep = await RevitContext.Instance.InvokeWithExpectedDocumentAsync(requestedDocumentId, "PLATEAU import", doc =>
             {
-                var geoStore = new GeoProjectInfoStorage();
                 var moduleStateStore = new ModuleStateStorage();
-                var reader = new ProjectLocationReader(geoStore, moduleStateStore: moduleStateStore);
-                var currentState = reader.Read(doc);
-                var handle = new RevitDocumentHandle(doc);
-                var info = geoStore.Load(handle);
-                var resolver = new PlateauImportReferenceResolver(transformer, new RevitPlateauImportLocalBasisProvider(doc));
-                var referenceContext = resolver.Resolve(currentState, info, PlateauImportReferenceSource.WorkingProjectBasePoint);
-                var existingState = new PlateauImportStateService(moduleStateStore).Load(handle);
+                var referenceContext = ResolveReference(doc, transformer, moduleStateStore);
+                var existingState = new PlateauImportStateService(moduleStateStore).Load(new RevitDocumentHandle(doc));
                 return new ImportPrep(referenceContext, existingState, DocumentIdentity.Create(doc), doc);
             }).ConfigureAwait(false);
 
@@ -93,8 +138,12 @@ public sealed class PlateauImportTilesHandler : IRpcHandler
             //    selected tiles' files are parsed, so parse memory scales with the selection instead
             //    of the whole municipality — parsing everything is what crashed large 3D imports.
             progress.Report(new JobProgress { Phase = "scanning", Percent = 10, Message = "Scanning folder…" });
-            var scanResult = ScanLocalContextFolder(
+            ContextImportPlan plan = PlanLocalImport(
                 path!,
+                tileIds,
+                choices,
+                prep.ReferenceContext,
+                transformer,
                 p =>
                 {
                     ct.ThrowIfCancellationRequested();
@@ -107,16 +156,11 @@ public sealed class PlateauImportTilesHandler : IRpcHandler
                         Message = p.CurrentFileName
                     });
                 },
-                selectedTileIds: tileIds);
-
-            ct.ThrowIfCancellationRequested();
-            progress.Report(new JobProgress { Phase = "building", Percent = 65, Message = "Building geometry…" });
-            ContextImportPlan plan = new ContextGeometryBuilder(transformer).BuildPlan(
-                scanResult,
-                prep.ReferenceContext,
-                selectedFeatureTypes: ContextTypes,
-                selectedTileIds: tileIds,
-                PlateauGeometryImportMode.LightweightExtrusion);
+                scanned: () =>
+                {
+                    ct.ThrowIfCancellationRequested();
+                    progress.Report(new JobProgress { Phase = "building", Percent = 65, Message = "Building geometry…" });
+                });
 
             ct.ThrowIfCancellationRequested();
 

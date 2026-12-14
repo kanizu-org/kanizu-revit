@@ -57,6 +57,13 @@ function reply(req: RpcEnvelope, payload: unknown): void {
   messageHandlers.forEach((handler) => handler(event))
 }
 
+function replyError(req: RpcEnvelope, code: string, message: string): void {
+  const event = new MessageEvent('message', {
+    data: { kind: 'res', id: req.id, method: req.method, error: { code, message } } satisfies RpcEnvelope
+  })
+  messageHandlers.forEach((handler) => handler(event))
+}
+
 function emitEvent(method: string, payload: unknown): void {
   const event = new MessageEvent('message', {
     data: { kind: 'evt', method, payload } satisfies RpcEnvelope
@@ -151,7 +158,9 @@ function sampleInspect(mode: 'template' | 'project', prepared = false) {
   const failCount = applicableCount - passCount
 
   return {
+    documentKey: 'path:D:\\TEMPLATES\\KANIZUSTATIONMASTER2024.RTE',
     documentTitle: 'KanizuStationMaster2024.rte',
+    reviewStamp: 'stamp-a1' as string | null | undefined,
     standardVersion: 2,
     modelVersion: prepared ? '2' : '',
     exportSummary: prepared ? 'Kanizu GIS standard 2: current.' : 'Kanizu GIS standard: not set up.',
@@ -662,7 +671,7 @@ describe('GisStandardRoute readiness checklist & Prepare Template', () => {
       repairButtons(target).find((btn) => /Reset to standard/.test(btn.textContent ?? ''))!.click()
       await flush()
       const resetReq = sent('gisStandard.resetFloorType')[0]
-      expect(resetReq.payload).toEqual({ floorTypeId: 11 })
+      expect(resetReq.payload).toEqual({ floorTypeId: 11, reviewStamp: 'stamp-a1' })
 
       emitEvent('document.changed', { documentId: 'doc-b', documentTitle: 'ModelB.rvt' })
       await flush()
@@ -820,5 +829,125 @@ describe('GisStandardRoute readiness checklist & Prepare Template', () => {
 
     expect(target.textContent).toContain('Set up model applied')
     expect(target.textContent).not.toContain('Schedules and view template created')
+  })
+  describe('review stamp: a repair applies only to the check it was chosen in', () => {
+    const STALE = 'GIS_STANDARD_REVIEW_STALE'
+    const staleText = 'The model changed after it was checked, or another model is active now. Nothing was changed. Press Check again, review the preview, then apply it again.'
+    const withFix = (stamp: string | null | undefined) => ({
+      ...sampleInspect('project', false),
+      reviewStamp: stamp,
+      setupLines: ['Bind parameter gis_category'],
+      findings: [{ severity: 'error', topic: 'floor types', message: 'Changed category', elementIds: [11], fix: 'resetFloorType', fixTargetId: 11 }],
+      proposals: [
+        { floorTypeId: 10, floorTypeName: '1F 床', floorCount: 4, standardTypeName: 'j ラチ内コンコース_床', gisCategory: 'walkway', gisRestriction: 'rachi_nai', material: 'GIS_ラチ内コンコース', reason: 'words', newName: '' }
+      ]
+    })
+    const button = (target: HTMLElement, name: RegExp) =>
+      Array.from(target.querySelectorAll<HTMLButtonElement>('button')).find((btn) => name.test(btn.textContent ?? ''))
+    const repairs = () => postedMessages.filter((message) => /^gisStandard\.(setup|prepareTemplate|fixFloorTypes|resetFloorType)$/.test(message.method))
+
+    it.each([
+      ['prepareTemplate', /Create 1 schedule and the view template/, { documentKey: 'path:D:\\TEMPLATES\\KANIZUSTATIONMASTER2024.RTE', reviewStamp: 'stamp-a1' }],
+      ['fixFloorTypes', /Apply to 1 type/, { accepted: [{ floorTypeId: 10, standardTypeName: 'j ラチ内コンコース_床' }], reviewStamp: 'stamp-a1' }],
+      ['resetFloorType', /Reset to standard/, { floorTypeId: 11, reviewStamp: 'stamp-a1' }]
+    ])('echoes the stamp of the check shown on %s', async (method, name, payload) => {
+      const { target, flush } = await openChecked(withFix('stamp-a1'))
+
+      button(target, name)!.click()
+      await flush()
+
+      expect(repairs().map((message) => message.method)).toEqual([`gisStandard.${method}`])
+      expect(sent(`gisStandard.${method}`)[0].payload).toEqual(payload)
+    })
+
+    it('echoes the stamp on Set up model', async () => {
+      const payload = { ...sampleInspect('project', false), reviewStamp: 'stamp-a1' }
+      payload.readiness.prepareTemplateLines = []
+      payload.setupLines = ['Bind parameter gis_category']
+      const { target, flush } = await openChecked(payload)
+
+      button(target, /Apply 1 change/)!.click()
+      await flush()
+
+      expect(sent('gisStandard.setup')[0].payload).toEqual({ reviewStamp: 'stamp-a1' })
+    })
+
+    it('shows a stale refusal with Check again, keeps the preview and does not read the model by itself', async () => {
+      const { target, flush } = await openChecked(withFix('stamp-a1'))
+
+      button(target, /Reset to standard/)!.click()
+      await flush()
+      replyError(sent('gisStandard.resetFloorType')[0], STALE, staleText)
+      await flush()
+
+      expect(target.textContent).toContain('Press Check again')
+      expect(target.textContent).toContain('Changed category')
+      expect(target.textContent).not.toContain('Floor type reset to the standard')
+      expect(sent('gisStandard.inspect')).toHaveLength(1)
+
+      // Only the user's Check again reads the model, and the next repair carries the new check's stamp.
+      headerButton(target, /Check again/)!.click()
+      await flush()
+      expect(sent('gisStandard.inspect')).toHaveLength(2)
+      reply(sent('gisStandard.inspect')[1], withFix('stamp-a2'))
+      await flush()
+      expect(target.textContent).not.toContain('Press Check again')
+
+      button(target, /Reset to standard/)!.click()
+      await flush()
+      expect(sent('gisStandard.resetFloorType')[1].payload).toEqual({ floorTypeId: 11, reviewStamp: 'stamp-a2' })
+    })
+
+    it('falls back to the localized stale text when the host sends none', async () => {
+      const { target, flush } = await openChecked(withFix('stamp-a1'))
+
+      button(target, /Apply to 1 type/)!.click()
+      await flush()
+      replyError(sent('gisStandard.fixFloorTypes')[0], STALE, '')
+      await flush()
+
+      expect(target.textContent).toContain(staleText)
+      expect(sent('gisStandard.inspect')).toHaveLength(1)
+    })
+
+    it('still reads the model again after any other failure, as before', async () => {
+      const { target, flush } = await openChecked(withFix('stamp-a1'))
+
+      button(target, /Reset to standard/)!.click()
+      await flush()
+      replyError(sent('gisStandard.resetFloorType')[0], 'HANDLER_ERROR', 'Open an editable project model to change it.')
+      await flush()
+
+      expect(sent('gisStandard.inspect')).toHaveLength(2)
+    })
+
+    it('after switching A to B and back to A, offers no repair until Check again and then uses the new stamp', async () => {
+      const { target, flush } = await openChecked(withFix('stamp-a1'))
+
+      emitEvent('document.changed', { documentId: 'doc-b', documentTitle: 'ModelB.rvt' })
+      await flush()
+      emitEvent('document.changed', { documentId: 'doc-a', documentTitle: 'ModelA.rvt' })
+      await flush()
+
+      expect(button(target, /Reset to standard|Apply to 1 type|Apply \d+ change|Create 1 schedule and the view template/)).toBeUndefined()
+      expect(sent('gisStandard.inspect')).toHaveLength(1)
+
+      reply(await pressCheckModel(target, flush), withFix('stamp-a3'))
+      await flush()
+      button(target, /Apply to 1 type/)!.click()
+      await flush()
+
+      expect(repairs()).toHaveLength(1)
+      expect((sent('gisStandard.fixFloorTypes')[0].payload as { reviewStamp: string }).reviewStamp).toBe('stamp-a3')
+    })
+
+    it('sends no stamp it was not given, so the host refuses a check from an older host', async () => {
+      const { target, flush } = await openChecked(withFix(undefined))
+
+      button(target, /Reset to standard/)!.click()
+      await flush()
+
+      expect(sent('gisStandard.resetFloorType')[0].payload).toEqual({ floorTypeId: 11, reviewStamp: null })
+    })
   })
 })

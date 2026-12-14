@@ -27,7 +27,7 @@ public sealed class PlateauImportReferenceResolver
             throw new ArgumentNullException(nameof(currentState));
         }
 
-        if (info?.ProjectCrs is null || info.Origin is null)
+        if (!currentState.IsSupportedDocument || info?.ProjectCrs is null || info.Origin is null)
         {
             return null;
         }

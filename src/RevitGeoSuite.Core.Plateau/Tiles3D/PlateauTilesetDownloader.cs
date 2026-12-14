@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Runtime.ExceptionServices;
 using System.Threading;
 using System.Threading.Tasks;
 using RevitGeoSuite.Core.Mesh;
@@ -26,6 +27,8 @@ public sealed class PlateauTilesetDownloadProgress
 
 public sealed class PlateauTilesetDownloader
 {
+    internal const int MaxConcurrentLeafReads = 4;
+
     private readonly IPlateauHttpClient http;
     private readonly TilesetWalker walker;
     private readonly GltfMeshDecoder meshDecoder;
@@ -90,32 +93,13 @@ public sealed class PlateauTilesetDownloader
                 .ToArray();
         }
 
-        Dictionary<string, PlateauTilesetFeatureBuilder> byId = new(StringComparer.Ordinal);
-        JapanMeshCalculator meshCalculator = new JapanMeshCalculator();
         HashSet<string> emptySelectedMeshIds = new HashSet<string>(StringComparer.Ordinal);
-
-        for (int i = 0; i < leaves.Count; i++)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            TilesetLeaf leaf = leaves[i];
-            progress?.Report(new PlateauTilesetDownloadProgress(i, leaves.Count, leaf.B3dmUrl.AbsoluteUri));
-
-            var meshes = await ReadMeshesAsync(datasetFolder, leaf.B3dmUrl, cancellationToken).ConfigureAwait(false);
-            if (meshes is null) continue;
-            ProjectFeatures(leaf.Id, leaf.Transform, meshes, emptySelectedMeshIds, meshCalculator, byId);
-        }
-
-        progress?.Report(new PlateauTilesetDownloadProgress(leaves.Count, leaves.Count, "completed"));
-
-        List<PlateauTilesetFeature> features = new(byId.Count);
-        foreach (var pair in byId)
-        {
-            features.Add(new PlateauTilesetFeature(
-                pair.Key,
-                pair.Value.Attributes,
-                pair.Value.Triangles,
-                pair.Value.GridId ?? pair.Value.FallbackLeafId));
-        }
+        List<PlateauTilesetFeature> features = await DownloadLeavesAsync(
+            leaves,
+            datasetFolder,
+            emptySelectedMeshIds,
+            progress,
+            cancellationToken).ConfigureAwait(false);
         return new PlateauTilesetModel(tilesetUrl.AbsoluteUri, sourceLabel, null, null, null, features);
     }
 
@@ -161,24 +145,169 @@ public sealed class PlateauTilesetDownloader
             leaves = leaves.Where(leaf => leaf.BoundingRegion is not TilesetRegion region || IncludeRegion(region)).ToArray();
         }
 
-        Dictionary<string, PlateauTilesetFeatureBuilder> byId = new(StringComparer.Ordinal);
-        JapanMeshCalculator meshCalculator = new JapanMeshCalculator();
         HashSet<string> selectedMeshIdSet = new HashSet<string>(
             selectedBounds.Select(bounds => bounds.MeshId),
             StringComparer.Ordinal);
 
-        for (int i = 0; i < leaves.Count; i++)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            TilesetLeaf leaf = leaves[i];
-            progress?.Report(new PlateauTilesetDownloadProgress(i, leaves.Count, leaf.B3dmUrl.AbsoluteUri));
+        List<PlateauTilesetFeature> features = await DownloadLeavesAsync(
+            leaves,
+            datasetFolder,
+            selectedMeshIdSet,
+            progress,
+            cancellationToken).ConfigureAwait(false);
+        return new PlateauTilesetModel(sourceUrl, entry.TypeEn ?? string.Empty, entry.Lod, entry.Texture, areaCode, features, selectedMeshIds, omitted);
+    }
 
-            var meshes = await ReadMeshesAsync(datasetFolder, leaf.B3dmUrl, cancellationToken).ConfigureAwait(false);
-            if (meshes is null) continue;
-            ProjectFeatures(leaf.Id, leaf.Transform, meshes, selectedMeshIdSet, meshCalculator, byId);
+    private async Task<List<PlateauTilesetFeature>> DownloadLeavesAsync(
+        IReadOnlyList<TilesetLeaf> leaves,
+        string datasetFolder,
+        HashSet<string> selectedMeshIds,
+        IProgress<PlateauTilesetDownloadProgress>? progress,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (leaves.Count == 0)
+        {
+            progress?.Report(new PlateauTilesetDownloadProgress(0, 0, "completed"));
+            return new List<PlateauTilesetFeature>();
         }
 
-        progress?.Report(new PlateauTilesetDownloadProgress(leaves.Count, leaves.Count, "completed"));
+        Dictionary<string, PlateauTilesetFeatureBuilder> byId = new(StringComparer.Ordinal);
+        JapanMeshCalculator meshCalculator = new JapanMeshCalculator();
+
+        int windowSize = Math.Min(MaxConcurrentLeafReads, leaves.Count);
+        WindowSlot[] window = new WindowSlot[windowSize];
+        Dictionary<string, InFlightFetch> inFlightByUrl = new(StringComparer.Ordinal);
+        HashSet<string> storedUrls = new(StringComparer.Ordinal);
+        WindowFailureState failureState = new();
+
+        using CancellationTokenSource windowCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+
+        void ScheduleLeaf(int leafIndex, int slotIndex)
+        {
+            Uri uri = leaves[leafIndex].B3dmUrl;
+            string urlKey = uri.AbsoluteUri;
+            if (inFlightByUrl.TryGetValue(urlKey, out InFlightFetch? existing))
+            {
+                existing.RefCount++;
+                window[slotIndex] = new WindowSlot(existing, urlKey);
+                return;
+            }
+
+            Task<LeafFetchResult> fetchTask = FetchLeafAsync(leafIndex, datasetFolder, uri, windowCts, failureState);
+            InFlightFetch entry = new InFlightFetch(fetchTask);
+            inFlightByUrl[urlKey] = entry;
+            window[slotIndex] = new WindowSlot(entry, urlKey);
+        }
+
+        void ReleaseInFlight(WindowSlot slot)
+        {
+            if (slot.Fetch is null)
+            {
+                return;
+            }
+
+            slot.Fetch.RefCount--;
+            if (slot.Fetch.RefCount <= 0 && slot.UrlKey is not null)
+            {
+                inFlightByUrl.Remove(slot.UrlKey);
+            }
+        }
+
+        int currentLeafIndex = 0;
+        try
+        {
+            int nextToSchedule = 0;
+            while (nextToSchedule < windowSize && !windowCts.IsCancellationRequested)
+            {
+                ScheduleLeaf(nextToSchedule, nextToSchedule);
+                nextToSchedule++;
+            }
+
+            for (int i = 0; i < leaves.Count; i++)
+            {
+                currentLeafIndex = i;
+                cancellationToken.ThrowIfCancellationRequested();
+
+                int slotIndex = i % windowSize;
+                if (window[slotIndex].Fetch is null)
+                {
+                    ThrowRecordedFailureOrCancellation(failureState, windowCts, cancellationToken);
+                }
+
+                TilesetLeaf leaf = leaves[i];
+                progress?.Report(new PlateauTilesetDownloadProgress(i, leaves.Count, leaf.B3dmUrl.AbsoluteUri));
+
+                WindowSlot slot = window[slotIndex];
+                window[slotIndex] = default;
+
+                LeafFetchResult fetched;
+                try
+                {
+                    fetched = await slot.Fetch!.Task.ConfigureAwait(false);
+                }
+                finally
+                {
+                    ReleaseInFlight(slot);
+                }
+
+                IReadOnlyList<PlateauTilesetFeatureMesh>? meshes = await DecodeAndPublishAsync(
+                    datasetFolder,
+                    leaf.B3dmUrl,
+                    fetched,
+                    storedUrls,
+                    windowCts,
+                    cancellationToken).ConfigureAwait(false);
+
+                if (windowCts.IsCancellationRequested)
+                {
+                    windowCts.Token.ThrowIfCancellationRequested();
+                }
+
+                if (meshes is not null)
+                {
+                    ProjectFeatures(leaf.Id, leaf.Transform, meshes, selectedMeshIds, meshCalculator, byId);
+                }
+
+                if (nextToSchedule < leaves.Count && !windowCts.IsCancellationRequested)
+                {
+                    ScheduleLeaf(nextToSchedule, slotIndex);
+                    nextToSchedule++;
+                }
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            progress?.Report(new PlateauTilesetDownloadProgress(leaves.Count, leaves.Count, "completed"));
+        }
+        catch (Exception ex)
+        {
+            bool isExpectedWindowCancellation = ex is OperationCanceledException && windowCts.IsCancellationRequested;
+            if (!isExpectedWindowCancellation)
+            {
+                failureState.Record(currentLeafIndex, ex);
+            }
+
+            CancelQuietly(windowCts);
+            await DrainWindowAsync(window, inFlightByUrl).ConfigureAwait(false);
+
+            ExceptionDispatchInfo? recorded = failureState.GetFirstFailure();
+            if (recorded is not null)
+            {
+                recorded.Throw();
+            }
+
+            if (cancellationToken.IsCancellationRequested)
+            {
+                if (ex is OperationCanceledException)
+                {
+                    throw;
+                }
+
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+
+            throw;
+        }
 
         List<PlateauTilesetFeature> features = new(byId.Count);
         foreach (var pair in byId)
@@ -189,27 +318,86 @@ public sealed class PlateauTilesetDownloader
                 pair.Value.Triangles,
                 pair.Value.GridId ?? pair.Value.FallbackLeafId));
         }
-        return new PlateauTilesetModel(sourceUrl, entry.TypeEn ?? string.Empty, entry.Lod, entry.Texture, areaCode, features, selectedMeshIds, omitted);
+        return features;
     }
 
-    private async Task<IReadOnlyList<PlateauTilesetFeatureMesh>?> ReadMeshesAsync(
-        string folder, Uri uri, CancellationToken cancellationToken)
+    private async Task<LeafFetchResult> FetchLeafAsync(
+        int leafIndex,
+        string folder,
+        Uri uri,
+        CancellationTokenSource windowCts,
+        WindowFailureState failureState)
     {
-        if (cache.TryGet(folder, uri, out string path))
+        try
         {
+            windowCts.Token.ThrowIfCancellationRequested();
+            if (cache.TryRead(folder, uri, out byte[]? cachedBytes))
+            {
+                return new LeafFetchResult(cachedBytes!, fromCache: true);
+            }
+
+            windowCts.Token.ThrowIfCancellationRequested();
+            byte[] bytes = await http.GetBytesAsync(uri, windowCts.Token).ConfigureAwait(false);
+            return new LeafFetchResult(bytes, fromCache: false);
+        }
+        catch (Exception ex)
+        {
+            bool isExpectedWindowCancellation = ex is OperationCanceledException && windowCts.IsCancellationRequested;
+            if (!isExpectedWindowCancellation)
+            {
+                failureState.Record(leafIndex, ex);
+                CancelQuietly(windowCts);
+            }
+
+            throw;
+        }
+    }
+
+    private async Task<IReadOnlyList<PlateauTilesetFeatureMesh>?> DecodeAndPublishAsync(
+        string folder,
+        Uri uri,
+        LeafFetchResult fetched,
+        HashSet<string> storedUrls,
+        CancellationTokenSource windowCts,
+        CancellationToken callerCancellationToken)
+    {
+        string uriKey = uri.AbsoluteUri;
+        if (fetched.FromCache)
+        {
+            byte[] cachedBytes = fetched.Bytes;
+            if (storedUrls.Contains(uriKey) && cache.TryRead(folder, uri, out byte[]? refreshedBytes))
+            {
+                cachedBytes = refreshedBytes!;
+            }
+
             try
             {
-                return meshDecoder.Decode(B3dmParser.Parse(File.ReadAllBytes(path)));
+                return meshDecoder.Decode(B3dmParser.Parse(cachedBytes));
             }
             catch (Exception ex) when (ex is not DracoDecoderUnavailableException and not OperationCanceledException)
             {
                 // Older versions cached responses before decoding. Retry once without
                 // modifying a legacy entry or treating a successful retry as a skipped tile.
             }
+
+            callerCancellationToken.ThrowIfCancellationRequested();
+            windowCts.Token.ThrowIfCancellationRequested();
+            byte[] retriedBytes = await http.GetBytesAsync(uri, windowCts.Token).ConfigureAwait(false);
+            return DecodeAndStoreNetworkBytes(folder, uri, uriKey, retriedBytes, storedUrls, windowCts, callerCancellationToken);
         }
 
-        cancellationToken.ThrowIfCancellationRequested();
-        byte[] bytes = await http.GetBytesAsync(uri, cancellationToken).ConfigureAwait(false);
+        return DecodeAndStoreNetworkBytes(folder, uri, uriKey, fetched.Bytes, storedUrls, windowCts, callerCancellationToken);
+    }
+
+    private IReadOnlyList<PlateauTilesetFeatureMesh>? DecodeAndStoreNetworkBytes(
+        string folder,
+        Uri uri,
+        string uriKey,
+        byte[] bytes,
+        HashSet<string> storedUrls,
+        CancellationTokenSource windowCts,
+        CancellationToken callerCancellationToken)
+    {
         IReadOnlyList<PlateauTilesetFeatureMesh> meshes;
         try
         {
@@ -221,9 +409,65 @@ public sealed class PlateauTilesetDownloader
             return null;
         }
 
-        cancellationToken.ThrowIfCancellationRequested();
-        cache.Store(cache.GetFilePath(folder, uri), bytes);
+        callerCancellationToken.ThrowIfCancellationRequested();
+        windowCts.Token.ThrowIfCancellationRequested();
+        if (storedUrls.Add(uriKey))
+        {
+            cache.Store(cache.GetFilePath(folder, uri), bytes);
+        }
+
         return meshes;
+    }
+
+    private static async Task DrainWindowAsync(WindowSlot[] window, Dictionary<string, InFlightFetch> inFlightByUrl)
+    {
+        for (int i = 0; i < window.Length; i++)
+        {
+            Task<LeafFetchResult>? task = window[i].Fetch?.Task;
+            window[i] = default;
+            if (task is null)
+            {
+                continue;
+            }
+
+            try
+            {
+                await task.ConfigureAwait(false);
+            }
+            catch
+            {
+                // Observe sibling cancellation or secondary failures so no task leaks unobserved.
+            }
+        }
+
+        inFlightByUrl.Clear();
+    }
+
+    private static void ThrowRecordedFailureOrCancellation(
+        WindowFailureState failureState,
+        CancellationTokenSource windowCts,
+        CancellationToken callerCancellationToken)
+    {
+        ExceptionDispatchInfo? recorded = failureState.GetFirstFailure();
+        if (recorded is not null)
+        {
+            recorded.Throw();
+        }
+
+        callerCancellationToken.ThrowIfCancellationRequested();
+        windowCts.Token.ThrowIfCancellationRequested();
+    }
+
+    private static void CancelQuietly(CancellationTokenSource cts)
+    {
+        try
+        {
+            cts.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // Ignore late cancellation once the download scope is tearing down.
+        }
     }
 
     private static IReadOnlyList<SelectedMeshBounds> BuildSelectedMeshBounds(IReadOnlyCollection<string>? selectedMeshIds)
@@ -358,6 +602,72 @@ public sealed class PlateauTilesetDownloader
         else if (builder.GridId is null)
         {
             builder.GridId = meshId;
+        }
+    }
+
+    private readonly struct LeafFetchResult
+    {
+        public LeafFetchResult(byte[] bytes, bool fromCache)
+        {
+            Bytes = bytes;
+            FromCache = fromCache;
+        }
+
+        public byte[] Bytes { get; }
+
+        public bool FromCache { get; }
+    }
+
+    private sealed class InFlightFetch
+    {
+        public InFlightFetch(Task<LeafFetchResult> task)
+        {
+            Task = task;
+            RefCount = 1;
+        }
+
+        public Task<LeafFetchResult> Task { get; }
+
+        public int RefCount { get; set; }
+    }
+
+    private readonly struct WindowSlot
+    {
+        public WindowSlot(InFlightFetch fetch, string urlKey)
+        {
+            Fetch = fetch;
+            UrlKey = urlKey;
+        }
+
+        public InFlightFetch? Fetch { get; }
+
+        public string? UrlKey { get; }
+    }
+
+    private sealed class WindowFailureState
+    {
+        private readonly object gate = new object();
+        private int lowestLeafIndex = int.MaxValue;
+        private ExceptionDispatchInfo? firstFailure;
+
+        public void Record(int leafIndex, Exception exception)
+        {
+            lock (gate)
+            {
+                if (firstFailure is null || leafIndex < lowestLeafIndex)
+                {
+                    lowestLeafIndex = leafIndex;
+                    firstFailure = ExceptionDispatchInfo.Capture(exception);
+                }
+            }
+        }
+
+        public ExceptionDispatchInfo? GetFirstFailure()
+        {
+            lock (gate)
+            {
+                return firstFailure;
+            }
         }
     }
 

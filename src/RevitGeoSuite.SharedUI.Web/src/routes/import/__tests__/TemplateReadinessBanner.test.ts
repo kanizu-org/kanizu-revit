@@ -62,9 +62,9 @@ function reply(req: RpcEnvelope, payload: unknown): void {
   messageHandlers.forEach((handler) => handler(event))
 }
 
-function replyError(req: RpcEnvelope, message: string): void {
+function replyError(req: RpcEnvelope, message: string, code = 'HANDLER_ERROR'): void {
   const event = new MessageEvent('message', {
-    data: { kind: 'res', id: req.id, method: req.method, error: { code: 'HANDLER_ERROR', message } } satisfies RpcEnvelope
+    data: { kind: 'res', id: req.id, method: req.method, error: { code, message } } satisfies RpcEnvelope
   })
   messageHandlers.forEach((handler) => handler(event))
 }
@@ -91,16 +91,19 @@ function readyResponse(documentKey = 'path:D:\\MODELS\\READY.RVT'): GisTemplateR
     hasGisAreaScheme: true,
     missingGisAreaScheme: false,
     prepareStepCount: 0,
-    missingItems: []
+    missingItems: [],
+    reviewStamp: `stamp:${documentKey}`
   }
 }
 
 function missingTemplateResponse(
   documentKey = 'path:D:\\MODELS\\FRESH.RVT',
-  includeAreaSchemeMissing = true
+  includeAreaSchemeMissing = true,
+  reviewStamp: string | null = `stamp:${documentKey}`
 ): GisTemplateReadinessResponse {
   return {
     documentKey,
+    reviewStamp,
     documentTitle: 'Fresh.rvt',
     status: 'not_prepared',
     isReady: false,
@@ -262,7 +265,7 @@ describe('TemplateReadinessBanner', () => {
 
     const prepReq = sent('gisStandard.prepareTemplate')[0]
     expect(prepReq).toBeDefined()
-    expect(prepReq.payload).toEqual({ documentKey: 'path:D:\\MODELS\\A.RVT' })
+    expect(prepReq.payload).toEqual({ documentKey: 'path:D:\\MODELS\\A.RVT', reviewStamp: 'stamp:path:D:\\MODELS\\A.RVT' })
 
     reply(prepReq, {
       log: ['Bound shared parameters', 'Created view template GIS Export'],
@@ -407,6 +410,61 @@ describe('TemplateReadinessBanner', () => {
 
     expect(target.textContent).toContain('Another model is active now.')
     expect(target.querySelector('[data-testid="template-readiness-ready"]')).not.toBeNull()
+  })
+
+  it('shows a stale-check refusal, reads readiness again, and the next Prepare carries the new stamp', async () => {
+    const { target, flush } = await mountBanner()
+
+    reply(sent('gisStandard.templateReadiness')[0], missingTemplateResponse('path:D:\\MODELS\\A.RVT', false, 'stamp-a1'))
+    await flush()
+    const prepare = () =>
+      Array.from(target.querySelectorAll<HTMLButtonElement>('button')).find((b) => b.textContent?.includes('Prepare current model'))!
+    prepare().click()
+    await flush()
+    expect(sent('gisStandard.prepareTemplate')[0].payload).toEqual({ documentKey: 'path:D:\\MODELS\\A.RVT', reviewStamp: 'stamp-a1' })
+
+    replyError(
+      sent('gisStandard.prepareTemplate')[0],
+      'The model changed after it was checked, or another model is active now. Nothing was changed. Press Check again, review the preview, then apply it again.',
+      'GIS_STANDARD_REVIEW_STALE'
+    )
+    await flush()
+    // The banner is a status read, not the Check page: it reads readiness again but never prepares by itself.
+    expect(sent('gisStandard.templateReadiness')).toHaveLength(2)
+    reply(sent('gisStandard.templateReadiness')[1], missingTemplateResponse('path:D:\\MODELS\\A.RVT', false, 'stamp-a2'))
+    await flush()
+
+    expect(target.textContent).toContain('Nothing was changed.')
+    expect(sent('gisStandard.prepareTemplate')).toHaveLength(1)
+
+    prepare().click()
+    await flush()
+    expect(sent('gisStandard.prepareTemplate')[1].payload).toEqual({ documentKey: 'path:D:\\MODELS\\A.RVT', reviewStamp: 'stamp-a2' })
+  })
+
+  it('after switching A to B and back to A, prepares with the stamp of the latest read, not the first', async () => {
+    const { target, flush } = await mountBanner()
+
+    reply(sent('gisStandard.templateReadiness')[0], missingTemplateResponse('path:D:\\MODELS\\A.RVT', false, 'stamp-a1'))
+    await flush()
+
+    emitEvent('document.changed', { documentId: 'doc-b' })
+    await flush()
+    emitEvent('document.changed', { documentId: 'doc-a' })
+    await flush()
+
+    const reads = sent('gisStandard.templateReadiness')
+    expect(reads).toHaveLength(3)
+    // B's read answers late and is dropped; only A's latest read counts.
+    reply(reads[1], missingTemplateResponse('path:D:\\MODELS\\B.RVT', false, 'stamp-b1'))
+    reply(reads[2], missingTemplateResponse('path:D:\\MODELS\\A.RVT', false, 'stamp-a3'))
+    await flush()
+
+    Array.from(target.querySelectorAll<HTMLButtonElement>('button')).find((b) => b.textContent?.includes('Prepare current model'))!.click()
+    await flush()
+
+    expect(sent('gisStandard.prepareTemplate')).toHaveLength(1)
+    expect(sent('gisStandard.prepareTemplate')[0].payload).toEqual({ documentKey: 'path:D:\\MODELS\\A.RVT', reviewStamp: 'stamp-a3' })
   })
 
   it('renders inside ImportRoute for Unit floors from GIS without blocking the file browse button', async () => {

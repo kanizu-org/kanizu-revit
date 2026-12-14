@@ -1,7 +1,7 @@
 // A stand-in for the WebView2 bridge, so the UI runs in a plain browser under `vite dev`.
 // Only src/dev-main.ts imports this, and only when `window.chrome.webview` is missing, so
 // production bundles never contain it.
-import { jobResults, responses, type MockScenario } from './fixtures'
+import { jobResults, MockRpcError, responses, type MockScenario } from './fixtures'
 import { parseUiLocalizer, type MockLanguage } from './strings'
 import uiLocalizerSource from '../../../../../RevitGeoSuite.SharedUI/Localization/UiLocalizer.cs?raw'
 
@@ -55,7 +55,13 @@ export function installMockBridge(): void {
     }
     if (request.method in fixtures) {
       const fixture = fixtures[request.method]
-      reply(request, typeof fixture === 'function' ? (fixture as (p: unknown) => unknown)(request.payload) : fixture)
+      try {
+        reply(request, typeof fixture === 'function' ? (fixture as (p: unknown) => unknown)(request.payload) : fixture)
+      } catch (refusal) {
+        if (!(refusal instanceof MockRpcError)) throw refusal
+        const message = tables[language][refusal.key] ?? refusal.key
+        send({ kind: 'res', id: request.id, method: request.method, error: { code: refusal.code, message } })
+      }
       return
     }
     send({ kind: 'res', id: request.id, method: request.method, error: { code: 'MOCK_UNHANDLED', message: `No mock for ${request.method}` } })

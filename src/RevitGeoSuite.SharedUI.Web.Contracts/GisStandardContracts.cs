@@ -18,11 +18,22 @@ public sealed class GisStandardInspectRequest
     public string? Mode { get; set; }
 }
 
-/// <summary>Payload of <c>gisStandard.prepareTemplate</c>. Optional <see cref="DocumentKey"/> guards against mutating a different model after a model switch.</summary>
+/// <summary>Payload of <c>gisStandard.setup</c>.</summary>
+[TsExport]
+public sealed class GisStandardSetupRequest
+{
+    /// <summary>The <see cref="GisStandardInspectResponse.ReviewStamp"/> or <see cref="GisTemplateReadinessResponse.ReviewStamp"/> of the check this repair was chosen in. Missing or stale refuses with <c>GIS_STANDARD_REVIEW_STALE</c> before any edit.</summary>
+    public string? ReviewStamp { get; set; }
+}
+
+/// <summary>Payload of <c>gisStandard.prepareTemplate</c>. Optional <see cref="DocumentKey"/> names the model the page showed; <see cref="ReviewStamp"/> binds the check itself.</summary>
 [TsExport]
 public sealed class GisStandardPrepareTemplateRequest
 {
     public string? DocumentKey { get; set; }
+
+    /// <summary>The <see cref="GisStandardInspectResponse.ReviewStamp"/> or <see cref="GisTemplateReadinessResponse.ReviewStamp"/> of the check this repair was chosen in. Missing or stale refuses with <c>GIS_STANDARD_REVIEW_STALE</c> before any edit.</summary>
+    public string? ReviewStamp { get; set; }
 }
 
 /// <summary>One missing or attention-needed template prerequisite surfaced before GIS/GDB import.</summary>
@@ -66,6 +77,9 @@ public sealed class GisTemplateReadinessResponse
     public int PrepareStepCount { get; set; }
 
     public GisTemplateReadinessItem[] MissingItems { get; set; } = Array.Empty<GisTemplateReadinessItem>();
+
+    /// <summary>Opaque stamp of the open document and revision this was read at. Echo it on the repair the user chooses from it.</summary>
+    public string? ReviewStamp { get; set; }
 }
 
 /// <summary>Where the active model stands against the Kanizu GIS standard, and what the tools would change.</summary>
@@ -103,6 +117,9 @@ public sealed class GisStandardInspectResponse
 
     /// <summary>Structured Template / Project readiness checklist evaluated for the active document.</summary>
     public GisReadinessSummary? Readiness { get; set; }
+
+    /// <summary>Opaque stamp of the open document and revision this was read at. Echo it on the repair the user chooses from it.</summary>
+    public string? ReviewStamp { get; set; }
 }
 
 /// <summary>Structured readiness checklist summary for Template or Project mode.</summary>
@@ -252,6 +269,9 @@ public sealed class GisAuditFindingItem
 public sealed class GisResetFloorTypeRequest
 {
     public long FloorTypeId { get; set; }
+
+    /// <summary>The <see cref="GisStandardInspectResponse.ReviewStamp"/> or <see cref="GisTemplateReadinessResponse.ReviewStamp"/> of the check this repair was chosen in. Missing or stale refuses with <c>GIS_STANDARD_REVIEW_STALE</c> before any edit.</summary>
+    public string? ReviewStamp { get; set; }
 }
 
 /// <summary>Fix floor types' proposal: give a floor type the category of the standard type it matches.</summary>
@@ -304,6 +324,9 @@ public sealed class GisAcceptedProposal
 public sealed class GisFixFloorTypesRequest
 {
     public GisAcceptedProposal[] Accepted { get; set; } = Array.Empty<GisAcceptedProposal>();
+
+    /// <summary>The <see cref="GisStandardInspectResponse.ReviewStamp"/> or <see cref="GisTemplateReadinessResponse.ReviewStamp"/> of the check this repair was chosen in. Missing or stale refuses with <c>GIS_STANDARD_REVIEW_STALE</c> before any edit.</summary>
+    public string? ReviewStamp { get; set; }
 }
 
 /// <summary>What <c>gisStandard.setup</c> or <c>gisStandard.fixFloorTypes</c> changed, one line per change.</summary>

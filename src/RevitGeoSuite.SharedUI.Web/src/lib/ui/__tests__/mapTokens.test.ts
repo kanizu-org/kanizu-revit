@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import {
+  contextOutlineStyle,
   marqueeStyle,
+  radiusRingStyle,
   referencePointStyle,
   resolveMapPalette,
   selectableAreaStyle,
@@ -135,6 +137,26 @@ describe('map tokens', () => {
     expect(resolveMapPalette().accent).toBe(ACCENT.light)
     document.documentElement.classList.add('dark')
     expect(resolveMapPalette().accent).toBe(ACCENT.dark)
+  })
+
+  it('draws the footprint and the radius ring from existing roles, unfilled and out of the pointer\'s way', () => {
+    for (const theme of THEMES) {
+      const palette = resolveMapPalette(theme)
+      const outline = contextOutlineStyle(palette)
+      const ring = radiusRingStyle(palette)
+
+      // The footprint is the idle linework colour drawn solid, so it reads apart from dashed idle cells.
+      expect(outline.color).toBe(shapeStyle(palette, 'idle').color)
+      expect(outline.dashArray).toBeUndefined()
+      // The ring is the marquee stroke: what a selection gesture would take in.
+      expect(ring.color).toBe(marqueeStyle(palette).color)
+      expect(ring.dashArray).toBe(marqueeStyle(palette).dashArray)
+
+      for (const style of [outline, ring]) {
+        expect(style.fill).toBe(false)
+        expect(style.interactive).toBe(false)
+      }
+    }
   })
 
   it('leaves no raw colour literal in LeafletMap.svelte', () => {

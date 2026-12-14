@@ -163,6 +163,13 @@ public sealed class PlateauFolderScanService
             if (!deferred.ContainsKey(index)) Parse(index, null);
         });
 
+        // The context import reads DEM files for elevation samples only. Incidental
+        // features inside them cannot stand in for real parent or child coverage.
+        IEnumerable<PlateauContextFeature> Coverage(PlateauCityModel model) =>
+            TryExtractThemeFromPath(model.SourcePath, scanTarget.SearchRootPath, scanTarget.IsRecursivePackageScan) == "dem"
+                ? model.Features.Where(feature => feature.FeatureType == PlateauFeatureType.Relief)
+                : model.Features;
+
         if (deferred.Count != 0)
         {
             var requested = selectedFeatureTypes is { Count: > 0 }
@@ -177,7 +184,7 @@ public sealed class PlateauFolderScanService
             foreach (IndexedParseResult? parsed in parseResults)
             {
                 if (parsed?.Model is not PlateauCityModel model) continue;
-                foreach (PlateauContextFeature feature in model.Features)
+                foreach (PlateauContextFeature feature in Coverage(model))
                 {
                     string tile = string.IsNullOrEmpty(feature.TileId) ? model.FileTileId ?? string.Empty : feature.TileId;
                     if (covered.TryGetValue(tile, out var kinds)) kinds.Add(feature.FeatureType);
@@ -200,7 +207,7 @@ public sealed class PlateauFolderScanService
         {
             var supplied = new HashSet<PlateauFeatureType>(parseResults
                 .Where(result => result?.Model?.FileTileId == parent)
-                .SelectMany(result => result!.Model!.Features)
+                .SelectMany(result => Coverage(result!.Model!))
                 .Select(feature => feature.FeatureType)
                 .Where(type => type == PlateauFeatureType.Road || type == PlateauFeatureType.Sidewalk));
             if (supplied.Count == 0) continue;

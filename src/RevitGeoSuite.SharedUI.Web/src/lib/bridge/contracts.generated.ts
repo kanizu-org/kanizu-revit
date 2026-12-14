@@ -660,6 +660,7 @@ export interface GisExportRequest {
 
 export interface GisFixFloorTypesRequest {
   accepted: GisAcceptedProposal[]
+  reviewStamp?: string | null
 }
 
 export interface GisFloorTypeProposalItem {
@@ -765,6 +766,7 @@ export interface GisReadinessSummary {
 
 export interface GisResetFloorTypeRequest {
   floorTypeId: number
+  reviewStamp?: string | null
 }
 
 export interface GisRfaValidationItem {
@@ -855,6 +857,7 @@ export interface GisStandardInspectResponse {
   modelVersion: string
   proposals: GisFloorTypeProposalItem[]
   readiness?: GisReadinessSummary | null
+  reviewStamp?: string | null
   setupLines: string[]
   standardVersion: number
   unmatched: GisUnmatchedFloorTypeItem[]
@@ -862,6 +865,11 @@ export interface GisStandardInspectResponse {
 
 export interface GisStandardPrepareTemplateRequest {
   documentKey?: string | null
+  reviewStamp?: string | null
+}
+
+export interface GisStandardSetupRequest {
+  reviewStamp?: string | null
 }
 
 export interface GisTemplateReadinessItem {
@@ -882,6 +890,7 @@ export interface GisTemplateReadinessResponse {
   missingGisAreaScheme: boolean
   missingItems: GisTemplateReadinessItem[]
   prepareStepCount: number
+  reviewStamp?: string | null
   status: string
 }
 
@@ -1168,6 +1177,8 @@ export interface PlateauGroundImportResponse {
 
 export interface PlateauImportRequest {
   documentId?: string | null
+  featureTypes?: string[] | null
+  geometryMode?: string | null
   mode: string
   path: string
   tileIds: string[]
@@ -1282,6 +1293,19 @@ export interface PlateauOnlineSuggestionArea {
 
 export interface PlateauScanRequest {
   path: string
+}
+
+export interface PlateauSelectionContextRequest {
+  documentId: string
+}
+
+export interface PlateauSelectionContextResponse {
+  documentId: string
+  featureTypes: string[]
+  footprintGeoJson?: string | null
+  geometryModes: string[]
+  latitude?: number | null
+  longitude?: number | null
 }
 
 export interface PreviewAssignmentRequest {
@@ -2047,7 +2071,7 @@ export interface RpcMethods {
   'gisStandard.prepareTemplate': { request: GisStandardPrepareTemplateRequest; response: GisStandardApplyResponse }
   'gisStandard.resetFloorType': { request: GisResetFloorTypeRequest; response: GisStandardApplyResponse }
   'gisStandard.select': { request: GisSelectElementsRequest; response: GisSelectElementsResponse }
-  'gisStandard.setup': { request: GisStandardEmptyRequest; response: GisStandardApplyResponse }
+  'gisStandard.setup': { request: GisStandardSetupRequest; response: GisStandardApplyResponse }
   'gisStandard.templateReadiness': { request: GisStandardEmptyRequest; response: GisTemplateReadinessResponse }
   'gisStandard.validateRfaFolder': { request: GisRfaValidationRequest; response: GisRfaValidationResponse }
   'job.cancel': { request: JobCancelRequest; response: JobCancelResponse }
@@ -2068,6 +2092,7 @@ export interface RpcMethods {
   'plateau.onlineGrids': { request: PlateauOnlineGridsRequest; response: JobStarted }
   'plateau.onlineImport': { request: PlateauOnlineImportRequest; response: JobStarted }
   'plateau.scanFolder': { request: PlateauScanRequest; response: JobStarted }
+  'plateau.selectionContext': { request: PlateauSelectionContextRequest; response: PlateauSelectionContextResponse }
   'project.confirmHeightDatum': { request: ProjectConfirmHeightDatumRequest; response: ProjectSnapshotResponse }
   'project.getSnapshot': { request: ProjectSnapshotRequest; response: ProjectSnapshotResponse }
   'readiness.getStatus': { request: ReadinessStatusRequest; response: ReadinessStatusResponse }
