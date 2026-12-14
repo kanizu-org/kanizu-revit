@@ -853,23 +853,14 @@ internal static class KanizuHandoverV2Executor
         ProjectedHandoverTransform transform,
         string ownerAppId)
     {
-        return BuildLinearFixtureOrDirectShape(
-            doc,
-            gate.Start,
-            gate.End,
+        FixturePlacement placement = ProjectedHandoverV2Placement.Gate(
+            transform.ToLocalPoint3D(gate.Start, baseLevel.ProjectElevation),
+            transform.ToLocalPoint3D(gate.End, baseLevel.ProjectElevation),
             gate.DepthMeters,
-            gate.HeightMeters,
-            gate.Family,
-            BuiltInCategory.OST_SpecialityEquipment,
-            baseLevel,
-            transform,
-            ownerAppId,
-            gate.SyncKey,
-            gate.Id,
-            extraParams: new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase)
-            {
-                ["Lanes"] = gate.Lanes,
-            });
+            gate.HeightMeters);
+        return BuildPlacedFixture(
+            doc, placement, gate.Family, BuiltInCategory.OST_SpecialityEquipment, baseLevel, ownerAppId, gate.SyncKey, gate.Id,
+            "FamilyInstance", "FallbackDirectShape");
     }
 
     private static (Element? Element, string BuildMode, string Error) BuildLocker(
@@ -879,23 +870,14 @@ internal static class KanizuHandoverV2Executor
         ProjectedHandoverTransform transform,
         string ownerAppId)
     {
-        return BuildLinearFixtureOrDirectShape(
-            doc,
-            locker.Start,
-            locker.End,
+        FixturePlacement placement = ProjectedHandoverV2Placement.Locker(
+            transform.ToLocalPoint3D(locker.Start, baseLevel.ProjectElevation),
+            transform.ToLocalPoint3D(locker.End, baseLevel.ProjectElevation),
             locker.DepthMeters,
-            locker.HeightMeters,
-            locker.Family,
-            BuiltInCategory.OST_Furniture,
-            baseLevel,
-            transform,
-            ownerAppId,
-            locker.SyncKey,
-            locker.Id,
-            extraParams: new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase)
-            {
-                ["Columns"] = locker.Cols,
-            });
+            locker.HeightMeters);
+        return BuildPlacedFixture(
+            doc, placement, locker.Family, BuiltInCategory.OST_Furniture, baseLevel, ownerAppId, locker.SyncKey, locker.Id,
+            "FamilyInstance", "FallbackDirectShape");
     }
 
     private static (Element? Element, string BuildMode, string Error) BuildTrack(
@@ -1386,78 +1368,14 @@ internal static class KanizuHandoverV2Executor
         ProjectedHandoverTransform transform,
         string ownerAppId)
     {
-        LocalPoint3DFeet p0 = transform.ToLocalPoint3D(esc.Start, baseLevel.ProjectElevation);
-        LocalPoint3DFeet p1 = transform.ToLocalPoint3D(esc.End, baseLevel.ProjectElevation);
-        double runFeet = p0.Distance2DTo(p1);
-        double widthFeet = esc.WidthMeters * MetersToFeet;
-        double riseFeet = Math.Abs(p1.ZFeet - p0.ZFeet);
-        double baseZFeet = Math.Min(p0.ZFeet, p1.ZFeet);
-        Vec2D dir = new Vec2D(p1.XFeet - p0.XFeet, p1.YFeet - p0.YFeet).Normalized();
-        double rotationRad = VerticalImportCoordinateProjector.ComputeFamilyRotationRadiansForLocalY(dir);
-
-        FamilySymbol? symbol = FindFamilySymbol(doc, esc.Family);
-        if (symbol is not null)
-        {
-            using SubTransaction sub = new(doc);
-            if (sub.Start() == TransactionStatus.Started)
-            {
-                try
-                {
-                    if (!symbol.IsActive)
-                    {
-                        symbol.Activate();
-                        doc.Regenerate();
-                    }
-
-                    XYZ origin = new(p0.XFeet, p0.YFeet, baseZFeet);
-                    FamilyInstance inst = doc.Create.NewFamilyInstance(origin, symbol, baseLevel, StructuralType.NonStructural);
-                    if (Math.Abs(rotationRad) > 1e-9d)
-                    {
-                        Line axis = Line.CreateBound(origin, origin + XYZ.BasisZ);
-                        ElementTransformUtils.RotateElement(doc, inst.Id, axis, rotationRad);
-                    }
-
-                    TrySetNamedDoubleParam(inst, "Width", widthFeet);
-                    TrySetNamedDoubleParam(inst, "Length", runFeet);
-                    TrySetNamedDoubleParam(inst, "Rise", riseFeet);
-                    if (esc.UpperBridgeSMeters.HasValue)
-                    {
-                        TrySetNamedDoubleParam(inst, "UpperBridgeLength", esc.UpperBridgeSMeters.Value * MetersToFeet);
-                    }
-
-                    StampSyncMetadata(inst, ownerAppId, esc.SyncKey, esc.Id);
-                    if (sub.Commit() == TransactionStatus.Committed)
-                    {
-                        return (inst, esc.IsMovingWalkway ? "NativeMovingWalkwayFamily" : "NativeEscalatorFamily", string.Empty);
-                    }
-                }
-                catch
-                {
-                    if (sub.GetStatus() == TransactionStatus.Started)
-                    {
-                        sub.RollBack();
-                    }
-                }
-            }
-        }
-
-        // Clean sloped envelope DirectShape fallback if family is not loaded in template.
-        double boxHeightFeet = Math.Max(1.0d * MetersToFeet, riseFeet + (1.0d * MetersToFeet));
-        double cx = (p0.XFeet + p1.XFeet) * 0.5d;
-        double cy = (p0.YFeet + p1.YFeet) * 0.5d;
-        return BuildOrientedBoxDirectShape(
-            doc,
-            BuiltInCategory.OST_SpecialityEquipment,
-            ownerAppId,
-            esc.SyncKey,
-            esc.Id,
-            cx,
-            cy,
-            baseZFeet,
-            dir,
-            runFeet,
-            widthFeet,
-            boxHeightFeet,
+        FixturePlacement placement = ProjectedHandoverV2Placement.Escalator(
+            transform.ToLocalPoint3D(esc.Start, baseLevel.ProjectElevation),
+            transform.ToLocalPoint3D(esc.End, baseLevel.ProjectElevation),
+            esc.WidthMeters,
+            esc.UpperBridgeSMeters);
+        return BuildPlacedFixture(
+            doc, placement, esc.Family, BuiltInCategory.OST_SpecialityEquipment, baseLevel, ownerAppId, esc.SyncKey, esc.Id,
+            esc.IsMovingWalkway ? "NativeMovingWalkwayFamily" : "NativeEscalatorFamily",
             esc.IsMovingWalkway ? "MovingWalkwayDirectShape" : "EscalatorDirectShape");
     }
 
@@ -1626,34 +1544,26 @@ internal static class KanizuHandoverV2Executor
         return (cutResult.Openings.ToList(), string.Empty);
     }
 
-    private static (Element? Element, string BuildMode, string Error) BuildLinearFixtureOrDirectShape(
+    /// <summary>
+    /// Places the first type of <paramref name="familyName"/> whose type dimensions build the source geometry, at the
+    /// family's own origin. Otherwise builds the exact source box as a DirectShape; shared type parameters are never changed.
+    /// </summary>
+    private static (Element? Element, string BuildMode, string Error) BuildPlacedFixture(
         Document doc,
-        ProjectedPoint3D startPt,
-        ProjectedPoint3D endPt,
-        double depthMeters,
-        double heightMeters,
+        FixturePlacement placement,
         string familyName,
         BuiltInCategory fallbackCategory,
         Level baseLevel,
-        ProjectedHandoverTransform transform,
         string ownerAppId,
         string syncKey,
         string diagnosticId,
-        IReadOnlyDictionary<string, double>? extraParams = null)
+        string familyBuildMode,
+        string fallbackBuildMode)
     {
-        LocalPoint3DFeet a = transform.ToLocalPoint3D(startPt, baseLevel.ProjectElevation);
-        LocalPoint3DFeet b = transform.ToLocalPoint3D(endPt, baseLevel.ProjectElevation);
-        double lengthFeet = a.Distance2DTo(b);
-        double depthFeet = depthMeters * MetersToFeet;
-        double heightFeet = heightMeters * MetersToFeet;
-        double cx = (a.XFeet + b.XFeet) * 0.5d;
-        double cy = (a.YFeet + b.YFeet) * 0.5d;
-        double zBase = Math.Min(a.ZFeet, b.ZFeet);
-        Vec2D u = new Vec2D(b.XFeet - a.XFeet, b.YFeet - a.YFeet).Normalized();
-        double yawRad = VerticalImportCoordinateProjector.ComputeYawRadians(u);
-
-        FamilySymbol? symbol = FindFamilySymbol(doc, familyName);
-        if (symbol is not null)
+        FamilySymbol? symbol = placement.Family is null
+            ? null
+            : FindFamilySymbols(doc, familyName).FirstOrDefault(s => placement.TypeMatches(name => ReadTypeLengthFeet(s, name)));
+        if (symbol is not null && placement.Family is FamilyPlacementFeet family)
         {
             using SubTransaction sub = new(doc);
             if (sub.Start() == TransactionStatus.Started)
@@ -1666,28 +1576,17 @@ internal static class KanizuHandoverV2Executor
                         doc.Regenerate();
                     }
 
-                    XYZ origin = new(cx, cy, zBase);
+                    XYZ origin = new(family.Origin.X, family.Origin.Y, family.ZFeet);
                     FamilyInstance inst = doc.Create.NewFamilyInstance(origin, symbol, baseLevel, StructuralType.NonStructural);
-                    if (Math.Abs(yawRad) > 1e-9d)
+                    if (Math.Abs(family.RotationRadians) > 1e-9d)
                     {
-                        ElementTransformUtils.RotateElement(doc, inst.Id, Line.CreateBound(origin, origin + XYZ.BasisZ), yawRad);
-                    }
-
-                    TrySetNamedDoubleParam(inst, "Width", lengthFeet);
-                    TrySetNamedDoubleParam(inst, "Depth", depthFeet);
-                    TrySetNamedDoubleParam(inst, "Height", heightFeet);
-                    if (extraParams is not null)
-                    {
-                        foreach (KeyValuePair<string, double> kvp in extraParams)
-                        {
-                            TrySetNamedDoubleParam(inst, kvp.Key, kvp.Value);
-                        }
+                        ElementTransformUtils.RotateElement(doc, inst.Id, Line.CreateBound(origin, origin + XYZ.BasisZ), family.RotationRadians);
                     }
 
                     StampSyncMetadata(inst, ownerAppId, syncKey, diagnosticId);
                     if (sub.Commit() == TransactionStatus.Committed)
                     {
-                        return (inst, "FamilyInstance", string.Empty);
+                        return (inst, familyBuildMode, string.Empty);
                     }
                 }
                 catch
@@ -1700,20 +1599,21 @@ internal static class KanizuHandoverV2Executor
             }
         }
 
+        PlanBoxFeet box = placement.Box;
         return BuildOrientedBoxDirectShape(
             doc,
             fallbackCategory,
             ownerAppId,
             syncKey,
             diagnosticId,
-            cx,
-            cy,
-            zBase,
-            u,
-            lengthFeet,
-            depthFeet,
-            heightFeet,
-            "FallbackDirectShape");
+            box.Center.X,
+            box.Center.Y,
+            box.BaseZFeet,
+            box.Axis,
+            box.LengthFeet,
+            box.WidthFeet,
+            box.HeightFeet,
+            fallbackBuildMode);
     }
 
     private static (Element? Element, string BuildMode, string Error) BuildOrientedBoxDirectShape(
@@ -2224,17 +2124,26 @@ internal static class KanizuHandoverV2Executor
         return pts;
     }
 
-    private static FamilySymbol? FindFamilySymbol(Document doc, string familyName)
+    private static FamilySymbol? FindFamilySymbol(Document doc, string familyName) =>
+        FindFamilySymbols(doc, familyName).FirstOrDefault();
+
+    private static IEnumerable<FamilySymbol> FindFamilySymbols(Document doc, string familyName)
     {
         if (string.IsNullOrWhiteSpace(familyName))
         {
-            return null;
+            return Enumerable.Empty<FamilySymbol>();
         }
 
         return new FilteredElementCollector(doc)
             .OfClass(typeof(FamilySymbol))
             .Cast<FamilySymbol>()
-            .FirstOrDefault(s => string.Equals(s.FamilyName, familyName.Trim(), StringComparison.OrdinalIgnoreCase));
+            .Where(s => string.Equals(s.FamilyName, familyName.Trim(), StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static double? ReadTypeLengthFeet(FamilySymbol symbol, string parameterName)
+    {
+        Parameter? p = symbol.LookupParameter(parameterName);
+        return p is not null && p.HasValue && p.StorageType == StorageType.Double ? p.AsDouble() : null;
     }
 
     private static void TrySetDoubleParam(
