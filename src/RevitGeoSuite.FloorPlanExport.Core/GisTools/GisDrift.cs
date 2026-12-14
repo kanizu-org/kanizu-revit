@@ -523,26 +523,26 @@ public static class GisDrift
         changes.Count + problems.Count + shapes.Waiting;
 
     /// <summary>
-    /// The planned changes the user ticked, matched by element, parameter, binding and value. A
-    /// ticked change the plan no longer holds (the model or the drift file changed since the
-    /// preview) is listed, not written.
+    /// The planned changes the user chose, matched by element, parameter, binding, the Revit value
+    /// they saw and the GDB value. A chosen change the plan no longer holds (the model or the drift
+    /// file changed since the preview) is listed, not written.
     /// </summary>
     public static (IReadOnlyList<GisDriftChange> Changes, IReadOnlyList<string> Skipped) Accept(
         IReadOnlyList<GisDriftChange> planned,
-        IEnumerable<(string UniqueId, string Parameter, string Binding, string NewValue, string Label)> accepted)
+        IEnumerable<(string UniqueId, string Parameter, string Binding, string OldValue, string NewValue, string Label)> accepted)
     {
-        Dictionary<(string, string, string, string), GisDriftChange> byKey = new();
+        Dictionary<(string, string, string, string, string), GisDriftChange> byKey = new();
         foreach (GisDriftChange change in planned)
         {
-            byKey[(change.UniqueId, change.Parameter, change.Binding, change.NewValue)] = change;
+            byKey[(change.UniqueId, change.Parameter, change.Binding, change.OldValue, change.NewValue)] = change;
         }
 
         List<GisDriftChange> changes = new();
         List<string> skipped = new();
-        HashSet<(string, string, string, string)> seen = new();
-        foreach ((string uniqueId, string parameter, string binding, string newValue, string label) in accepted)
+        HashSet<(string, string, string, string, string)> seen = new();
+        foreach ((string uniqueId, string parameter, string binding, string oldValue, string newValue, string label) in accepted)
         {
-            (string, string, string, string) key = (uniqueId, parameter, binding, newValue);
+            (string, string, string, string, string) key = (uniqueId, parameter, binding, oldValue, newValue);
             if (!seen.Add(key))
             {
                 continue;

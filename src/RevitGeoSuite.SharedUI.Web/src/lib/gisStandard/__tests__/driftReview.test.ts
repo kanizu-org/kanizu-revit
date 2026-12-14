@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { canKeepRevit, driftSource, initialShapeTypes, initiallyUnticked, modelMismatch, needsConfirm, outlineDrawing, shapeNeedsFloorType, shapesInitiallyUnticked, sortShapeEdits } from '../driftReview'
+import { canKeepRevit, carryChoices, driftSource, hasReviewStamp, initialChoices, initialShapeTypes, modelMismatch, needsConfirm, outlineDrawing, shapeNeedsFloorType, shapesInitiallyUnticked, sortShapeEdits } from '../driftReview'
 
 const change = (conflict: boolean) => ({
   uniqueId: 'u', layer: 'unit', field: 'name', feature: 'f', parameter: 'name', binding: 'instance',
@@ -7,31 +7,31 @@ const change = (conflict: boolean) => ({
 })
 const rows = [change(false), change(true), change(false)]
 
-describe('drift review ticks', () => {
-  it('starts only conflicts unticked for the open model own file', () => {
+describe('drift review starting choices', () => {
+  it('starts every row undecided for the open model own file, uncontested rows too', () => {
     const drift = { modelKey: 'm1', fileModel: 'm1', source: 'station', changes: rows }
     expect(modelMismatch(drift)).toBeNull()
-    expect([...initiallyUnticked(drift)]).toEqual([1])
+    expect(initialChoices(drift)).toEqual(['undecided', 'undecided', 'undecided'])
     expect(needsConfirm(drift)).toBe(false)
   })
 
-  it('starts every row unticked for a file written for another model', () => {
+  it('starts every row undecided for a file written for another model', () => {
     const drift = { modelKey: 'm1', fileModel: 'm2', source: 'picked', changes: rows }
     expect(modelMismatch(drift)).toBe('other-model')
-    expect([...initiallyUnticked(drift)]).toEqual([0, 1, 2])
+    expect(initialChoices(drift)).toEqual(['undecided', 'undecided', 'undecided'])
     expect(needsConfirm(drift)).toBe(true)
   })
 
-  it('starts every row unticked when the open model has no id yet', () => {
+  it('starts every row undecided when the open model has no id yet', () => {
     const drift = { modelKey: '', fileModel: 'm2', source: 'picked', changes: rows }
     expect(modelMismatch(drift)).toBe('no-model-id')
-    expect([...initiallyUnticked(drift)]).toEqual([0, 1, 2])
+    expect(initialChoices(drift)).toEqual(['undecided', 'undecided', 'undecided'])
     expect(needsConfirm(drift)).toBe(true)
   })
 
   it('asks before accepting a hand-picked file even for the same model', () => {
     const drift = { modelKey: 'm1', fileModel: 'm1', source: 'picked', changes: [change(false)] }
-    expect([...initiallyUnticked(drift)]).toEqual([])
+    expect(initialChoices(drift)).toEqual(['undecided'])
     expect(needsConfirm(drift)).toBe(true)
   })
 
@@ -116,5 +116,72 @@ describe('drift source line', () => {
 
   it('falls back to the file name and no time when the file has neither', () => {
     expect(driftSource({ stationFolder: '', appliedVersion: '', path: 'D:/picked/drift.json' })).toEqual({ station: 'drift.json', applied: null })
+  })
+})
+
+describe('drift review choices across a refresh', () => {
+  const row = (uniqueId: string, overrides: Record<string, unknown> = {}) => ({
+    uniqueId, layer: 'unit', field: 'name', feature: 'f', parameter: 'name', binding: 'instance',
+    oldValue: 'a', newValue: 'b', conflict: false, label: 'l', ...overrides
+  })
+  const review = (changes: ReturnType<typeof row>[], overrides: Record<string, unknown> = {}) => ({
+    path: 'P:\\A\\gis-drift\\m1.gis-drift.json', source: 'station', documentTitle: 'A.rvt', modelKey: 'm1', fileModel: 'm1',
+    appliedVersion: 'revit/a/20261110T000000Z-aaaaaaaa', changes, ...overrides
+  })
+  const before = review([row('u-1'), row('u-2', { conflict: true }), row('u-3')])
+
+  it('carries the answer of a row that was not sent to the one row whose reviewed fields all still agree', () => {
+    const after = review([row('u-2', { conflict: true }), row('u-3')])
+    expect(carryChoices(before, ['accept', 'keep', 'undecided'], new Set([0]), after)).toEqual(['keep', 'undecided'])
+  })
+
+  it('leaves a sent row undecided when Revit lists it again unchanged, as it does after a keep or a skip', () => {
+    expect(carryChoices(before, ['keep', 'keep', 'accept'], new Set([0, 1]), before)).toEqual(['undecided', 'undecided', 'accept'])
+    expect(carryChoices(before, ['accept', 'keep', 'accept'], new Set([0, 2]), before)).toEqual(['undecided', 'keep', 'undecided'])
+  })
+
+  it('puts no row on an answer nobody gave', () => {
+    const after = review([row('u-3'), row('u-4')])
+    expect(carryChoices(before, ['undecided', 'undecided', 'undecided'], new Set(), after)).toEqual(['undecided', 'undecided'])
+    expect(carryChoices(before, ['accept', 'undecided', 'undecided'], new Set([0]), after)).toEqual(['undecided', 'undecided'])
+  })
+
+  it.each([
+    ['an old value that changed', { oldValue: 'z' }],
+    ['a GDB value replaced by one of the same length', { newValue: 'c' }],
+    ['a row that became a conflict', { conflict: true }],
+    ['another parameter', { parameter: 'alt' }]
+  ])('drops the choice for %s', (_name, change) => {
+    const after = review([row('u-3', change)])
+    expect(carryChoices(before, ['accept', 'undecided', 'keep'], new Set([0]), after)).toEqual(['undecided'])
+  })
+
+  it.each([
+    ['path', { path: 'P:\\B\\gis-drift\\m1.gis-drift.json' }],
+    ['model', { modelKey: 'm2', fileModel: 'm2' }],
+    ['applied version', { appliedVersion: 'revit/a/20261111T000000Z-bbbbbbbb' }],
+    ['document title', { documentTitle: 'B.rvt' }],
+    ['source', { source: 'picked' }]
+  ])('drops every choice when the %s differs', (_name, header) => {
+    const after = review(before.changes, header)
+    expect(carryChoices(before, ['keep', 'accept', 'accept'], new Set(), after)).toEqual(['undecided', 'undecided', 'undecided'])
+  })
+
+  it('drops a choice whose row is ambiguous before or after the refresh', () => {
+    const twins = review([row('u-1'), row('u-1')])
+    expect(carryChoices(twins, ['accept', 'keep'], new Set(), review([row('u-1')]))).toEqual(['undecided'])
+    expect(carryChoices(review([row('u-1')]), ['keep'], new Set(), twins)).toEqual(['undecided', 'undecided'])
+  })
+
+  it('does not carry keep into a review that cannot keep', () => {
+    const picked = review([row('u-1'), row('u-2')], { source: 'picked' })
+    expect(carryChoices(picked, ['keep', 'accept'], new Set(), picked)).toEqual(['undecided', 'accept'])
+  })
+
+  it('needs a nonempty stamp for a review that can be written', () => {
+    expect(hasReviewStamp({ reviewStamp: 's-1' })).toBe(true)
+    expect(hasReviewStamp({ reviewStamp: '' })).toBe(false)
+    expect(hasReviewStamp({ reviewStamp: null })).toBe(false)
+    expect(hasReviewStamp({})).toBe(false)
   })
 })

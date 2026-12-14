@@ -11,14 +11,16 @@
     skipped,
     skippedTitle,
     undoHint,
+    pending,
     onclose
-  }: { title: string; log: string[]; skipped: string[]; skippedTitle: string; undoHint?: string; onclose: () => void } = $props()
+  }: { title: string; log: string[]; skipped: string[]; skippedTitle: string; undoHint?: string; /** What the page still holds unwritten, in words. */ pending?: string; onclose: () => void } = $props()
   const changes = $derived(log.filter((line) => !line.startsWith(' ')).length)
   const notes = $derived(log.filter((line) => line.startsWith(' ')).map((line) => line.trim()))
 </script>
 
 <Banner tone={skipped.length || notes.length ? 'warning' : 'success'} {title} {onclose}>
   {undoHint ?? $t('GisStandard.UndoHint', 'One Undo in Revit takes the whole change back.')}
+  {#if pending}<p class="mt-1" data-testid="applied-pending">{pending}</p>{/if}
   {#if skipped.length}
     <p class="mt-1">{skippedTitle}</p>
     <ul class="ml-4 max-h-40 list-disc overflow-y-auto text-small">

@@ -407,9 +407,9 @@ public sealed class GisDriftTests
 
         var (changes, skipped) = GisDrift.Accept(planned, new[]
         {
-            ("u-1", "name", "instance", "北改札", "a"),
-            ("u-1", "name", "instance", "北改札", "a"),
-            ("u-2", "short_name", "instance", "南", "b"),
+            ("u-1", "name", "instance", "改札", "北改札", "a"),
+            ("u-1", "name", "instance", "改札", "北改札", "a"),
+            ("u-2", "short_name", "instance", "", "南", "b"),
         });
 
         Assert.Equal(new[] { "u-1" }, changes.Select(change => change.UniqueId));
@@ -437,7 +437,7 @@ public sealed class GisDriftTests
 
         var (accepted, skipped) = GisDrift.Accept(planned, new[]
         {
-            (collapsed.UniqueId, collapsed.Parameter, collapsed.Binding, collapsed.NewValue, collapsed.Label()),
+            (collapsed.UniqueId, collapsed.Parameter, collapsed.Binding, collapsed.OldValue, collapsed.NewValue, collapsed.Label()),
         });
 
         Assert.Empty(skipped);

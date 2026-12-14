@@ -310,6 +310,9 @@ public sealed class GisFixFloorTypesRequest
 [TsExport]
 public sealed class GisStandardApplyResponse
 {
+    /// <summary>After a drift write, the stamp the next inspect must match to retain unsubmitted choices.</summary>
+    public string? ExpectedReviewStamp { get; set; }
+
     public string[] Log { get; set; } = Array.Empty<string>();
 
     /// <summary>Accepted changes that no longer apply to the model as it is now, one line each.</summary>
@@ -435,6 +438,14 @@ public sealed class GisDriftInspectResponse
 
     /// <summary>Rows and shape edits that cannot be applied, one line each.</summary>
     public string[] Problems { get; set; } = Array.Empty<string>();
+
+    /// <summary>
+    /// Opaque stamp of this review: the open document, the project revision, the station and model, the file's
+    /// path and the exact bytes read. Set on every inspect that read a file; null when the picker was cancelled
+    /// or there is no file. <c>gisDrift.apply</c>, <c>gisDrift.keep</c> and <c>gisDrift.applyShapes</c> must
+    /// echo it; a missing or outdated stamp is refused with <c>GIS_DRIFT_REVIEW_STALE</c> before anything is written.
+    /// </summary>
+    public string? ReviewStamp { get; set; }
 }
 
 /// <summary>One shape edit from the GDB: the floor's outline now and the GDB's, in model metres for the page's drawing.</summary>
@@ -494,6 +505,9 @@ public sealed class GisShapeApplyRequest
 
     /// <summary>The floor type the user picked for each hand-drawn unit, by its key.</summary>
     public GisShapeTypeChoice[] Types { get; set; } = Array.Empty<GisShapeTypeChoice>();
+
+    /// <summary>The <see cref="GisDriftInspectResponse.ReviewStamp"/> of the review these edits were chosen in.</summary>
+    public string? ReviewStamp { get; set; }
 }
 
 /// <summary>A floor type picked on the page for one hand-drawn unit.</summary>
@@ -535,13 +549,19 @@ public sealed class GisDriftChangeItem
     public string Label { get; set; } = string.Empty;
 }
 
-/// <summary>Payload of <c>gisDrift.apply</c>: the drift file and the changes the user kept ticked.</summary>
+/// <summary>
+/// Payload of <c>gisDrift.apply</c> (Accept GDB) and <c>gisDrift.keep</c> (Keep Revit's): the drift file and
+/// the value rows given that one choice, each with the Revit value and GDB value the review showed.
+/// </summary>
 [TsExport]
 public sealed class GisDriftApplyRequest
 {
     public string Path { get; set; } = string.Empty;
 
     public GisDriftChangeItem[] Changes { get; set; } = Array.Empty<GisDriftChangeItem>();
+
+    /// <summary>The <see cref="GisDriftInspectResponse.ReviewStamp"/> of the review these rows were chosen in.</summary>
+    public string? ReviewStamp { get; set; }
 }
 
 [TsExport]

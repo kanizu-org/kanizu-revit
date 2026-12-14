@@ -7,6 +7,16 @@
   import markerIcon from 'leaflet/dist/images/marker-icon.png'
   import markerShadow from 'leaflet/dist/images/marker-shadow.png'
   import { mapCursor } from '$lib/shell/cursor'
+  import {
+    marqueeStyle,
+    referencePointStyle,
+    resolveMapPalette,
+    selectableAreaStyle,
+    shapeHaloStyle,
+    shapeStyle,
+    type MapPalette,
+    type ShapeState
+  } from './mapTokens'
 
   // Leaflet's default marker resolves its icon PNGs relative to the source CSS, which breaks under
   // Vite bundling + the WebView2 virtual host (markers render as a broken image). Drop Leaflet's
@@ -31,17 +41,44 @@
   let referenceMarkerLayer: L.LayerGroup | null = null
   let meshGridLayer: L.GeoJSON | null = null
   let selectedMeshLayer: L.Layer | null = null
+  let selectedMeshHalo: L.GeoJSON | null = null
   let featureSelectionLayer: L.GeoJSON | null = null
+  let featureSelectionHalo: L.GeoJSON | null = null
   let selectableAreaLayer: L.FeatureGroup | null = null
   let featureSelectionInteractive = false
   let rectangleStart: L.LatLng | null = null
   let rectangleLayer: L.Rectangle | null = null
 
+  // Leaflet takes literal colours, so every overlay remembers how to derive its style from the
+  // palette and is repainted when the theme class on <html> changes.
+  let palette = resolveMapPalette()
+  const themedStyles = new WeakMap<L.Layer, (palette: MapPalette) => L.PathOptions>()
+  let themeObserver: MutationObserver | null = null
+
+  // GeoJSON from the host may carry point features, which Leaflet draws as icons without a style.
+  function paint<T extends L.Layer>(layer: T, style: (palette: MapPalette) => L.PathOptions): T {
+    if (typeof (layer as unknown as L.Path).setStyle !== 'function') return layer
+    themedStyles.set(layer, style)
+    ;(layer as unknown as L.Path).setStyle(style(palette))
+    return layer
+  }
+
+  function repaint() {
+    palette = resolveMapPalette()
+    map?.eachLayer((layer) => {
+      const style = themedStyles.get(layer)
+      if (style) (layer as L.Path).setStyle(style(palette))
+    })
+  }
+
   onMount(() => {
     initMap()
+    themeObserver = new MutationObserver(repaint)
+    themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] })
   })
 
   onDestroy(() => {
+    themeObserver?.disconnect()
     mapCursor.set(null)
     if (map) {
       map.remove()
@@ -139,10 +176,9 @@
     markers.forEach(markerInfo => {
       if (!Number.isFinite(markerInfo.latitude) || !Number.isFinite(markerInfo.longitude)) return
 
-      const style = getReferenceMarkerStyle(markerInfo.kind)
-      const circleMarker = L.circleMarker(
-        [markerInfo.latitude, markerInfo.longitude],
-        style
+      const circleMarker = paint(
+        L.circleMarker([markerInfo.latitude, markerInfo.longitude]),
+        (p) => referencePointStyle(p, markerInfo.kind)
       ).addTo(referenceMarkerLayer!)
 
       if (markerInfo.title) {
@@ -164,26 +200,6 @@
     }
   }
 
-  // Survey Point is pine (primary) and Project Base Point is info blue, matching the dots on the
-  // inspector's point cards. A white ring keeps both readable on aerial tiles.
-  function getReferenceMarkerStyle(kind?: string): L.CircleMarkerOptions {
-    if (kind === 'survey') {
-      return { radius: 8, color: '#ffffff', weight: 2, fillColor: '#1d5e51', fillOpacity: 1 }
-    }
-
-    if (kind === 'projectBasePoint') {
-      return { radius: 8, color: '#ffffff', weight: 2, fillColor: '#2f6db5', fillOpacity: 1 }
-    }
-
-    return {
-      radius: 7,
-      color: '#5e6a72',
-      weight: 2,
-      fillColor: '#c7d0d6',
-      fillOpacity: 0.88
-    }
-  }
-
   // Clickable municipality pins for the PLATEAU Online browse step. Kept in their own FeatureGroup
   // so they don't collide with the grid-cell overlay (featureSelectionLayer).
   export function showSelectableAreas(
@@ -198,7 +214,7 @@
     areas.forEach(area => {
       if (!Number.isFinite(area.latitude) || !Number.isFinite(area.longitude)) return
 
-      const circleMarker = L.circleMarker([area.latitude, area.longitude], getSelectableAreaStyle(area.selected))
+      const circleMarker = paint(L.circleMarker([area.latitude, area.longitude]), (p) => selectableAreaStyle(p, area.selected))
       if (area.label) {
         circleMarker.bindTooltip(createTextTooltipContent(area.label), { direction: 'top', offset: [0, -6], opacity: 0.92 })
       }
@@ -224,12 +240,6 @@
     }
   }
 
-  function getSelectableAreaStyle(selected?: boolean): L.CircleMarkerOptions {
-    return selected
-      ? { radius: 7, color: '#1d5e51', weight: 2, fillColor: '#1d5e51', fillOpacity: 0.95 }
-      : { radius: 6, color: '#1d5e51', weight: 2, fillColor: '#6cc2ac', fillOpacity: 0.85 }
-  }
-
   export function showMeshGrid(geoJsonText: string) {
     if (!map || !geoJsonText) return
 
@@ -244,8 +254,9 @@
     }
 
     meshGridLayer = L.geoJSON(geoJson, {
-      style: (feature) => baseMeshGridStyle(feature),
       onEachFeature: (feature, layer) => {
+        paint(layer, (p) => shapeStyle(p, meshState(feature)))
+
         const meshCode = feature?.properties?.meshCode || ''
         const isPrimary = !!feature?.properties?.isPrimary
         
@@ -278,46 +289,38 @@
       meshGridLayer.remove()
       meshGridLayer = null
     }
+    selectedMeshHalo?.remove()
+    selectedMeshHalo = null
     selectedMeshLayer = null
   }
 
-  function baseMeshGridStyle(feature: any): L.PathOptions {
-    const isPrimary = !!(feature?.properties?.isPrimary)
-    return isPrimary
-      ? {
-          color: '#2f6fb0',
-          weight: 2,
-          fillColor: '#4f8dcb',
-          fillOpacity: 0.25,
-          opacity: 1,
-          dashArray: undefined
-        }
-      : {
-          color: '#5e6a72',
-          weight: 1.5,
-          fillColor: '#aeb7bd',
-          fillOpacity: 0.10,
-          opacity: 0.85,
-          dashArray: '6 4'
-        }
+  // The mesh under the point is the candidate until a mesh is clicked.
+  function meshState(feature: any): ShapeState {
+    return feature?.properties?.isPrimary ? 'suggested' : 'idle'
+  }
+
+  // Draws the halo strokes for the features that have one, under the outlines added after it.
+  function addHalo(geoJson: any, stateOf: (feature: any) => ShapeState): L.GeoJSON {
+    return L.geoJSON(geoJson, {
+      filter: (feature) => stateOf(feature) !== 'idle',
+      onEachFeature: (feature, layer) => {
+        paint(layer, (p) => shapeHaloStyle(p, stateOf(feature)) ?? {})
+      }
+    }).addTo(map!)
   }
 
   function highlightMeshLayer(layer: any) {
     if (!layer) return
 
     if (selectedMeshLayer && selectedMeshLayer !== layer) {
-      (selectedMeshLayer as any).setStyle(baseMeshGridStyle((selectedMeshLayer as any).feature))
+      const previous = (selectedMeshLayer as any).feature
+      paint(selectedMeshLayer, (p) => shapeStyle(p, meshState(previous)))
     }
 
     selectedMeshLayer = layer
-    layer.setStyle({
-      color: '#d2691e',
-      weight: 3,
-      fillColor: '#f4a259',
-      fillOpacity: 0.18,
-      opacity: 1,
-      dashArray: undefined
-    })
+    selectedMeshHalo?.remove()
+    selectedMeshHalo = addHalo(layer.feature, () => 'selected')
+    paint(layer, (p) => shapeStyle(p, 'selected'))
 
     if (layer.bringToFront) {
       layer.bringToFront()
@@ -340,9 +343,11 @@
       return
     }
 
+    featureSelectionHalo = addHalo(geoJson, featureSelectionState)
     featureSelectionLayer = L.geoJSON(geoJson, {
-      style: (feature) => featureSelectionStyle(feature),
       onEachFeature: (feature, layer) => {
+        paint(layer, (p) => shapeStyle(p, featureSelectionState(feature)))
+
         const props = feature?.properties ?? {}
         const featureId = String(props.featureId ?? props.tileId ?? '')
         const label = String(props.label ?? featureId)
@@ -377,18 +382,16 @@
       featureSelectionLayer.remove()
       featureSelectionLayer = null
     }
+    featureSelectionHalo?.remove()
+    featureSelectionHalo = null
     featureSelectionInteractive = false
   }
 
-  function featureSelectionStyle(feature: any): L.PathOptions {
+  function featureSelectionState(feature: any): ShapeState {
     const props = feature?.properties ?? {}
-    if (props.isSelected) {
-      return { color: '#d2691e', weight: 3, fillColor: '#f4a259', fillOpacity: 0.32, opacity: 1, dashArray: undefined }
-    }
-    if (props.isSuggested) {
-      return { color: '#2f6fb0', weight: 2, fillColor: '#4f8dcb', fillOpacity: 0.18, opacity: 1, dashArray: '6 4' }
-    }
-    return { color: '#5e6a72', weight: 1.5, fillColor: '#aeb7bd', fillOpacity: 0.10, opacity: 0.85, dashArray: '6 4' }
+    if (props.isSelected) return 'selected'
+    if (props.isSuggested) return 'suggested'
+    return 'idle'
   }
 
   function handleRectangleStart(event: L.LeafletMouseEvent) {
@@ -406,13 +409,7 @@
     if (rectangleLayer) {
       rectangleLayer.setBounds(bounds)
     } else {
-      rectangleLayer = L.rectangle(bounds, {
-        color: '#6cc2ac',
-        weight: 1,
-        fillColor: '#6cc2ac',
-        fillOpacity: 0.1,
-        dashArray: '4 4'
-      }).addTo(map)
+      rectangleLayer = paint(L.rectangle(bounds), marqueeStyle).addTo(map)
     }
   }
 
@@ -451,7 +448,8 @@
 <style>
   /* Leaflet chrome colors are themed via the --map-* CSS variables defined in app.css.
      Light values in :root, dark values in .dark. The map tiles themselves are always
-     OpenStreetMap; only the overlays/tooltips/controls get themed. */
+     OpenStreetMap; only the overlays/tooltips/controls get themed. Overlay colours come
+     from mapTokens.ts. */
   :global(.context-marker-label) {
     background: var(--map-tooltip-bg);
     border: 1px solid var(--map-tooltip-border);

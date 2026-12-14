@@ -1,8 +1,7 @@
-/* Vendored from Kanizu, unchanged below this comment.
-   Source: github.com/dmalmq/kanizu, PR #559 (DS-1, Framed Sheet v2.1), commit 2e3a8e2,
-   crates/kanizu/tests/fixtures/framed-sheet.css (a Kanizu test keeps it equal to wizard/theme.rs).
-   Do not edit here: copy a new version from Kanizu and update the commit above and the hash in
-   lib/__tests__/tokens.test.ts. Values are HSL triplets: use them as hsl(var(--name)). */
+/* Copied from kanizu-org/kanizu, crates/kanizu/tests/fixtures/framed-sheet.css.
+   Kanizu tests keep this file in sync with wizard/theme.rs. To update the colors,
+   copy the fixture below this comment and update the SHA-256 in lib/__tests__/tokens.test.ts.
+   Use the HSL triplets as hsl(var(--name)). */
 /* Direction B, Framed sheet v2.1. Roles: base = fill, -foreground = label on fill, -text = text and marks on surface. */
   :root {
     color-scheme: light;
@@ -12,9 +11,9 @@
     --card-foreground: 160 7% 8.4%;
     --popover: 0 0% 100%;
     --popover-foreground: 160 7% 8.4%;
-    --primary: 168 52.8% 24.1%;
+    --primary: 168 57.4% 18.4%;
     --primary-foreground: 0 0% 100%;
-    --primary-text: 168 52.8% 24.1%;
+    --primary-text: 168 57.4% 18.4%;
     --secondary: 150 15.4% 94.9%;
     --secondary-foreground: 160 7% 8.4%;
     --muted: 150 15.4% 94.9%;
@@ -28,7 +27,7 @@
     --border: 157.5 11.1% 85.9%;
     --input: 154.3 6.3% 56.1%;
     --input-frame: 154 6% 50%;
-    --ring: 168 52.8% 24.1%;
+    --ring: 168 57.4% 18.4%;
     --info: 211.6 63.9% 40.2%;
     --info-foreground: 0 0% 100%;
     --info-text: 211.6 63.9% 40.2%;
@@ -37,8 +36,8 @@
     --artwork-foreground: 0 0% 100%;
     --artwork-text: 296.4 36.2% 36.3%;
     --artwork-muted: 304.3 33.3% 91.8%;
-    --success: 168 52.8% 24.1%;
-    --success-text: 168 52.8% 24.1%;
+    --success: 168 57.4% 18.4%;
+    --success-text: 168 57.4% 18.4%;
     --warning: 37.6 72.8% 55.3%;
     --warning-foreground: 160 7% 8.4%;
     --warning-text: 34.4 100% 28%;

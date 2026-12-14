@@ -1,4 +1,4 @@
-import type { GisShapeEditItem, GisDriftInspectResponse } from '$lib/bridge/contracts.generated'
+import type { GisDriftChangeItem, GisShapeEditItem, GisDriftInspectResponse } from '$lib/bridge/contracts.generated'
 
 type Drift = Pick<GisDriftInspectResponse, 'modelKey' | 'fileModel' | 'source' | 'changes'>
 
@@ -6,7 +6,7 @@ type Drift = Pick<GisDriftInspectResponse, 'modelKey' | 'fileModel' | 'source' |
  * Why a drift file cannot be matched to the open model: it names another model, or the open model
  * has no id yet because it was never exported. Rows match elements by UniqueId alone, and a copied
  * or detached model keeps the UniqueIds of its source, so in both cases a row can still find an
- * element and none of them may start ticked.
+ * element that is not the one the GDB edit was made for.
  */
 export type ModelMismatch = 'other-model' | 'no-model-id' | null
 
@@ -16,10 +16,55 @@ export function modelMismatch(drift: Drift): ModelMismatch {
   return drift.modelKey !== drift.fileModel ? 'other-model' : null
 }
 
-/** The indexes of the rows that start unticked: every row on a mismatch, else the conflicts. */
-export function initiallyUnticked(drift: Drift): Set<number> {
-  const mismatch = modelMismatch(drift) !== null
-  return new Set(drift.changes.flatMap((change, index) => (mismatch || change.conflict ? [index] : [])))
+/** What the user answers for one value row. Nothing is written for an undecided row. */
+export type RowChoice = 'accept' | 'keep' | 'undecided'
+
+/**
+ * Every value row starts undecided, so a row is written only for an answer the user gave in this
+ * review. Revit lists a row again after it was kept or skipped, and a starting answer would then
+ * overwrite it.
+ */
+export function initialChoices(drift: Pick<Drift, 'changes'>): RowChoice[] {
+  return drift.changes.map(() => 'undecided')
+}
+
+/** Revit stamps every review it will accept a write for. Without a stamp nothing may be sent. */
+export function hasReviewStamp(drift: Pick<GisDriftInspectResponse, 'reviewStamp'>): boolean {
+  return typeof drift.reviewStamp === 'string' && drift.reviewStamp.length > 0
+}
+
+type Reviewed = Drift & Pick<GisDriftInspectResponse, 'path' | 'documentTitle' | 'appliedVersion'>
+
+const REVIEW_FIELDS = ['path', 'source', 'documentTitle', 'modelKey', 'fileModel', 'appliedVersion'] as const
+
+// Every field of a row, so a field added to the contract must be listed before this compiles.
+const ROW_FIELDS: Record<keyof GisDriftChangeItem, true> = {
+  binding: true, conflict: true, feature: true, field: true, label: true, layer: true, newValue: true, oldValue: true, parameter: true, uniqueId: true
+}
+const rowKey = (change: GisDriftChangeItem) => JSON.stringify((Object.keys(ROW_FIELDS) as (keyof GisDriftChangeItem)[]).sort().map((field) => change[field]))
+
+/**
+ * The choices of the review read after a write. The answer of a row the write did not send moves
+ * to the new review only when both reviews name the same file, model and applied version and
+ * exactly one row on each side has every reviewed field in common. Every other row is undecided,
+ * and so is each row the write sent, whether Revit wrote, kept or skipped it.
+ */
+export function carryChoices(before: Reviewed, choices: RowChoice[], sent: ReadonlySet<number>, after: Reviewed): RowChoice[] {
+  const carried = initialChoices(after)
+  if (REVIEW_FIELDS.some((field) => before[field] !== after[field])) return carried
+  const count = (rows: GisDriftChangeItem[]) => rows.reduce((seen, row) => seen.set(rowKey(row), (seen.get(rowKey(row)) ?? 0) + 1), new Map<string, number>())
+  const beforeCount = count(before.changes)
+  const afterCount = count(after.changes)
+  const keepAllowed = canKeepRevit(after)
+  after.changes.forEach((row, index) => {
+    const key = rowKey(row)
+    if (beforeCount.get(key) !== 1 || afterCount.get(key) !== 1) return
+    const source = before.changes.findIndex((candidate) => rowKey(candidate) === key)
+    const choice = choices[source]
+    if (sent.has(source) || !choice || (choice === 'keep' && !keepAllowed)) return
+    carried[index] = choice
+  })
+  return carried
 }
 
 /** A hand-picked file or a mismatch names both models before anything is accepted. */

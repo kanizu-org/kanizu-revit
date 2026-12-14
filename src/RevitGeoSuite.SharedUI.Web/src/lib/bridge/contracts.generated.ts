@@ -587,6 +587,7 @@ export interface GisAuditFindingItem {
 export interface GisDriftApplyRequest {
   changes: GisDriftChangeItem[]
   path: string
+  reviewStamp?: string | null
 }
 
 export interface GisDriftChangeItem {
@@ -617,6 +618,7 @@ export interface GisDriftInspectResponse {
   modelKey: string
   path: string
   problems: string[]
+  reviewStamp?: string | null
   shapeFloorTypes: string[]
   shapes: GisShapeEditItem[]
   source: string
@@ -798,6 +800,7 @@ export interface GisSelectElementsResponse {
 
 export interface GisShapeApplyRequest {
   path: string
+  reviewStamp?: string | null
   types: GisShapeTypeChoice[]
   uniqueIds: string[]
 }
@@ -829,6 +832,7 @@ export interface GisShapeTypeChoice {
 }
 
 export interface GisStandardApplyResponse {
+  expectedReviewStamp?: string | null
   log: string[]
   skipped: string[]
 }
