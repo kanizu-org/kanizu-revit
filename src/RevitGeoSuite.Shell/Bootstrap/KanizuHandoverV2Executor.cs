@@ -1,0 +1,2172 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using Autodesk.Revit.DB;
+using Autodesk.Revit.DB.Architecture;
+using Autodesk.Revit.DB.Structure;
+using NetTopologySuite.Geometries;
+using RevitGeoSuite.Core.Storage;
+using RevitGeoSuite.FloorPlanExport.Core.Bootstrap;
+using RevitGeoSuite.FloorPlanExport.Core.Handover;
+using RevitGeoSuite.FloorPlanExport.Core.Standards;
+using RevitGeoSuite.FloorPlanExport.Core.VerticalImport;
+using RevitGeoSuite.RevitInterop.Storage;
+using NtsGeometry = NetTopologySuite.Geometries.Geometry;
+using RevitTransaction = Autodesk.Revit.DB.Transaction;
+
+namespace RevitGeoSuite.Shell.Bootstrap;
+
+/// <summary>Execution counts returned by <see cref="KanizuHandoverV2Executor"/> for one v2 handover document.</summary>
+internal sealed class HandoverV2ExecutionSummary
+{
+    public int Created { get; set; }
+
+    public int Updated { get; set; }
+
+    public int Skipped { get; set; }
+
+    public int LevelsAdopted { get; set; }
+
+    public List<string> Warnings { get; } = new();
+}
+
+/// <summary>
+/// Native Revit executor for projected Handover v2 documents (<c>kanizu.station-shell</c> and
+/// <c>kanizu.vertical-circulation</c>, <c>schema_version: 2</c>) covering ALL 12 element kinds:
+/// <list type="bullet">
+///   <item>Shell (8): <c>level</c>, <c>slab</c>, <c>wall</c>, <c>opening</c>, <c>gate</c>, <c>locker</c>, <c>track</c>, <c>tactile</c></item>
+///   <item>Vertical (4): <c>assembly</c>, <c>escalator</c> (incl. moving walkway), <c>shaft</c>, <c>void</c></item>
+/// </list>
+/// Runs inside the caller's outer <see cref="TransactionGroup"/>, stamps every created element with
+/// <see cref="KanizuElementOwnershipStorage"/>, updates <see cref="KanizuSyncBindingStorePayload"/>
+/// (including child run/landing labels under assembly keys), and verifies every outcome via
+/// <see cref="KanizuBootstrapHandoverPreflight.ValidateApplyOutcome"/>. Writes zero sidecar files.
+/// </summary>
+internal static class KanizuHandoverV2Executor
+{
+    private const double MetersToFeet = ProjectedHandoverTransform.MetersToFeet;
+    private const double FeetToMeters = ProjectedHandoverTransform.FeetToMeters;
+    private const double MillimetersToFeet = MetersToFeet / 1000.0d;
+    private const double MinRunWidthFeet = 0.50d;
+    private const double DefaultLandingThicknessFeet = 0.20d * MetersToFeet;
+    private const double MinVoidOverlapSqFeet = 0.01d;
+    private const double MaxHostWallProjectionDistanceFeet = 0.50d;
+    private const double RailHeadWidthFeet = 0.075d * MetersToFeet;
+    private const double RailHeadHeightFeet = 0.140d * MetersToFeet;
+    private const double TactileHeightFeet = 0.006d * MetersToFeet;
+
+    private static readonly GeometryFactory NtsFactory = new();
+    private static readonly string[] WidthParameterNames = { "Width", "幅" };
+    private static readonly string[] HeightParameterNames = { "Height", "高さ" };
+    private static readonly string[] SillHeightParameterNames = { "Sill Height", "下端高さ" };
+
+    public static HandoverV2ExecutionSummary Execute(
+        Document doc,
+        ProjectedHandoverV2Document v2Doc,
+        string? stationUuid,
+        string resolvedModelId,
+        ProjectedHandoverTransform transform,
+        IReadOnlyList<PersistedBootstrapLevelBinding> manifestLevelBindings,
+        KanizuSyncBindingStorePayload workingBindings,
+        bool updateExistingOnChange)
+    {
+        if (doc is null)
+        {
+            throw new ArgumentNullException(nameof(doc));
+        }
+
+        if (v2Doc is null)
+        {
+            throw new ArgumentNullException(nameof(v2Doc));
+        }
+
+        if (transform is null)
+        {
+            throw new ArgumentNullException(nameof(transform));
+        }
+
+        if (workingBindings is null)
+        {
+            throw new ArgumentNullException(nameof(workingBindings));
+        }
+
+        List<ProjectedV2TargetLevel> targetLevels = ReadTargetLevels(doc, manifestLevelBindings);
+
+        Func<string, LiveRevitElementDescriptor?> resolveLiveElement = uid =>
+        {
+            if (string.IsNullOrWhiteSpace(uid))
+            {
+                return null;
+            }
+
+            Element? elem = doc.GetElement(uid.Trim());
+            return elem is not null && elem.IsValidObject
+                ? KanizuBootstrapSyncCoordinator.DescribeLiveElement(elem)
+                : null;
+        };
+
+        ProjectedHandoverV2Plan plan = ProjectedHandoverV2Planner.Plan(
+            v2Doc,
+            stationUuid,
+            resolvedModelId,
+            transform,
+            targetLevels,
+            workingBindings,
+            resolveLiveElement,
+            updateExistingOnChange);
+
+        HandoverV2ExecutionSummary summary = new();
+        summary.Warnings.AddRange(plan.Warnings);
+
+        string ownerAppId = ProjectedHandoverV2Planner.OwnerApplicationIdForSchema(v2Doc.Schema);
+        string handoverLabel = v2Doc.IsStationShell ? "station-shell-v2" : "vertical-circulation-v2";
+
+        List<(string Id, string Kind, string Action, string Status, string Message, string? UniqueId)> outcomeItems = new(plan.Elements.Count);
+        Dictionary<string, IReadOnlyList<string>> linkedUidsByKey = new(StringComparer.Ordinal);
+        int failedCount = 0;
+
+        // 1. Delete previously owned elements marked for Update (openings before walls to prevent double-delete).
+        List<PlannedProjectedV2Element> elementsToDelete = plan.Elements
+            .Where(e => e.Action == ProjectedV2ElementAction.Update && e.PreviousUniqueIdsToDelete.Count > 0)
+            .OrderBy(e => DeleteOrder(e.Kind))
+            .ToList();
+
+        if (elementsToDelete.Count > 0)
+        {
+            RunVerifiedTransaction(doc, $"Kanizu v2: Remove updated {handoverLabel} elements", () =>
+            {
+                foreach (PlannedProjectedV2Element item in elementsToDelete)
+                {
+                    foreach (string prevUid in item.PreviousUniqueIdsToDelete)
+                    {
+                        DeleteOwnedElement(doc, ownerAppId, item.SyncKey, prevUid);
+                    }
+                }
+            });
+        }
+
+        if (v2Doc.IsStationShell)
+        {
+            ExecuteShellPlan(
+                doc,
+                plan,
+                ownerAppId,
+                workingBindings,
+                summary,
+                outcomeItems,
+                linkedUidsByKey,
+                ref failedCount);
+        }
+        else
+        {
+            ExecuteVerticalPlan(
+                doc,
+                plan,
+                ownerAppId,
+                workingBindings,
+                summary,
+                outcomeItems,
+                linkedUidsByKey,
+                ref failedCount);
+        }
+
+        // Strict fail-fast post-apply outcome verification (live Revit existence of EVERY created/updated/skipped element).
+        KanizuBootstrapHandoverPreflight.ValidateApplyOutcome(
+            handoverLabel,
+            failedCount,
+            outcomeItems,
+            uid => !string.IsNullOrWhiteSpace(uid) && doc.GetElement(uid.Trim()) is Element el && el.IsValidObject,
+            linkedUidsByKey);
+
+        workingBindings.UpsertStreamState(new KanizuSyncStreamState
+        {
+            StationUuid = plan.StationUuid,
+            ModelId = plan.ModelId,
+            Schema = v2Doc.Schema,
+            LastHandoverId = v2Doc.HandoverId,
+            LastSeq = v2Doc.Seq,
+            LastSyncedAtUtc = DateTime.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture),
+        });
+
+        return summary;
+    }
+
+    private static void ExecuteShellPlan(
+        Document doc,
+        ProjectedHandoverV2Plan plan,
+        string ownerAppId,
+        KanizuSyncBindingStorePayload workingBindings,
+        HandoverV2ExecutionSummary summary,
+        List<(string Id, string Kind, string Action, string Status, string Message, string? UniqueId)> outcomeItems,
+        Dictionary<string, IReadOnlyList<string>> linkedUidsByKey,
+        ref int failedCount)
+    {
+        // Always record level adoptions & skip-existing elements first.
+        Dictionary<string, Wall> liveWallsBySyncKey = new(StringComparer.Ordinal);
+        bool hasActionableShellWork = plan.Elements.Any(e =>
+            e.Action == ProjectedV2ElementAction.Create || e.Action == ProjectedV2ElementAction.Update);
+
+        // Pre-populate liveWallsBySyncKey for SkipExisting walls so new/updated openings can host into them.
+        foreach (PlannedProjectedV2Element item in plan.Elements)
+        {
+            if (item.Source is ProjectedWallElement
+                && item.Action == ProjectedV2ElementAction.SkipExisting
+                && !string.IsNullOrWhiteSpace(item.ExistingRevitUniqueId))
+            {
+                if (doc.GetElement(item.ExistingRevitUniqueId!) is Wall existingWall && existingWall.IsValidObject)
+                {
+                    liveWallsBySyncKey[item.SyncKey] = existingWall;
+                }
+            }
+        }
+
+        if (!hasActionableShellWork)
+        {
+            foreach (PlannedProjectedV2Element item in plan.Elements)
+            {
+                RecordNonMutatingItem(plan, item, workingBindings, summary, outcomeItems, linkedUidsByKey);
+            }
+
+            return;
+        }
+
+        List<WallType> basicWallTypes = new FilteredElementCollector(doc)
+            .OfClass(typeof(WallType))
+            .Cast<WallType>()
+            .Where(wt => wt.Kind == WallKind.Basic)
+            .ToList();
+        List<FloorType> floorTypes = new FilteredElementCollector(doc)
+            .OfClass(typeof(FloorType))
+            .Cast<FloorType>()
+            .Where(ft => !ft.IsFoundationSlab)
+            .ToList();
+        if (floorTypes.Count == 0)
+        {
+            floorTypes = new FilteredElementCollector(doc)
+                .OfClass(typeof(FloorType))
+                .Cast<FloorType>()
+                .ToList();
+        }
+
+        List<FamilySymbol> doorSymbols = new FilteredElementCollector(doc)
+            .OfClass(typeof(FamilySymbol))
+            .OfCategory(BuiltInCategory.OST_Doors)
+            .Cast<FamilySymbol>()
+            .ToList();
+
+        int localFailed = 0;
+        RunVerifiedTransaction(doc, "Kanizu v2: Apply station shell elements", () =>
+        {
+            bool anyWallsCreated = false;
+            bool regeneratedForOpenings = false;
+
+            foreach (PlannedProjectedV2Element item in plan.Elements)
+            {
+                if (item.Action == ProjectedV2ElementAction.AdoptLevel || item.Action == ProjectedV2ElementAction.SkipExisting)
+                {
+                    RecordNonMutatingItem(plan, item, workingBindings, summary, outcomeItems, linkedUidsByKey);
+                    continue;
+                }
+
+                Level baseLevel = doc.GetElement(new ElementId(item.TargetLevel.ElementId)) as Level
+                    ?? throw new InvalidOperationException(
+                        $"Matched Revit Level '{item.TargetLevel.Name}' (#{item.TargetLevel.ElementId}) for {item.Kind} '{item.SyncKey}' was not found.");
+
+                if (item.Source is ProjectedOpeningElement && anyWallsCreated && !regeneratedForOpenings)
+                {
+                    doc.Regenerate();
+                    regeneratedForOpenings = true;
+                }
+
+                (Element? createdEl, string buildMode, string error) = item.Source switch
+                {
+                    ProjectedSlabElement slab => BuildSlab(doc, slab, baseLevel, plan.Transform, floorTypes, ownerAppId),
+                    ProjectedWallElement wall => BuildWall(doc, wall, baseLevel, plan.Transform, basicWallTypes, ownerAppId),
+                    ProjectedOpeningElement opening => BuildOpening(doc, opening, baseLevel, plan.Transform, liveWallsBySyncKey, doorSymbols, ownerAppId),
+                    ProjectedGateElement gate => BuildGate(doc, gate, baseLevel, plan.Transform, ownerAppId),
+                    ProjectedLockerElement locker => BuildLocker(doc, locker, baseLevel, plan.Transform, ownerAppId),
+                    ProjectedTrackElement track => BuildTrack(doc, track, baseLevel, plan.Transform, ownerAppId),
+                    ProjectedTactileElement tactile => BuildTactile(doc, tactile, baseLevel, plan.Transform, ownerAppId),
+                    _ => (null, "Unsupported", $"Unsupported shell v2 element kind '{item.Kind}'."),
+                };
+
+                if (createdEl is null)
+                {
+                    localFailed++;
+                    outcomeItems.Add((item.SyncKey, item.Kind, item.Action.ToString(), "Failed", error, null));
+                    continue;
+                }
+
+                if (createdEl is Wall builtWall)
+                {
+                    liveWallsBySyncKey[item.SyncKey] = builtWall;
+                    anyWallsCreated = true;
+                }
+
+                RecordCreatedOrUpdatedSingleElement(
+                    plan,
+                    item,
+                    createdEl,
+                    buildMode,
+                    workingBindings,
+                    summary,
+                    outcomeItems,
+                    linkedUidsByKey);
+            }
+        });
+
+        failedCount += localFailed;
+    }
+
+    private static void ExecuteVerticalPlan(
+        Document doc,
+        ProjectedHandoverV2Plan plan,
+        string ownerAppId,
+        KanizuSyncBindingStorePayload workingBindings,
+        HandoverV2ExecutionSummary summary,
+        List<(string Id, string Kind, string Action, string Status, string Message, string? UniqueId)> outcomeItems,
+        Dictionary<string, IReadOnlyList<string>> linkedUidsByKey,
+        ref int failedCount)
+    {
+        List<StairsType> stairTypes = new FilteredElementCollector(doc)
+            .OfClass(typeof(StairsType))
+            .Cast<StairsType>()
+            .ToList();
+
+        // Pass 1: Assemblies (native StairsEditScope MUST run outside any active Transaction, inside outer TransactionGroup).
+        foreach (PlannedProjectedV2Element item in plan.Elements.Where(e => e.Source is ProjectedAssemblyElement))
+        {
+            if (item.Action == ProjectedV2ElementAction.SkipExisting)
+            {
+                RecordNonMutatingItem(plan, item, workingBindings, summary, outcomeItems, linkedUidsByKey);
+                continue;
+            }
+
+            ProjectedAssemblyElement asm = (ProjectedAssemblyElement)item.Source;
+            Level baseLevel = doc.GetElement(new ElementId(item.TargetLevel.ElementId)) as Level
+                ?? throw new InvalidOperationException($"Base level #{item.TargetLevel.ElementId} for assembly '{item.SyncKey}' not found.");
+            Level? topLevel = item.UpperTargetLevelElementId.HasValue
+                ? doc.GetElement(new ElementId(item.UpperTargetLevelElementId.Value)) as Level
+                : null;
+
+            (Element? stairElem, Dictionary<string, KanizuSyncChildBinding> children, string buildMode, string error) =
+                BuildAssembly(doc, asm, baseLevel, topLevel, plan.Transform, stairTypes, ownerAppId);
+
+            if (stairElem is null)
+            {
+                failedCount++;
+                outcomeItems.Add((item.SyncKey, item.Kind, item.Action.ToString(), "Failed", error, null));
+                continue;
+            }
+
+            RecordCreatedOrUpdatedSingleElement(
+                plan,
+                item,
+                stairElem,
+                buildMode,
+                workingBindings,
+                summary,
+                outcomeItems,
+                linkedUidsByKey,
+                children);
+        }
+
+        // Pass 2: Escalators (incl. MovingWalkway), Shafts, and Voids in one verified transaction.
+        List<PlannedProjectedV2Element> nonAssemblyItems = plan.Elements
+            .Where(e => e.Source is not ProjectedAssemblyElement)
+            .ToList();
+
+        bool hasNonAssemblyWork = nonAssemblyItems.Any(e =>
+            e.Action == ProjectedV2ElementAction.Create || e.Action == ProjectedV2ElementAction.Update);
+
+        if (!hasNonAssemblyWork)
+        {
+            foreach (PlannedProjectedV2Element item in nonAssemblyItems)
+            {
+                RecordNonMutatingItem(plan, item, workingBindings, summary, outcomeItems, linkedUidsByKey);
+            }
+
+            return;
+        }
+
+        int localFailed = 0;
+        RunVerifiedTransaction(doc, "Kanizu v2: Apply vertical circulation elements", () =>
+        {
+            Dictionary<long, List<(Floor Floor, NtsGeometry Outline)>> floorsByLevelCache = new();
+
+            foreach (PlannedProjectedV2Element item in nonAssemblyItems)
+            {
+                if (item.Action == ProjectedV2ElementAction.SkipExisting)
+                {
+                    RecordNonMutatingItem(plan, item, workingBindings, summary, outcomeItems, linkedUidsByKey);
+                    continue;
+                }
+
+                Level baseLevel = doc.GetElement(new ElementId(item.TargetLevel.ElementId)) as Level
+                    ?? throw new InvalidOperationException($"Base level #{item.TargetLevel.ElementId} for {item.Kind} '{item.SyncKey}' not found.");
+
+                if (item.Source is ProjectedVoidElement voidEl)
+                {
+                    (List<(Opening Opening, long HostFloorId)> openings, string error) =
+                        BuildVoid(doc, voidEl, baseLevel, plan.Transform, floorsByLevelCache, ownerAppId);
+
+                    if (openings.Count == 0)
+                    {
+                        localFailed++;
+                        outcomeItems.Add((item.SyncKey, item.Kind, item.Action.ToString(), "Failed", error, null));
+                        continue;
+                    }
+
+                    bool isUpdate = item.Action == ProjectedV2ElementAction.Update;
+                    if (isUpdate)
+                    {
+                        summary.Updated++;
+                    }
+                    else
+                    {
+                        summary.Created++;
+                    }
+
+                    string primaryUid = openings[0].Opening.UniqueId;
+                    List<string> additionalUids = openings.Skip(1).Select(o => o.Opening.UniqueId).ToList();
+                    List<string> allUids = openings.Select(o => o.Opening.UniqueId).ToList();
+
+                    workingBindings.UpsertBinding(new KanizuSyncBindingEntry
+                    {
+                        StationUuid = plan.StationUuid,
+                        ModelId = plan.ModelId,
+                        SyncKey = item.SyncKey,
+                        Schema = plan.Document.Schema,
+                        Kind = item.Kind,
+                        DiagnosticId = item.Source.Id,
+                        RevitUniqueId = primaryUid,
+                        AdditionalUniqueIds = additionalUids,
+                        FacetHashes = CloneStringDictionary(item.Source.Sync.Hashes),
+                        BuildMode = "Opening",
+                        LastSeq = plan.Document.Seq,
+                    });
+
+                    linkedUidsByKey[item.SyncKey] = Array.AsReadOnly(allUids.ToArray());
+                    outcomeItems.Add((
+                        item.SyncKey,
+                        item.Kind,
+                        item.Action.ToString(),
+                        isUpdate ? "Updated" : "Created",
+                        string.Empty,
+                        primaryUid));
+                    continue;
+                }
+
+                (Element? built, string buildMode, string err) = item.Source switch
+                {
+                    ProjectedEscalatorElement esc => BuildEscalator(doc, esc, baseLevel, plan.Transform, ownerAppId),
+                    ProjectedShaftElement shaft => BuildShaft(doc, shaft, baseLevel, plan.Transform, ownerAppId),
+                    _ => (null, "Unsupported", $"Unsupported vertical v2 element kind '{item.Kind}'."),
+                };
+
+                if (built is null)
+                {
+                    localFailed++;
+                    outcomeItems.Add((item.SyncKey, item.Kind, item.Action.ToString(), "Failed", err, null));
+                    continue;
+                }
+
+                RecordCreatedOrUpdatedSingleElement(
+                    plan,
+                    item,
+                    built,
+                    buildMode,
+                    workingBindings,
+                    summary,
+                    outcomeItems,
+                    linkedUidsByKey);
+            }
+        });
+
+        failedCount += localFailed;
+    }
+
+    private static (Element? Element, string BuildMode, string Error) BuildSlab(
+        Document doc,
+        ProjectedSlabElement slab,
+        Level baseLevel,
+        ProjectedHandoverTransform transform,
+        List<FloorType> floorTypes,
+        string ownerAppId)
+    {
+        FloorType? floorType = floorTypes.FirstOrDefault(ft =>
+                string.Equals(ft.Name, slab.FloorType, StringComparison.OrdinalIgnoreCase))
+            ?? floorTypes.FirstOrDefault();
+        if (floorType is null)
+        {
+            return (null, "Skipped", $"No FloorType is available in the document for slab '{slab.SyncKey}' (requested '{slab.FloorType}').");
+        }
+
+        double shortCurveTol = doc.Application.ShortCurveTolerance;
+        IReadOnlyList<LocalPoint3DFeet> localRing = transform.ToLocalRing(slab.Ring, baseLevel.ProjectElevation);
+        double minH = slab.Ring.Min(p => p.HeightAboveLevelMeters);
+        double maxH = slab.Ring.Max(p => p.HeightAboveLevelMeters);
+        double baseZFeet = baseLevel.ProjectElevation + (minH * MetersToFeet);
+
+        CurveLoop? loop = TryBuildHorizontalCurveLoop(localRing, baseZFeet, shortCurveTol);
+        if (loop is null)
+        {
+            return (null, "Skipped", $"Slab '{slab.SyncKey}' ring could not form a valid Revit CurveLoop.");
+        }
+
+        using SubTransaction sub = new(doc);
+        if (sub.Start() != TransactionStatus.Started)
+        {
+            return (null, "Skipped", $"Could not start SubTransaction for slab '{slab.SyncKey}'.");
+        }
+
+        try
+        {
+            Floor createdFloor;
+            if ((maxH - minH) > 0.001d)
+            {
+                // Sloped ramp slab: compute planar slope arrow from lowest to highest vertex.
+                ProjectedPoint3D loPt = slab.Ring.OrderBy(p => p.HeightAboveLevelMeters).First();
+                ProjectedPoint3D hiPt = slab.Ring.OrderByDescending(p => p.HeightAboveLevelMeters).First();
+                LocalPoint3DFeet lo = transform.ToLocalPoint3D(loPt, baseLevel.ProjectElevation);
+                LocalPoint3DFeet hi = transform.ToLocalPoint3D(hiPt, baseLevel.ProjectElevation);
+                double runFeet = lo.Distance2DTo(hi);
+                double riseFeet = hi.ZFeet - lo.ZFeet;
+
+                if (runFeet > shortCurveTol * 2.0d)
+                {
+                    Line slopeArrow = Line.CreateBound(
+                        new XYZ(lo.XFeet, lo.YFeet, baseZFeet),
+                        new XYZ(hi.XFeet, hi.YFeet, baseZFeet));
+                    double slope = riseFeet / runFeet;
+                    createdFloor = Floor.Create(
+                        doc,
+                        new List<CurveLoop> { loop },
+                        floorType.Id,
+                        baseLevel.Id,
+                        false,
+                        slopeArrow,
+                        slope);
+                }
+                else
+                {
+                    createdFloor = Floor.Create(doc, new List<CurveLoop> { loop }, floorType.Id, baseLevel.Id);
+                }
+            }
+            else
+            {
+                createdFloor = Floor.Create(doc, new List<CurveLoop> { loop }, floorType.Id, baseLevel.Id);
+            }
+
+            if (Math.Abs(minH) > 1e-4d)
+            {
+                Parameter? offsetParam = createdFloor.get_Parameter(BuiltInParameter.FLOOR_HEIGHTABOVELEVEL_PARAM);
+                if (offsetParam is not null && !offsetParam.IsReadOnly && offsetParam.StorageType == StorageType.Double)
+                {
+                    offsetParam.Set(minH * MetersToFeet);
+                }
+            }
+
+            StampSyncMetadata(createdFloor, ownerAppId, slab.SyncKey, slab.Id);
+            if (sub.Commit() != TransactionStatus.Committed)
+            {
+                return (null, "Skipped", $"SubTransaction commit failed for slab '{slab.SyncKey}'.");
+            }
+
+            return (createdFloor, slab.IsRamp ? "NativeRampFloor" : "NativeFloor", string.Empty);
+        }
+        catch (Exception ex)
+        {
+            if (sub.GetStatus() == TransactionStatus.Started)
+            {
+                sub.RollBack();
+            }
+
+            return (null, "Skipped", $"Failed to build slab '{slab.SyncKey}': {ex.Message}");
+        }
+    }
+
+    private static (Element? Element, string BuildMode, string Error) BuildWall(
+        Document doc,
+        ProjectedWallElement wall,
+        Level baseLevel,
+        ProjectedHandoverTransform transform,
+        List<WallType> basicWallTypes,
+        string ownerAppId)
+    {
+        WallType? wallType = basicWallTypes.FirstOrDefault(wt =>
+                string.Equals(wt.Name, wall.WallType, StringComparison.OrdinalIgnoreCase))
+            ?? basicWallTypes
+                .OrderBy(wt => Math.Abs((wt.Width * FeetToMeters) - wall.ThicknessMeters))
+                .FirstOrDefault();
+        if (wallType is null)
+        {
+            return (null, "Skipped", $"No Basic WallType is available in the document for wall '{wall.SyncKey}'.");
+        }
+
+        double shortCurveTol = doc.Application.ShortCurveTolerance;
+        LocalPoint3DFeet start = transform.ToLocalPoint3D(wall.Start, baseLevel.ProjectElevation);
+        LocalPoint3DFeet end = transform.ToLocalPoint3D(wall.End, baseLevel.ProjectElevation);
+        XYZ p0 = new(start.XFeet, start.YFeet, baseLevel.ProjectElevation);
+        XYZ p1 = new(end.XFeet, end.YFeet, baseLevel.ProjectElevation);
+        if (p0.DistanceTo(p1) <= shortCurveTol * 2.0d)
+        {
+            return (null, "Skipped", $"Wall '{wall.SyncKey}' centerline is shorter than Revit short-curve tolerance.");
+        }
+
+        double baseOffsetFeet = wall.Start.HeightAboveLevelMeters * MetersToFeet;
+        double heightFeet = wall.HeightMeters * MetersToFeet;
+
+        using SubTransaction sub = new(doc);
+        if (sub.Start() != TransactionStatus.Started)
+        {
+            return (null, "Skipped", $"Could not start SubTransaction for wall '{wall.SyncKey}'.");
+        }
+
+        try
+        {
+            Line curve = Line.CreateBound(p0, p1);
+            Wall createdWall = Wall.Create(
+                doc,
+                curve,
+                wallType.Id,
+                baseLevel.Id,
+                heightFeet,
+                baseOffsetFeet,
+                false,
+                false);
+
+            Parameter? topConstraint = createdWall.get_Parameter(BuiltInParameter.WALL_HEIGHT_TYPE);
+            if (topConstraint is not null && !topConstraint.IsReadOnly && topConstraint.StorageType == StorageType.ElementId)
+            {
+                topConstraint.Set(ElementId.InvalidElementId);
+            }
+
+            Parameter? userHeight = createdWall.get_Parameter(BuiltInParameter.WALL_USER_HEIGHT_PARAM);
+            if (userHeight is not null && !userHeight.IsReadOnly && userHeight.StorageType == StorageType.Double)
+            {
+                userHeight.Set(heightFeet);
+            }
+
+            StampSyncMetadata(createdWall, ownerAppId, wall.SyncKey, wall.Id);
+            if (sub.Commit() != TransactionStatus.Committed)
+            {
+                return (null, "Skipped", $"SubTransaction commit failed for wall '{wall.SyncKey}'.");
+            }
+
+            return (createdWall, "NativeBasicWall", string.Empty);
+        }
+        catch (Exception ex)
+        {
+            if (sub.GetStatus() == TransactionStatus.Started)
+            {
+                sub.RollBack();
+            }
+
+            return (null, "Skipped", $"Failed to build wall '{wall.SyncKey}': {ex.Message}");
+        }
+    }
+
+    private static (Element? Element, string BuildMode, string Error) BuildOpening(
+        Document doc,
+        ProjectedOpeningElement opening,
+        Level baseLevel,
+        ProjectedHandoverTransform transform,
+        Dictionary<string, Wall> liveWallsBySyncKey,
+        List<FamilySymbol> doorSymbols,
+        string ownerAppId)
+    {
+        LocalPoint3DFeet pt = transform.ToLocalPoint3D(opening.Point, baseLevel.ProjectElevation);
+        double widthFeet = opening.WidthMeters * MetersToFeet;
+        double heightFeet = opening.HeightMeters * MetersToFeet;
+        double sillFeet = opening.Point.HeightAboveLevelMeters * MetersToFeet;
+
+        if (!opening.Freestanding)
+        {
+            if (!liveWallsBySyncKey.TryGetValue(opening.HostWallKey, out Wall? hostWall) || hostWall is null || !hostWall.IsValidObject)
+            {
+                return (null, "Skipped", $"Host wall '{opening.HostWallKey}' for opening '{opening.SyncKey}' was not found in the active document.");
+            }
+
+            FamilySymbol? symbol = doorSymbols.FirstOrDefault(s =>
+                    string.Equals(s.FamilyName, opening.Family, StringComparison.OrdinalIgnoreCase))
+                ?? doorSymbols.FirstOrDefault();
+            if (symbol is null)
+            {
+                return (null, "Skipped", $"No OST_Doors family is loaded for hosted opening '{opening.SyncKey}' (requested '{opening.Family}').");
+            }
+
+            using SubTransaction sub = new(doc);
+            if (sub.Start() != TransactionStatus.Started)
+            {
+                return (null, "Skipped", $"Could not start SubTransaction for opening '{opening.SyncKey}'.");
+            }
+
+            try
+            {
+                if (!symbol.IsActive)
+                {
+                    symbol.Activate();
+                    doc.Regenerate();
+                }
+
+                XYZ placePt = new(pt.XFeet, pt.YFeet, baseLevel.ProjectElevation);
+                if (hostWall.Location is LocationCurve locCurve && locCurve.Curve is not null)
+                {
+                    IntersectionResult? proj = locCurve.Curve.Project(placePt);
+                    if (proj is not null && proj.XYZPoint is not null && proj.Distance <= MaxHostWallProjectionDistanceFeet)
+                    {
+                        placePt = new XYZ(proj.XYZPoint.X, proj.XYZPoint.Y, baseLevel.ProjectElevation);
+                    }
+                }
+
+                FamilyInstance inst = doc.Create.NewFamilyInstance(
+                    placePt,
+                    symbol,
+                    hostWall,
+                    baseLevel,
+                    StructuralType.NonStructural);
+
+                TrySetDoubleParam(inst, widthFeet, BuiltInParameter.DOOR_WIDTH, BuiltInParameter.FAMILY_WIDTH_PARAM, WidthParameterNames);
+                TrySetDoubleParam(inst, heightFeet, BuiltInParameter.DOOR_HEIGHT, BuiltInParameter.FAMILY_HEIGHT_PARAM, HeightParameterNames);
+                TrySetDoubleParam(inst, sillFeet, BuiltInParameter.INSTANCE_SILL_HEIGHT_PARAM, null, SillHeightParameterNames);
+
+                StampSyncMetadata(inst, ownerAppId, opening.SyncKey, opening.Id);
+                if (sub.Commit() != TransactionStatus.Committed)
+                {
+                    return (null, "Skipped", $"SubTransaction commit failed for hosted opening '{opening.SyncKey}'.");
+                }
+
+                return (inst, "HostedDoorFamily", string.Empty);
+            }
+            catch (Exception ex)
+            {
+                if (sub.GetStatus() == TransactionStatus.Started)
+                {
+                    sub.RollBack();
+                }
+
+                return (null, "Skipped", $"Failed to place hosted opening '{opening.SyncKey}': {ex.Message}");
+            }
+        }
+
+        // Freestanding opening: build an OST_Doors DirectShape portal box so freestanding openings are never silently dropped.
+        double halfW = Math.Max(0.10d, widthFeet * 0.5d);
+        double halfDepth = 0.15d * MetersToFeet;
+        return BuildOrientedBoxDirectShape(
+            doc,
+            BuiltInCategory.OST_Doors,
+            ownerAppId,
+            opening.SyncKey,
+            opening.Id,
+            pt.XFeet,
+            pt.YFeet,
+            pt.ZFeet,
+            new Vec2D(1.0d, 0.0d),
+            halfW * 2.0d,
+            halfDepth * 2.0d,
+            heightFeet,
+            "FreestandingOpeningDirectShape");
+    }
+
+    private static (Element? Element, string BuildMode, string Error) BuildGate(
+        Document doc,
+        ProjectedGateElement gate,
+        Level baseLevel,
+        ProjectedHandoverTransform transform,
+        string ownerAppId)
+    {
+        return BuildLinearFixtureOrDirectShape(
+            doc,
+            gate.Start,
+            gate.End,
+            gate.DepthMeters,
+            gate.HeightMeters,
+            gate.Family,
+            BuiltInCategory.OST_SpecialityEquipment,
+            baseLevel,
+            transform,
+            ownerAppId,
+            gate.SyncKey,
+            gate.Id,
+            extraParams: new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["Lanes"] = gate.Lanes,
+            });
+    }
+
+    private static (Element? Element, string BuildMode, string Error) BuildLocker(
+        Document doc,
+        ProjectedLockerElement locker,
+        Level baseLevel,
+        ProjectedHandoverTransform transform,
+        string ownerAppId)
+    {
+        return BuildLinearFixtureOrDirectShape(
+            doc,
+            locker.Start,
+            locker.End,
+            locker.DepthMeters,
+            locker.HeightMeters,
+            locker.Family,
+            BuiltInCategory.OST_Furniture,
+            baseLevel,
+            transform,
+            ownerAppId,
+            locker.SyncKey,
+            locker.Id,
+            extraParams: new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["Columns"] = locker.Cols,
+            });
+    }
+
+    private static (Element? Element, string BuildMode, string Error) BuildTrack(
+        Document doc,
+        ProjectedTrackElement track,
+        Level baseLevel,
+        ProjectedHandoverTransform transform,
+        string ownerAppId)
+    {
+        double shortCurveTol = doc.Application.ShortCurveTolerance;
+        double halfGaugeFeet = (track.GaugeMeters * MetersToFeet) * 0.5d;
+        List<GeometryObject> solids = new();
+
+        for (int i = 0; i < track.Path.Count - 1; i++)
+        {
+            LocalPoint3DFeet a = transform.ToLocalPoint3D(track.Path[i], baseLevel.ProjectElevation);
+            LocalPoint3DFeet b = transform.ToLocalPoint3D(track.Path[i + 1], baseLevel.ProjectElevation);
+            double segLen = a.Distance2DTo(b);
+            if (segLen <= shortCurveTol * 2.0d)
+            {
+                continue;
+            }
+
+            Vec2D u = new Vec2D(b.XFeet - a.XFeet, b.YFeet - a.YFeet).Normalized();
+            Vec2D v = new(-u.Y, u.X);
+            double zBase = Math.Min(a.ZFeet, b.ZFeet);
+
+            // Extrude twin rails at -halfGauge and +halfGauge along the track centerline segment.
+            double[] offsets = { -halfGaugeFeet, halfGaugeFeet };
+            foreach (double lat in offsets)
+            {
+                double cx = ((a.XFeet + b.XFeet) * 0.5d) + (v.X * lat);
+                double cy = ((a.YFeet + b.YFeet) * 0.5d) + (v.Y * lat);
+                Solid? railSolid = TryCreateOrientedBoxSolid(cx, cy, zBase, u, segLen, RailHeadWidthFeet, RailHeadHeightFeet, shortCurveTol);
+                if (railSolid is not null)
+                {
+                    solids.Add(railSolid);
+                }
+            }
+        }
+
+        if (solids.Count == 0)
+        {
+            return (null, "Skipped", $"Track '{track.SyncKey}' produced no valid rail geometry.");
+        }
+
+        return CreateStampedDirectShape(doc, BuiltInCategory.OST_GenericModel, solids, ownerAppId, track.SyncKey, track.Id, "NativeTrackDirectShape");
+    }
+
+    private static (Element? Element, string BuildMode, string Error) BuildTactile(
+        Document doc,
+        ProjectedTactileElement tactile,
+        Level baseLevel,
+        ProjectedHandoverTransform transform,
+        string ownerAppId)
+    {
+        LocalPoint3DFeet a = transform.ToLocalPoint3D(tactile.Start, baseLevel.ProjectElevation);
+        LocalPoint3DFeet b = transform.ToLocalPoint3D(tactile.End, baseLevel.ProjectElevation);
+        double lenFeet = a.Distance2DTo(b);
+        double widthFeet = tactile.WidthMeters * MetersToFeet;
+        Vec2D u = new Vec2D(b.XFeet - a.XFeet, b.YFeet - a.YFeet).Normalized();
+        double cx = (a.XFeet + b.XFeet) * 0.5d;
+        double cy = (a.YFeet + b.YFeet) * 0.5d;
+        double zBase = Math.Min(a.ZFeet, b.ZFeet);
+
+        return BuildOrientedBoxDirectShape(
+            doc,
+            BuiltInCategory.OST_GenericModel,
+            ownerAppId,
+            tactile.SyncKey,
+            tactile.Id,
+            cx,
+            cy,
+            zBase,
+            u,
+            lenFeet,
+            widthFeet,
+            TactileHeightFeet,
+            "NativeTactileDirectShape");
+    }
+
+    private static (Element? Element, Dictionary<string, KanizuSyncChildBinding> Children, string BuildMode, string Error) BuildAssembly(
+        Document doc,
+        ProjectedAssemblyElement asm,
+        Level baseLevel,
+        Level? topLevel,
+        ProjectedHandoverTransform transform,
+        List<StairsType> stairTypes,
+        string ownerAppId)
+    {
+        Dictionary<string, KanizuSyncChildBinding> children = new(StringComparer.Ordinal);
+        StairsType? selectedType = stairTypes.FirstOrDefault(st =>
+                string.Equals(st.Name, asm.StairsType, StringComparison.OrdinalIgnoreCase))
+            ?? stairTypes.FirstOrDefault();
+
+        // Attempt native StairsEditScope first when a valid baseLevel, topLevel, and StairsType exist.
+        if (selectedType is not null && topLevel is not null && topLevel.ProjectElevation > baseLevel.ProjectElevation + 0.05d)
+        {
+            if (TryBuildNativeAssemblyStairs(doc, asm, baseLevel, topLevel, selectedType, transform, out Stairs? nativeStairs, out Dictionary<string, KanizuSyncChildBinding> nativeChildren))
+            {
+                RunVerifiedTransaction(doc, $"Kanizu v2: Stamp stair assembly {asm.SyncKey}", () =>
+                {
+                    StampSyncMetadata(nativeStairs!, ownerAppId, asm.SyncKey, asm.Id);
+                });
+                return (nativeStairs, nativeChildren, "NativeStairsAssembly", string.Empty);
+            }
+        }
+
+        // Complete multi-branch stepped DirectShape builder: preserves EVERY flight branch AND EVERY landing (zero silent drops).
+        Element? dsResult = null;
+        string dsError = string.Empty;
+        RunVerifiedTransaction(doc, $"Kanizu v2: Build stepped assembly {asm.SyncKey}", () =>
+        {
+            (dsResult, dsError) = BuildSteppedAssemblyDirectShape(doc, asm, baseLevel, transform, ownerAppId);
+        });
+
+        if (dsResult is null)
+        {
+            return (null, children, "Skipped", dsError);
+        }
+
+        // Record child label bindings pointing to the composite stair element UID.
+        foreach (string flLabel in asm.Flights.Keys.OrderBy(k => k, StringComparer.Ordinal))
+        {
+            children["flight:" + flLabel] = new KanizuSyncChildBinding
+            {
+                Label = flLabel,
+                Kind = "flight",
+                RevitUniqueId = dsResult.UniqueId,
+            };
+        }
+
+        foreach (string ldLabel in asm.Landings.Keys.OrderBy(k => k, StringComparer.Ordinal))
+        {
+            children["landing:" + ldLabel] = new KanizuSyncChildBinding
+            {
+                Label = ldLabel,
+                Kind = "landing",
+                RevitUniqueId = dsResult.UniqueId,
+            };
+        }
+
+        return (dsResult, children, "SteppedAssemblyDirectShape", string.Empty);
+    }
+
+    private static bool TryBuildNativeAssemblyStairs(
+        Document doc,
+        ProjectedAssemblyElement asm,
+        Level baseLevel,
+        Level topLevel,
+        StairsType stairsType,
+        ProjectedHandoverTransform transform,
+        out Stairs? createdStairs,
+        out Dictionary<string, KanizuSyncChildBinding> children)
+    {
+        createdStairs = null;
+        children = new Dictionary<string, KanizuSyncChildBinding>(StringComparer.Ordinal);
+        double shortCurveTol = doc.Application.ShortCurveTolerance;
+
+        StairsEditScope? scope = null;
+        try
+        {
+            scope = new StairsEditScope(doc, $"Kanizu v2: Create assembly {asm.SyncKey}");
+            ElementId stairsId = scope.Start(baseLevel.Id, topLevel.Id);
+
+            bool txCommitted;
+            using (RevitTransaction tx = new(doc, "Kanizu v2: Build assembly runs and landings"))
+            {
+                if (tx.Start() != TransactionStatus.Started)
+                {
+                    scope.Cancel();
+                    return false;
+                }
+
+                Stairs? stairs = doc.GetElement(stairsId) as Stairs;
+                if (stairs is null)
+                {
+                    tx.RollBack();
+                    scope.Cancel();
+                    return false;
+                }
+
+                if (stairs.GetTypeId() != stairsType.Id)
+                {
+                    stairs.ChangeTypeId(stairsType.Id);
+                }
+
+                foreach (KeyValuePair<string, ProjectedAssemblyFlight> kvp in asm.Flights.OrderBy(k => k.Key, StringComparer.Ordinal))
+                {
+                    ProjectedAssemblyFlight fl = kvp.Value;
+                    LocalPoint3DFeet p0 = transform.ToLocalPoint3D(fl.Start, baseLevel.ProjectElevation);
+                    LocalPoint3DFeet p1 = transform.ToLocalPoint3D(fl.End, baseLevel.ProjectElevation);
+                    double baseOffsetFeet = Math.Min(fl.Start.HeightAboveLevelMeters, fl.End.HeightAboveLevelMeters) * MetersToFeet;
+                    double runZ = baseLevel.ProjectElevation + baseOffsetFeet;
+                    XYZ start = new(p0.XFeet, p0.YFeet, runZ);
+                    XYZ end = new(p1.XFeet, p1.YFeet, runZ);
+                    if (start.DistanceTo(end) <= shortCurveTol * 2.0d)
+                    {
+                        tx.RollBack();
+                        scope.Cancel();
+                        return false;
+                    }
+
+                    Line path = Line.CreateBound(start, end);
+                    StairsRun run = StairsRun.CreateStraightRun(doc, stairsId, path, StairsRunJustification.Center);
+                    run.ActualRunWidth = Math.Max(MinRunWidthFeet, fl.WidthMeters * MetersToFeet);
+                    if (baseOffsetFeet > 1e-4d)
+                    {
+                        run.BaseElevation = baseOffsetFeet;
+                    }
+
+                    children["flight:" + fl.Label] = new KanizuSyncChildBinding
+                    {
+                        Label = fl.Label,
+                        Kind = "flight",
+                        RevitUniqueId = run.UniqueId,
+                    };
+                }
+
+                foreach (KeyValuePair<string, ProjectedAssemblyLanding> kvp in asm.Landings.OrderBy(k => k.Key, StringComparer.Ordinal))
+                {
+                    ProjectedAssemblyLanding ld = kvp.Value;
+                    IReadOnlyList<LocalPoint3DFeet> ring = transform.ToLocalRing(ld.Ring, baseLevel.ProjectElevation);
+                    double offsetFeet = ld.Ring[0].HeightAboveLevelMeters * MetersToFeet;
+                    double landingZ = baseLevel.ProjectElevation + offsetFeet;
+                    CurveLoop? loop = TryBuildHorizontalCurveLoop(ring, landingZ, shortCurveTol);
+                    if (loop is null)
+                    {
+                        tx.RollBack();
+                        scope.Cancel();
+                        return false;
+                    }
+
+                    StairsLanding landing = StairsLanding.CreateSketchedLanding(doc, stairsId, loop, offsetFeet);
+                    children["landing:" + ld.Label] = new KanizuSyncChildBinding
+                    {
+                        Label = ld.Label,
+                        Kind = "landing",
+                        RevitUniqueId = landing.UniqueId,
+                    };
+                }
+
+                txCommitted = tx.Commit() == TransactionStatus.Committed;
+            }
+
+            if (!txCommitted)
+            {
+                scope.Cancel();
+                return false;
+            }
+
+            SilentStairsFailurePreprocessor preprocessor = new();
+            scope.Commit(preprocessor);
+            if (preprocessor.HasError)
+            {
+                return false;
+            }
+
+            createdStairs = doc.GetElement(stairsId) as Stairs;
+            return createdStairs is not null && createdStairs.IsValidObject;
+        }
+        catch
+        {
+            if (scope is not null && scope.IsActive)
+            {
+                try
+                {
+                    scope.Cancel();
+                }
+                catch
+                {
+                    // Ignore cancel cleanup error; stepped DirectShape builder executes next.
+                }
+            }
+
+            return false;
+        }
+        finally
+        {
+            scope?.Dispose();
+        }
+    }
+
+    private static (Element? Element, string Error) BuildSteppedAssemblyDirectShape(
+        Document doc,
+        ProjectedAssemblyElement asm,
+        Level baseLevel,
+        ProjectedHandoverTransform transform,
+        string ownerAppId)
+    {
+        double shortCurveTol = doc.Application.ShortCurveTolerance;
+        List<GeometryObject> solids = new();
+
+        foreach (ProjectedAssemblyFlight fl in asm.Flights.Values.OrderBy(f => f.Label, StringComparer.Ordinal))
+        {
+            LocalPoint3DFeet a = transform.ToLocalPoint3D(fl.Start, baseLevel.ProjectElevation);
+            LocalPoint3DFeet b = transform.ToLocalPoint3D(fl.End, baseLevel.ProjectElevation);
+            double lenFeet = a.Distance2DTo(b);
+            double widthFeet = Math.Max(MinRunWidthFeet, fl.WidthMeters * MetersToFeet);
+            double riseFeet = Math.Max(0.25d, Math.Abs(b.ZFeet - a.ZFeet));
+            double baseZ = Math.Min(a.ZFeet, b.ZFeet);
+
+            if (lenFeet <= shortCurveTol * 4.0d)
+            {
+                return (null, $"Assembly '{asm.SyncKey}' flight '{fl.Label}' has degenerate 2D length.");
+            }
+
+            int steps = Math.Max(2, Math.Min(64, (int)Math.Round(riseFeet / Math.Max(0.20d, fl.RiserMeters * MetersToFeet))));
+            Vec2D u = a.ZFeet <= b.ZFeet
+                ? new Vec2D(b.XFeet - a.XFeet, b.YFeet - a.YFeet).Normalized()
+                : new Vec2D(a.XFeet - b.XFeet, a.YFeet - b.YFeet).Normalized();
+            LocalPoint3DFeet startPt = a.ZFeet <= b.ZFeet ? a : b;
+            double stepLen = lenFeet / steps;
+            double stepRise = riseFeet / steps;
+
+            for (int s = 0; s < steps; s++)
+            {
+                double cx = startPt.XFeet + (u.X * ((s + 0.5d) * stepLen));
+                double cy = startPt.YFeet + (u.Y * ((s + 0.5d) * stepLen));
+                double zBottom = Math.Max(baseZ, baseZ + (s * stepRise) - (DefaultLandingThicknessFeet * 0.5d));
+                double zHeight = (baseZ + ((s + 1) * stepRise)) - zBottom;
+                if (zHeight <= shortCurveTol * 2.0d)
+                {
+                    continue;
+                }
+
+                Solid? stepSolid = TryCreateOrientedBoxSolid(cx, cy, zBottom, u, stepLen, widthFeet, zHeight, shortCurveTol);
+                if (stepSolid is not null)
+                {
+                    solids.Add(stepSolid);
+                }
+            }
+        }
+
+        foreach (ProjectedAssemblyLanding ld in asm.Landings.Values.OrderBy(l => l.Label, StringComparer.Ordinal))
+        {
+            IReadOnlyList<LocalPoint3DFeet> ring = transform.ToLocalRing(ld.Ring, baseLevel.ProjectElevation);
+            double landingTopZ = ring[0].ZFeet;
+            double zBottom = landingTopZ - DefaultLandingThicknessFeet;
+            CurveLoop? loop = TryBuildHorizontalCurveLoop(ring, zBottom, shortCurveTol);
+            if (loop is null)
+            {
+                return (null, $"Assembly '{asm.SyncKey}' landing '{ld.Label}' ring could not form a valid CurveLoop.");
+            }
+
+            Solid landingSolid = GeometryCreationUtilities.CreateExtrusionGeometry(
+                new List<CurveLoop> { loop },
+                XYZ.BasisZ,
+                DefaultLandingThicknessFeet);
+            solids.Add(landingSolid);
+        }
+
+        if (solids.Count == 0)
+        {
+            return (null, $"Assembly '{asm.SyncKey}' produced no valid flight or landing geometry.");
+        }
+
+        (Element? el, _, string err) = CreateStampedDirectShape(
+            doc,
+            BuiltInCategory.OST_Stairs,
+            solids,
+            ownerAppId,
+            asm.SyncKey,
+            asm.Id,
+            "SteppedAssemblyDirectShape");
+        return (el, err);
+    }
+
+    private static (Element? Element, string BuildMode, string Error) BuildEscalator(
+        Document doc,
+        ProjectedEscalatorElement esc,
+        Level baseLevel,
+        ProjectedHandoverTransform transform,
+        string ownerAppId)
+    {
+        LocalPoint3DFeet p0 = transform.ToLocalPoint3D(esc.Start, baseLevel.ProjectElevation);
+        LocalPoint3DFeet p1 = transform.ToLocalPoint3D(esc.End, baseLevel.ProjectElevation);
+        double runFeet = p0.Distance2DTo(p1);
+        double widthFeet = esc.WidthMeters * MetersToFeet;
+        double riseFeet = Math.Abs(p1.ZFeet - p0.ZFeet);
+        double baseZFeet = Math.Min(p0.ZFeet, p1.ZFeet);
+        Vec2D dir = new Vec2D(p1.XFeet - p0.XFeet, p1.YFeet - p0.YFeet).Normalized();
+        double rotationRad = VerticalImportCoordinateProjector.ComputeFamilyRotationRadiansForLocalY(dir);
+
+        FamilySymbol? symbol = FindFamilySymbol(doc, esc.Family);
+        if (symbol is not null)
+        {
+            using SubTransaction sub = new(doc);
+            if (sub.Start() == TransactionStatus.Started)
+            {
+                try
+                {
+                    if (!symbol.IsActive)
+                    {
+                        symbol.Activate();
+                        doc.Regenerate();
+                    }
+
+                    XYZ origin = new(p0.XFeet, p0.YFeet, baseZFeet);
+                    FamilyInstance inst = doc.Create.NewFamilyInstance(origin, symbol, baseLevel, StructuralType.NonStructural);
+                    if (Math.Abs(rotationRad) > 1e-9d)
+                    {
+                        Line axis = Line.CreateBound(origin, origin + XYZ.BasisZ);
+                        ElementTransformUtils.RotateElement(doc, inst.Id, axis, rotationRad);
+                    }
+
+                    TrySetNamedDoubleParam(inst, "Width", widthFeet);
+                    TrySetNamedDoubleParam(inst, "Length", runFeet);
+                    TrySetNamedDoubleParam(inst, "Rise", riseFeet);
+                    if (esc.UpperBridgeSMeters.HasValue)
+                    {
+                        TrySetNamedDoubleParam(inst, "UpperBridgeLength", esc.UpperBridgeSMeters.Value * MetersToFeet);
+                    }
+
+                    StampSyncMetadata(inst, ownerAppId, esc.SyncKey, esc.Id);
+                    if (sub.Commit() == TransactionStatus.Committed)
+                    {
+                        return (inst, esc.IsMovingWalkway ? "NativeMovingWalkwayFamily" : "NativeEscalatorFamily", string.Empty);
+                    }
+                }
+                catch
+                {
+                    if (sub.GetStatus() == TransactionStatus.Started)
+                    {
+                        sub.RollBack();
+                    }
+                }
+            }
+        }
+
+        // Clean sloped envelope DirectShape fallback if family is not loaded in template.
+        double boxHeightFeet = Math.Max(1.0d * MetersToFeet, riseFeet + (1.0d * MetersToFeet));
+        double cx = (p0.XFeet + p1.XFeet) * 0.5d;
+        double cy = (p0.YFeet + p1.YFeet) * 0.5d;
+        return BuildOrientedBoxDirectShape(
+            doc,
+            BuiltInCategory.OST_SpecialityEquipment,
+            ownerAppId,
+            esc.SyncKey,
+            esc.Id,
+            cx,
+            cy,
+            baseZFeet,
+            dir,
+            runFeet,
+            widthFeet,
+            boxHeightFeet,
+            esc.IsMovingWalkway ? "MovingWalkwayDirectShape" : "EscalatorDirectShape");
+    }
+
+    private static (Element? Element, string BuildMode, string Error) BuildShaft(
+        Document doc,
+        ProjectedShaftElement shaft,
+        Level baseLevel,
+        ProjectedHandoverTransform transform,
+        string ownerAppId)
+    {
+        double shortCurveTol = doc.Application.ShortCurveTolerance;
+        IReadOnlyList<LocalPoint3DFeet> ring = transform.ToLocalRing(shaft.Ring, baseLevel.ProjectElevation);
+        double heightFeet = shaft.HeightMeters * MetersToFeet;
+
+        double minX = ring.Min(p => p.XFeet);
+        double maxX = ring.Max(p => p.XFeet);
+        double minY = ring.Min(p => p.YFeet);
+        double maxY = ring.Max(p => p.YFeet);
+        double cx = (minX + maxX) * 0.5d;
+        double cy = (minY + maxY) * 0.5d;
+        double widthFeet = Math.Max(0.5d, maxX - minX);
+        double depthFeet = Math.Max(0.5d, maxY - minY);
+
+        FamilySymbol? symbol = FindFamilySymbol(doc, VerticalImportPlanOptions.DefaultElevatorFamilyName);
+        if (symbol is not null)
+        {
+            using SubTransaction sub = new(doc);
+            if (sub.Start() == TransactionStatus.Started)
+            {
+                try
+                {
+                    if (!symbol.IsActive)
+                    {
+                        symbol.Activate();
+                        doc.Regenerate();
+                    }
+
+                    XYZ origin = new(cx, cy, baseLevel.ProjectElevation);
+                    FamilyInstance inst = doc.Create.NewFamilyInstance(origin, symbol, baseLevel, StructuralType.NonStructural);
+
+                    Vec2D? facing = transform.TryFacingTokenToLocalUnit(shaft.DoorFacing);
+                    if (facing.HasValue)
+                    {
+                        double rot = VerticalImportCoordinateProjector.ComputeFamilyRotationRadiansForLocalY(facing.Value);
+                        if (Math.Abs(rot) > 1e-9d)
+                        {
+                            ElementTransformUtils.RotateElement(doc, inst.Id, Line.CreateBound(origin, origin + XYZ.BasisZ), rot);
+                        }
+                    }
+
+                    TrySetNamedDoubleParam(inst, "Width", widthFeet);
+                    TrySetNamedDoubleParam(inst, "Depth", depthFeet);
+                    TrySetNamedDoubleParam(inst, "Height", heightFeet);
+                    StampSyncMetadata(inst, ownerAppId, shaft.SyncKey, shaft.Id);
+                    if (sub.Commit() == TransactionStatus.Committed)
+                    {
+                        return (inst, "NativeElevatorFamily", string.Empty);
+                    }
+                }
+                catch
+                {
+                    if (sub.GetStatus() == TransactionStatus.Started)
+                    {
+                        sub.RollBack();
+                    }
+                }
+            }
+        }
+
+        // Extrude exact shaft ring prism when KNZ_CIRC_Elevator family is not loaded.
+        CurveLoop? loop = TryBuildHorizontalCurveLoop(ring, baseLevel.ProjectElevation, shortCurveTol);
+        if (loop is null)
+        {
+            return (null, "Skipped", $"Shaft '{shaft.SyncKey}' ring could not form a valid CurveLoop.");
+        }
+
+        Solid solid = GeometryCreationUtilities.CreateExtrusionGeometry(
+            new List<CurveLoop> { loop },
+            XYZ.BasisZ,
+            heightFeet);
+        return CreateStampedDirectShape(
+            doc,
+            BuiltInCategory.OST_SpecialityEquipment,
+            new List<GeometryObject> { solid },
+            ownerAppId,
+            shaft.SyncKey,
+            shaft.Id,
+            "ShaftDirectShape");
+    }
+
+    private static (List<(Opening Opening, long HostFloorId)> Openings, string Error) BuildVoid(
+        Document doc,
+        ProjectedVoidElement voidEl,
+        Level baseLevel,
+        ProjectedHandoverTransform transform,
+        Dictionary<long, List<(Floor Floor, NtsGeometry Outline)>> floorsByLevelCache,
+        string ownerAppId)
+    {
+        double shortCurveTol = doc.Application.ShortCurveTolerance;
+        IReadOnlyList<LocalPoint3DFeet> ring = transform.ToLocalRing(voidEl.Ring, baseLevel.ProjectElevation);
+        NtsGeometry? voidPoly = TryCreateNtsPolygon(ring);
+        if (voidPoly is null || voidPoly.Area < MinVoidOverlapSqFeet)
+        {
+            return (new List<(Opening, long)>(), $"Void '{voidEl.SyncKey}' has invalid or degenerate ring polygon.");
+        }
+
+        List<(Floor Floor, NtsGeometry Outline)> candidateFloors = GetOrCollectFloorsOnLevel(doc, baseLevel.Id, floorsByLevelCache);
+        if (candidateFloors.Count == 0)
+        {
+            return (new List<(Opening, long)>(), $"Void '{voidEl.SyncKey}' found no host floor on level '{baseLevel.Name}'.");
+        }
+
+        // F11B: Fail loudly if overlap check throws on any host floor.
+        List<Floor> hostFloors = VoidHostDiscovery.SelectHosts(
+            candidateFloors,
+            f => f.Id.Value,
+            voidPoly,
+            MinVoidOverlapSqFeet);
+
+        if (hostFloors.Count == 0)
+        {
+            return (new List<(Opening, long)>(), $"Void '{voidEl.SyncKey}' did not overlap any host floor on level '{baseLevel.Name}'.");
+        }
+
+        CurveArray? curveArray = TryBuildCurveArray(ring, baseLevel.ProjectElevation, shortCurveTol);
+        if (curveArray is null)
+        {
+            return (new List<(Opening, long)>(), $"Void '{voidEl.SyncKey}' ring could not form a valid Revit CurveArray.");
+        }
+
+        Dictionary<long, Floor> floorById = hostFloors.ToDictionary(f => f.Id.Value);
+        List<long> hostIds = hostFloors.Select(f => f.Id.Value).ToList();
+
+        using SubTransaction sub = new(doc);
+        if (sub.Start() != TransactionStatus.Started)
+        {
+            return (new List<(Opening, long)>(), $"Could not start SubTransaction for void '{voidEl.SyncKey}'.");
+        }
+
+        VoidHostCutResult<Opening> cutResult = VoidHostCutPolicy.CutAllOrNothing(
+            hostIds,
+            hostId =>
+            {
+                Opening opening = doc.Create.NewOpening(floorById[hostId], curveArray, true);
+                string stampKey = hostIds.Count == 1
+                    ? voidEl.SyncKey
+                    : $"{voidEl.SyncKey}{ProjectedHandoverV2Contract.ReservedHostSeparator}{hostId}";
+                StampSyncMetadata(opening, ownerAppId, stampKey, voidEl.Id);
+                return opening;
+            },
+            opening => opening is not null && opening.IsValidObject && doc.GetElement(opening.UniqueId) is Opening live && live.IsValidObject,
+            () => sub.Commit() == TransactionStatus.Committed ? null : "SubTransaction commit failed.",
+            () =>
+            {
+                if (sub.GetStatus() == TransactionStatus.Started)
+                {
+                    sub.RollBack();
+                }
+            });
+
+        if (!cutResult.Succeeded)
+        {
+            return (new List<(Opening, long)>(), string.Join("; ", cutResult.Errors));
+        }
+
+        return (cutResult.Openings.ToList(), string.Empty);
+    }
+
+    private static (Element? Element, string BuildMode, string Error) BuildLinearFixtureOrDirectShape(
+        Document doc,
+        ProjectedPoint3D startPt,
+        ProjectedPoint3D endPt,
+        double depthMeters,
+        double heightMeters,
+        string familyName,
+        BuiltInCategory fallbackCategory,
+        Level baseLevel,
+        ProjectedHandoverTransform transform,
+        string ownerAppId,
+        string syncKey,
+        string diagnosticId,
+        IReadOnlyDictionary<string, double>? extraParams = null)
+    {
+        LocalPoint3DFeet a = transform.ToLocalPoint3D(startPt, baseLevel.ProjectElevation);
+        LocalPoint3DFeet b = transform.ToLocalPoint3D(endPt, baseLevel.ProjectElevation);
+        double lengthFeet = a.Distance2DTo(b);
+        double depthFeet = depthMeters * MetersToFeet;
+        double heightFeet = heightMeters * MetersToFeet;
+        double cx = (a.XFeet + b.XFeet) * 0.5d;
+        double cy = (a.YFeet + b.YFeet) * 0.5d;
+        double zBase = Math.Min(a.ZFeet, b.ZFeet);
+        Vec2D u = new Vec2D(b.XFeet - a.XFeet, b.YFeet - a.YFeet).Normalized();
+        double yawRad = VerticalImportCoordinateProjector.ComputeYawRadians(u);
+
+        FamilySymbol? symbol = FindFamilySymbol(doc, familyName);
+        if (symbol is not null)
+        {
+            using SubTransaction sub = new(doc);
+            if (sub.Start() == TransactionStatus.Started)
+            {
+                try
+                {
+                    if (!symbol.IsActive)
+                    {
+                        symbol.Activate();
+                        doc.Regenerate();
+                    }
+
+                    XYZ origin = new(cx, cy, zBase);
+                    FamilyInstance inst = doc.Create.NewFamilyInstance(origin, symbol, baseLevel, StructuralType.NonStructural);
+                    if (Math.Abs(yawRad) > 1e-9d)
+                    {
+                        ElementTransformUtils.RotateElement(doc, inst.Id, Line.CreateBound(origin, origin + XYZ.BasisZ), yawRad);
+                    }
+
+                    TrySetNamedDoubleParam(inst, "Width", lengthFeet);
+                    TrySetNamedDoubleParam(inst, "Depth", depthFeet);
+                    TrySetNamedDoubleParam(inst, "Height", heightFeet);
+                    if (extraParams is not null)
+                    {
+                        foreach (KeyValuePair<string, double> kvp in extraParams)
+                        {
+                            TrySetNamedDoubleParam(inst, kvp.Key, kvp.Value);
+                        }
+                    }
+
+                    StampSyncMetadata(inst, ownerAppId, syncKey, diagnosticId);
+                    if (sub.Commit() == TransactionStatus.Committed)
+                    {
+                        return (inst, "FamilyInstance", string.Empty);
+                    }
+                }
+                catch
+                {
+                    if (sub.GetStatus() == TransactionStatus.Started)
+                    {
+                        sub.RollBack();
+                    }
+                }
+            }
+        }
+
+        return BuildOrientedBoxDirectShape(
+            doc,
+            fallbackCategory,
+            ownerAppId,
+            syncKey,
+            diagnosticId,
+            cx,
+            cy,
+            zBase,
+            u,
+            lengthFeet,
+            depthFeet,
+            heightFeet,
+            "FallbackDirectShape");
+    }
+
+    private static (Element? Element, string BuildMode, string Error) BuildOrientedBoxDirectShape(
+        Document doc,
+        BuiltInCategory category,
+        string ownerAppId,
+        string syncKey,
+        string diagnosticId,
+        double cxFeet,
+        double cyFeet,
+        double zBaseFeet,
+        Vec2D uAxis,
+        double lengthFeet,
+        double widthFeet,
+        double heightFeet,
+        string buildMode)
+    {
+        double shortCurveTol = doc.Application.ShortCurveTolerance;
+        Solid? solid = TryCreateOrientedBoxSolid(cxFeet, cyFeet, zBaseFeet, uAxis, lengthFeet, widthFeet, heightFeet, shortCurveTol);
+        if (solid is null)
+        {
+            return (null, "Skipped", $"Could not extrude DirectShape solid for '{syncKey}'.");
+        }
+
+        return CreateStampedDirectShape(doc, category, new List<GeometryObject> { solid }, ownerAppId, syncKey, diagnosticId, buildMode);
+    }
+
+    private static (Element? Element, string BuildMode, string Error) CreateStampedDirectShape(
+        Document doc,
+        BuiltInCategory preferredCategory,
+        IList<GeometryObject> solids,
+        string ownerAppId,
+        string syncKey,
+        string diagnosticId,
+        string buildMode)
+    {
+        using SubTransaction sub = new(doc);
+        if (sub.Start() != TransactionStatus.Started)
+        {
+            return (null, "Skipped", $"Could not start SubTransaction for DirectShape '{syncKey}'.");
+        }
+
+        try
+        {
+            ElementId catId = new(preferredCategory);
+            if (!DirectShape.IsValidCategoryId(catId, doc))
+            {
+                catId = new ElementId(BuiltInCategory.OST_GenericModel);
+            }
+
+            DirectShape ds = DirectShape.CreateElement(doc, catId);
+            ds.ApplicationId = ownerAppId;
+            ds.ApplicationDataId = syncKey;
+            ds.Name = string.IsNullOrWhiteSpace(diagnosticId) ? syncKey : diagnosticId;
+            ds.SetShape(solids);
+            StampSyncMetadata(ds, ownerAppId, syncKey, diagnosticId);
+
+            if (sub.Commit() != TransactionStatus.Committed)
+            {
+                return (null, "Skipped", $"SubTransaction commit failed for DirectShape '{syncKey}'.");
+            }
+
+            return (ds, buildMode, string.Empty);
+        }
+        catch (Exception ex)
+        {
+            if (sub.GetStatus() == TransactionStatus.Started)
+            {
+                sub.RollBack();
+            }
+
+            return (null, "Skipped", $"Failed to create DirectShape '{syncKey}': {ex.Message}");
+        }
+    }
+
+    private static Solid? TryCreateOrientedBoxSolid(
+        double cxFeet,
+        double cyFeet,
+        double zBaseFeet,
+        Vec2D uAxis,
+        double lengthFeet,
+        double widthFeet,
+        double heightFeet,
+        double shortCurveTol)
+    {
+        double halfL = lengthFeet * 0.5d;
+        double halfW = widthFeet * 0.5d;
+        if (halfL <= shortCurveTol || halfW <= shortCurveTol || heightFeet <= shortCurveTol)
+        {
+            return null;
+        }
+
+        Vec2D u = uAxis.Normalized();
+        Vec2D v = new(-u.Y, u.X);
+
+        XYZ p0 = new(cxFeet - (u.X * halfL) - (v.X * halfW), cyFeet - (u.Y * halfL) - (v.Y * halfW), zBaseFeet);
+        XYZ p1 = new(cxFeet + (u.X * halfL) - (v.X * halfW), cyFeet + (u.Y * halfL) - (v.Y * halfW), zBaseFeet);
+        XYZ p2 = new(cxFeet + (u.X * halfL) + (v.X * halfW), cyFeet + (u.Y * halfL) + (v.Y * halfW), zBaseFeet);
+        XYZ p3 = new(cxFeet - (u.X * halfL) + (v.X * halfW), cyFeet - (u.Y * halfL) + (v.Y * halfW), zBaseFeet);
+
+        CurveLoop loop = new();
+        loop.Append(Line.CreateBound(p0, p1));
+        loop.Append(Line.CreateBound(p1, p2));
+        loop.Append(Line.CreateBound(p2, p3));
+        loop.Append(Line.CreateBound(p3, p0));
+
+        return GeometryCreationUtilities.CreateExtrusionGeometry(new List<CurveLoop> { loop }, XYZ.BasisZ, heightFeet);
+    }
+
+    private static void RecordNonMutatingItem(
+        ProjectedHandoverV2Plan plan,
+        PlannedProjectedV2Element item,
+        KanizuSyncBindingStorePayload workingBindings,
+        HandoverV2ExecutionSummary summary,
+        List<(string Id, string Kind, string Action, string Status, string Message, string? UniqueId)> outcomeItems,
+        Dictionary<string, IReadOnlyList<string>> linkedUidsByKey)
+    {
+        if (item.Action == ProjectedV2ElementAction.AdoptLevel)
+        {
+            summary.LevelsAdopted++;
+            workingBindings.UpsertBinding(new KanizuSyncBindingEntry
+            {
+                StationUuid = plan.StationUuid,
+                ModelId = plan.ModelId,
+                SyncKey = item.SyncKey,
+                Schema = plan.Document.Schema,
+                Kind = item.Kind,
+                DiagnosticId = item.Source.Id,
+                RevitUniqueId = item.TargetLevel.UniqueId,
+                FacetHashes = CloneStringDictionary(item.Source.Sync.Hashes),
+                BuildMode = "RevitLevelSteward",
+                LastSeq = plan.Document.Seq,
+            });
+            linkedUidsByKey[item.SyncKey] = Array.AsReadOnly(new[] { item.TargetLevel.UniqueId });
+            outcomeItems.Add((item.SyncKey, item.Kind, "SkipExisting", "Skipped", string.Empty, item.TargetLevel.UniqueId));
+            return;
+        }
+
+        summary.Skipped++;
+        KanizuSyncBindingEntry? existing = workingBindings.FindBinding(plan.StationUuid, plan.ModelId, item.SyncKey);
+        IReadOnlyList<string> uids = existing is not null
+            ? existing.GetAllRevitUniqueIds()
+            : (!string.IsNullOrWhiteSpace(item.ExistingRevitUniqueId)
+                ? Array.AsReadOnly(new[] { item.ExistingRevitUniqueId! })
+                : Array.Empty<string>());
+        linkedUidsByKey[item.SyncKey] = uids;
+        outcomeItems.Add((item.SyncKey, item.Kind, "SkipExisting", "Skipped", string.Empty, item.ExistingRevitUniqueId));
+    }
+
+    private static void RecordCreatedOrUpdatedSingleElement(
+        ProjectedHandoverV2Plan plan,
+        PlannedProjectedV2Element item,
+        Element element,
+        string buildMode,
+        KanizuSyncBindingStorePayload workingBindings,
+        HandoverV2ExecutionSummary summary,
+        List<(string Id, string Kind, string Action, string Status, string Message, string? UniqueId)> outcomeItems,
+        Dictionary<string, IReadOnlyList<string>> linkedUidsByKey,
+        Dictionary<string, KanizuSyncChildBinding>? children = null)
+    {
+        bool isUpdate = item.Action == ProjectedV2ElementAction.Update;
+        if (isUpdate)
+        {
+            summary.Updated++;
+        }
+        else
+        {
+            summary.Created++;
+        }
+
+        KanizuSyncBindingEntry entry = new()
+        {
+            StationUuid = plan.StationUuid,
+            ModelId = plan.ModelId,
+            SyncKey = item.SyncKey,
+            Schema = plan.Document.Schema,
+            Kind = item.Kind,
+            DiagnosticId = item.Source.Id,
+            RevitUniqueId = element.UniqueId,
+            Children = children ?? new Dictionary<string, KanizuSyncChildBinding>(StringComparer.Ordinal),
+            FacetHashes = CloneStringDictionary(item.Source.Sync.Hashes),
+            BuildMode = buildMode,
+            LastSeq = plan.Document.Seq,
+        };
+        workingBindings.UpsertBinding(entry);
+
+        linkedUidsByKey[item.SyncKey] = Array.AsReadOnly(new[] { element.UniqueId });
+        outcomeItems.Add((
+            item.SyncKey,
+            item.Kind,
+            item.Action.ToString(),
+            isUpdate ? "Updated" : "Created",
+            string.Empty,
+            element.UniqueId));
+    }
+
+    private static void DeleteOwnedElement(Document doc, string ownerAppId, string syncKey, string uniqueId)
+    {
+        if (string.IsNullOrWhiteSpace(uniqueId))
+        {
+            throw new InvalidOperationException(
+                $"Refusing to delete v2 element '{syncKey}': stored binding has a blank UniqueId.");
+        }
+
+        string uid = uniqueId.Trim();
+        Element? elem = doc.GetElement(uid);
+        if (elem is null || !elem.IsValidObject)
+        {
+            return;
+        }
+
+        LiveRevitElementDescriptor desc = KanizuBootstrapSyncCoordinator.DescribeLiveElement(elem);
+        if (!ProjectedHandoverV2Planner.IsOwnedByKanizuSync(desc, ownerAppId, syncKey, out string? reason))
+        {
+            throw new InvalidOperationException(
+                $"Refusing to delete v2 element '{syncKey}' (UniqueId '{uid}'): {reason}.");
+        }
+
+        doc.Delete(elem.Id);
+        if (doc.GetElement(uid) is Element survivor && survivor.IsValidObject)
+        {
+            throw new InvalidOperationException(
+                $"v2 element '{syncKey}' (UniqueId '{uid}') still exists after deletion.");
+        }
+    }
+
+    private static void StampSyncMetadata(Element element, string ownerAppId, string syncKey, string diagnosticId)
+    {
+        KanizuElementOwnershipStorage.Stamp(element, ownerAppId, syncKey);
+        TrySetSharedStringParam(element, GisSharedParameters.GisKey, syncKey);
+        if (!string.IsNullOrWhiteSpace(diagnosticId))
+        {
+            TrySetSharedStringParam(element, GisSharedParameters.Id, diagnosticId);
+        }
+    }
+
+    private static List<ProjectedV2TargetLevel> ReadTargetLevels(
+        Document doc,
+        IReadOnlyList<PersistedBootstrapLevelBinding> manifestLevelBindings)
+    {
+        Dictionary<string, IReadOnlyList<string>> labelsByUniqueId = new(StringComparer.Ordinal);
+        if (manifestLevelBindings is not null)
+        {
+            foreach (PersistedBootstrapLevelBinding binding in manifestLevelBindings)
+            {
+                if (!string.IsNullOrWhiteSpace(binding.RevitLevelUniqueId) && binding.HandoverLabels is { Count: > 0 })
+                {
+                    labelsByUniqueId[binding.RevitLevelUniqueId.Trim()] = binding.HandoverLabels;
+                }
+            }
+        }
+
+        List<ProjectedV2TargetLevel> levels = new();
+        foreach (Level lvl in new FilteredElementCollector(doc)
+            .OfClass(typeof(Level))
+            .Cast<Level>()
+            .OrderBy(l => l.ProjectElevation))
+        {
+            string uid = lvl.UniqueId ?? string.Empty;
+            labelsByUniqueId.TryGetValue(uid.Trim(), out IReadOnlyList<string>? labels);
+            levels.Add(new ProjectedV2TargetLevel(
+                elementId: lvl.Id.Value,
+                uniqueId: uid,
+                name: lvl.Name ?? string.Empty,
+                projectElevationFeet: lvl.ProjectElevation,
+                gisLevelId: ReadSharedStringParam(lvl, GisSharedParameters.LevelId),
+                gisShortName: ReadSharedStringParam(lvl, GisSharedParameters.ShortName),
+                gisOrdinal: ReadSharedIntParam(lvl, GisSharedParameters.Ordinal),
+                handoverLabels: labels));
+        }
+
+        return levels;
+    }
+
+    private static List<(Floor Floor, NtsGeometry Outline)> GetOrCollectFloorsOnLevel(
+        Document doc,
+        ElementId levelId,
+        Dictionary<long, List<(Floor Floor, NtsGeometry Outline)>> cache)
+    {
+        if (cache.TryGetValue(levelId.Value, out List<(Floor Floor, NtsGeometry Outline)>? cached))
+        {
+            return cached;
+        }
+
+        List<Floor> floorsOnLevel = new FilteredElementCollector(doc)
+            .OfClass(typeof(Floor))
+            .Cast<Floor>()
+            .Where(f => f.LevelId == levelId)
+            .ToList();
+
+        // F11B: Use VoidHostDiscovery.ReadOutlines so any top-face query failure throws loudly.
+        List<(Floor Floor, NtsGeometry Outline)> list = VoidHostDiscovery.ReadOutlines(
+            floorsOnLevel,
+            f => f.Id.Value,
+            ExtractFloorTopFaceParts);
+
+        cache[levelId.Value] = list;
+        return list;
+    }
+
+    private static IReadOnlyList<NtsGeometry> ExtractFloorTopFaceParts(Floor floor)
+    {
+        Options opts = new() { ComputeReferences = false, DetailLevel = ViewDetailLevel.Coarse };
+        GeometryElement geom = floor.get_Geometry(opts);
+        if (geom is null)
+        {
+            return Array.Empty<NtsGeometry>();
+        }
+
+        List<NtsGeometry> polygons = new();
+        foreach (GeometryObject obj in geom)
+        {
+            if (obj is not Solid solid || solid.Faces.Size == 0)
+            {
+                continue;
+            }
+
+            foreach (Face face in solid.Faces)
+            {
+                if (face is PlanarFace pf && pf.FaceNormal.Z > 0.9d)
+                {
+                    IList<CurveLoop> loops = pf.GetEdgesAsCurveLoops();
+                    if (loops.Count == 0)
+                    {
+                        continue;
+                    }
+
+                    LinearRing? shell = CurveLoopToLinearRing(loops[0]);
+                    if (shell is not null)
+                    {
+                        polygons.Add(NtsFactory.CreatePolygon(shell));
+                    }
+                }
+            }
+        }
+
+        return polygons;
+    }
+
+    private static Dictionary<string, string> CloneStringDictionary(IReadOnlyDictionary<string, string>? source)
+    {
+        Dictionary<string, string> copy = new(StringComparer.Ordinal);
+        if (source is null)
+        {
+            return copy;
+        }
+
+        foreach (KeyValuePair<string, string> kvp in source)
+        {
+            copy[kvp.Key] = kvp.Value;
+        }
+
+        return copy;
+    }
+
+    private static LinearRing? CurveLoopToLinearRing(CurveLoop loop)
+    {
+        List<Coordinate> coords = new();
+        foreach (Curve curve in loop)
+        {
+            IList<XYZ> pts = curve.Tessellate();
+            for (int i = 0; i < pts.Count - 1; i++)
+            {
+                coords.Add(new Coordinate(pts[i].X, pts[i].Y));
+            }
+        }
+
+        if (coords.Count < 3)
+        {
+            return null;
+        }
+
+        coords.Add(coords[0]);
+        return NtsFactory.CreateLinearRing(coords.ToArray());
+    }
+
+    private static NtsGeometry? TryCreateNtsPolygon(IReadOnlyList<LocalPoint3DFeet> ring)
+    {
+        if (ring.Count < 3)
+        {
+            return null;
+        }
+
+        Coordinate[] coords = new Coordinate[ring.Count + 1];
+        for (int i = 0; i < ring.Count; i++)
+        {
+            coords[i] = new Coordinate(ring[i].XFeet, ring[i].YFeet);
+        }
+
+        coords[ring.Count] = coords[0];
+        return NtsFactory.CreatePolygon(coords);
+    }
+
+    private static CurveLoop? TryBuildHorizontalCurveLoop(
+        IReadOnlyList<LocalPoint3DFeet> ring,
+        double zFeet,
+        double shortCurveTol)
+    {
+        List<XYZ> pts = CleanRingPoints(ring, zFeet, shortCurveTol);
+        if (pts.Count < 3)
+        {
+            return null;
+        }
+
+        CurveLoop loop = new();
+        for (int i = 0; i < pts.Count; i++)
+        {
+            XYZ a = pts[i];
+            XYZ b = pts[(i + 1) % pts.Count];
+            if (a.DistanceTo(b) <= shortCurveTol)
+            {
+                return null;
+            }
+
+            loop.Append(Line.CreateBound(a, b));
+        }
+
+        return loop;
+    }
+
+    private static CurveArray? TryBuildCurveArray(
+        IReadOnlyList<LocalPoint3DFeet> ring,
+        double zFeet,
+        double shortCurveTol)
+    {
+        List<XYZ> pts = CleanRingPoints(ring, zFeet, shortCurveTol);
+        if (pts.Count < 3)
+        {
+            return null;
+        }
+
+        CurveArray arr = new();
+        for (int i = 0; i < pts.Count; i++)
+        {
+            XYZ a = pts[i];
+            XYZ b = pts[(i + 1) % pts.Count];
+            if (a.DistanceTo(b) <= shortCurveTol)
+            {
+                return null;
+            }
+
+            arr.Append(Line.CreateBound(a, b));
+        }
+
+        return arr;
+    }
+
+    private static List<XYZ> CleanRingPoints(IReadOnlyList<LocalPoint3DFeet> ring, double zFeet, double shortCurveTol)
+    {
+        List<XYZ> pts = new(ring.Count);
+        for (int i = 0; i < ring.Count; i++)
+        {
+            XYZ p = new(ring[i].XFeet, ring[i].YFeet, zFeet);
+            if (pts.Count == 0 || pts[pts.Count - 1].DistanceTo(p) > shortCurveTol)
+            {
+                pts.Add(p);
+            }
+        }
+
+        while (pts.Count > 1 && pts[0].DistanceTo(pts[pts.Count - 1]) <= shortCurveTol)
+        {
+            pts.RemoveAt(pts.Count - 1);
+        }
+
+        return pts;
+    }
+
+    private static FamilySymbol? FindFamilySymbol(Document doc, string familyName)
+    {
+        if (string.IsNullOrWhiteSpace(familyName))
+        {
+            return null;
+        }
+
+        return new FilteredElementCollector(doc)
+            .OfClass(typeof(FamilySymbol))
+            .Cast<FamilySymbol>()
+            .FirstOrDefault(s => string.Equals(s.FamilyName, familyName.Trim(), StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static void TrySetDoubleParam(
+        Element elem,
+        double valueFeet,
+        BuiltInParameter primary,
+        BuiltInParameter? secondary,
+        string[] fallbackNames)
+    {
+        Parameter? p = elem.get_Parameter(primary);
+        if (p is null && secondary.HasValue)
+        {
+            p = elem.get_Parameter(secondary.Value);
+        }
+
+        if (p is null)
+        {
+            foreach (string name in fallbackNames)
+            {
+                p = elem.LookupParameter(name);
+                if (p is not null)
+                {
+                    break;
+                }
+            }
+        }
+
+        if (p is not null && !p.IsReadOnly && p.StorageType == StorageType.Double)
+        {
+            p.Set(valueFeet);
+        }
+    }
+
+    private static void TrySetNamedDoubleParam(Element elem, string paramName, double value)
+    {
+        Parameter? p = elem.LookupParameter(paramName);
+        if (p is null || p.IsReadOnly)
+        {
+            return;
+        }
+
+        if (p.StorageType == StorageType.Double)
+        {
+            p.Set(value);
+        }
+        else if (p.StorageType == StorageType.Integer)
+        {
+            p.Set((int)Math.Round(value));
+        }
+    }
+
+    private static void TrySetSharedStringParam(Element elem, string paramName, string value)
+    {
+        Parameter? p = GisSharedParameters.TryGet(paramName, out GisParameterDefinition def)
+            ? elem.get_Parameter(def.Guid)
+            : null;
+        p ??= elem.LookupParameter(paramName);
+        if (p is not null && !p.IsReadOnly && p.StorageType == StorageType.String)
+        {
+            p.Set(value ?? string.Empty);
+        }
+    }
+
+    private static string? ReadSharedStringParam(Element elem, string paramName)
+    {
+        Parameter? p = GisSharedParameters.TryGet(paramName, out GisParameterDefinition def)
+            ? elem.get_Parameter(def.Guid)
+            : null;
+        p ??= elem.LookupParameter(paramName);
+        if (p is null || p.StorageType != StorageType.String)
+        {
+            return null;
+        }
+
+        string? v = p.AsString();
+        return string.IsNullOrWhiteSpace(v) ? null : v!.Trim();
+    }
+
+    private static int? ReadSharedIntParam(Element elem, string paramName)
+    {
+        Parameter? p = GisSharedParameters.TryGet(paramName, out GisParameterDefinition def)
+            ? elem.get_Parameter(def.Guid)
+            : null;
+        p ??= elem.LookupParameter(paramName);
+        if (p is null || !p.HasValue)
+        {
+            return null;
+        }
+
+        if (p.StorageType == StorageType.Integer)
+        {
+            return p.AsInteger();
+        }
+
+        if (p.StorageType == StorageType.String && int.TryParse(p.AsString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsed))
+        {
+            return parsed;
+        }
+
+        return null;
+    }
+
+    private static void RunVerifiedTransaction(Document doc, string name, Action body)
+    {
+        using RevitTransaction tx = new(doc, name);
+        if (tx.Start() != TransactionStatus.Started)
+        {
+            throw new InvalidOperationException($"Revit failed to start transaction '{name}'.");
+        }
+
+        try
+        {
+            body();
+            TransactionStatus status = tx.Commit();
+            if (status != TransactionStatus.Committed)
+            {
+                throw new InvalidOperationException($"Revit did not commit transaction '{name}' (status: {status}).");
+            }
+        }
+        catch
+        {
+            if (tx.GetStatus() == TransactionStatus.Started)
+            {
+                tx.RollBack();
+            }
+
+            throw;
+        }
+    }
+
+    private static int DeleteOrder(string kind) => kind switch
+    {
+        "opening" => 0,
+        "void" => 1,
+        "gate" => 2,
+        "locker" => 3,
+        "tactile" => 4,
+        "track" => 5,
+        "wall" => 6,
+        "slab" => 7,
+        "assembly" => 8,
+        "escalator" => 9,
+        "shaft" => 10,
+        _ => 20,
+    };
+
+    private sealed class SilentStairsFailurePreprocessor : IFailuresPreprocessor
+    {
+        public bool HasError { get; private set; }
+
+        public FailureProcessingResult PreprocessFailures(FailuresAccessor failuresAccessor)
+        {
+            IList<FailureMessageAccessor> failures = failuresAccessor.GetFailureMessages();
+            foreach (FailureMessageAccessor failure in failures)
+            {
+                if (failure.GetSeverity() == FailureSeverity.Warning)
+                {
+                    failuresAccessor.DeleteWarning(failure);
+                }
+                else
+                {
+                    HasError = true;
+                }
+            }
+
+            return HasError ? FailureProcessingResult.ProceedWithRollBack : FailureProcessingResult.Continue;
+        }
+    }
+}

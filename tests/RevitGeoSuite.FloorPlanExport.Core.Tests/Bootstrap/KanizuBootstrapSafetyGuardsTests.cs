@@ -743,14 +743,27 @@ public sealed class KanizuBootstrapSafetyGuardsTests : IDisposable
             KanizuBootstrapHandoverPreflight.Validate(missingShell, enabledOpts));
         Assert.Equal("BS-HO-MISSING", exMissing.Code);
 
-        // 3. Declared v2 handover (unsupported before W1-R2 adds v2 readers) -> fails fast with clear diagnostic!
-        string v2ShellPath = Path.Combine(handoverDir, "station-shell.v2.json");
-        File.WriteAllText(v2ShellPath, "{\"schema\":\"kanizu.station-shell\",\"schema_version\":2,\"elements\":[]}", Encoding.UTF8);
-        LoadedKanizuBootstrap v2Shell = LoadSyntheticManifest(checkFilesExist: true, stationShellPath: "handover/station-shell.v2.json", verticalCirculationPath: null);
-        KanizuBootstrapPreflightException exV2 = Assert.Throws<KanizuBootstrapPreflightException>(() =>
-            KanizuBootstrapHandoverPreflight.Validate(v2Shell, enabledOpts));
-        Assert.Equal("BS-HO-VERSION", exV2.Code);
-        Assert.Contains("schema_version 2", exV2.Message, StringComparison.OrdinalIgnoreCase);
+        // 3a. Declared .v2.json handover carrying schema_version 1 -> fails fast (must require version 2)!
+        string v2WrongVerPath = Path.Combine(handoverDir, "station-shell.v2.json");
+        File.WriteAllText(v2WrongVerPath, "{\"schema\":\"kanizu.station-shell\",\"schema_version\":1}", Encoding.UTF8);
+        LoadedKanizuBootstrap v2WrongVer = LoadSyntheticManifest(checkFilesExist: true, stationShellPath: "handover/station-shell.v2.json", verticalCirculationPath: null);
+        KanizuBootstrapPreflightException exV2WrongVer = Assert.Throws<KanizuBootstrapPreflightException>(() =>
+            KanizuBootstrapHandoverPreflight.Validate(v2WrongVer, enabledOpts));
+        Assert.Equal("BS-HO-VERSION", exV2WrongVer.Code);
+
+        // 3b. Unsupported schema_version 3 -> fails fast with BS-HO-VERSION!
+        string v3ShellPath = Path.Combine(handoverDir, "station-shell.v3.json");
+        File.WriteAllText(v3ShellPath, "{\"schema\":\"kanizu.station-shell\",\"schema_version\":3,\"elements\":[]}", Encoding.UTF8);
+        LoadedKanizuBootstrap v3Shell = LoadSyntheticManifest(checkFilesExist: true, stationShellPath: "handover/station-shell.v3.json", verticalCirculationPath: null);
+        KanizuBootstrapPreflightException exV3 = Assert.Throws<KanizuBootstrapPreflightException>(() =>
+            KanizuBootstrapHandoverPreflight.Validate(v3Shell, enabledOpts));
+        Assert.Equal("BS-HO-VERSION", exV3.Code);
+
+        // 3c. Truncated/incomplete v2 handover -> fails strict v2 validation before any mutation!
+        File.WriteAllText(v2WrongVerPath, "{\"schema\":\"kanizu.station-shell\",\"schema_version\":2,\"elements\":[]}", Encoding.UTF8);
+        KanizuBootstrapPreflightException exV2Incomplete = Assert.Throws<KanizuBootstrapPreflightException>(() =>
+            KanizuBootstrapHandoverPreflight.Validate(v2WrongVer, enabledOpts));
+        Assert.StartsWith("BS-HO-V2-", exV2Incomplete.Code);
 
         // 4. Duplicate JSON property in handover -> fails fast!
         string dupJsonPath = Path.Combine(handoverDir, "dup-shell.json");

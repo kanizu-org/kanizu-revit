@@ -15,6 +15,7 @@ using RevitGeoSuite.Core.Workflow;
 using RevitGeoSuite.FloorPlanExport.Core;
 using RevitGeoSuite.FloorPlanExport.Core.Bootstrap;
 using RevitGeoSuite.FloorPlanExport.Core.GisTools;
+using RevitGeoSuite.FloorPlanExport.Core.Handover;
 using RevitGeoSuite.FloorPlanExport.Core.ShellImport;
 using RevitGeoSuite.FloorPlanExport.Core.Standards;
 using RevitGeoSuite.FloorPlanExport.Core.StarterKit;
@@ -554,9 +555,23 @@ public static class KanizuBootstrapSyncCoordinator
         EnsureEditableProjectDocument(doc);
 
         KanizuBootstrapExistingDocumentState existingState = ReadExistingDocumentState(doc);
+        // P0-2 / P0-3: Merge v2 level sync.adopts (exact Revit Level.UniqueId) extracted during preflight
+        // into existingState BEFORE KanizuBootstrapSyncPlanner.Plan runs.
+        foreach (KeyValuePair<string, string> adopt in preflightHandovers.LevelAdoptsByManifestLevelId)
+        {
+            existingState.LevelAdoptsByManifestLevelId[adopt.Key] = adopt.Value;
+        }
+
         ModuleStateStorage moduleStateStore = new();
         RevitDocumentHandle docHandle = new(doc);
         KanizuBootstrapSyncState? existingSyncState = moduleStateStore.Load<KanizuBootstrapSyncState>(docHandle, ModuleStateIds.BootstrapSync);
+
+        // Load model-owned kanizu-sync ExtensibleStorage bindings BEFORE DXF staging or opening any transaction
+        // so corrupt stored state fails fast with zero transactions.
+        bool anyV2Handover = preflightHandovers.HasShellV2 || preflightHandovers.HasVerticalV2;
+        KanizuSyncBindingStorePayload? workingV2Bindings = anyV2Handover
+            ? new KanizuSyncStorage().Load(docHandle).Clone()
+            : null;
 
         KanizuBootstrapSyncOptions planOptions = new()
         {
@@ -595,7 +610,7 @@ public static class KanizuBootstrapSyncCoordinator
             return elem is not null && elem.IsValidObject ? DescribeLiveElement(elem) : null;
         };
         HandoverLinkResolutionResult<ShellImportLinkFile> resolvedShellLink =
-            plan.ShellImportPlan.Action == BootstrapHandoverAction.ExecuteImport
+            plan.ShellImportPlan.Action == BootstrapHandoverAction.ExecuteImport && !preflightHandovers.HasShellV2
                 ? KanizuBootstrapLegacySidecarMigrator.ResolveShellLink(
                     existingSyncState?.LegacyShellLinkJson,
                     plan.ShellImportPlan.FilePath,
@@ -605,7 +620,7 @@ public static class KanizuBootstrapSyncCoordinator
                 : new HandoverLinkResolutionResult<ShellImportLinkFile>(null, null, 0, 0, Array.Empty<string>());
 
         HandoverLinkResolutionResult<VerticalImportLinkFile> resolvedVerticalLink =
-            plan.VerticalImportPlan.Action == BootstrapHandoverAction.ExecuteImport
+            plan.VerticalImportPlan.Action == BootstrapHandoverAction.ExecuteImport && !preflightHandovers.HasVerticalV2
                 ? KanizuBootstrapLegacySidecarMigrator.ResolveVerticalLink(
                     existingSyncState?.LegacyVerticalLinkJson,
                     plan.VerticalImportPlan.FilePath,
@@ -702,23 +717,33 @@ public static class KanizuBootstrapSyncCoordinator
                         // Step 6: Lightweight 3D Surrounding PLATEAU Buildings (KNZ_Ref_ContextBuildings_3D)
                         ExecuteContextBuildingsStep(doc, plan.ContextBuildingsPlan, plan.CoordinatePlan, result);
 
-                        // Step 7: Native 3D ShellImport (inside outer group, zero sidecars in B, fail-fast, live SkipExisting verification)
+                        // Step 7: Native 3D ShellImport (v2 projected or v1 legacy, inside outer group, zero sidecars in B, fail-fast)
                         ShellImportLinkFile? updatedShellLink = ExecuteShellImportStep(
                             doc,
+                            loaded,
+                            plan.CoordinatePlan,
                             plan.ShellImportPlan,
                             preflightHandovers,
+                            resolvedModelId,
+                            levelBindings,
                             resolvedShellLink.LinkFile,
+                            workingV2Bindings,
                             result);
 
-                        // Step 8: Native 3D VerticalImport (inside outer group, StairsEditScope outside transactions, zero sidecars in B, fail-fast)
+                        // Step 8: Native 3D VerticalImport (v2 projected or v1 legacy, StairsEditScope outside transactions, zero sidecars in B, fail-fast)
                         VerticalImportLinkFile? updatedVerticalLink = ExecuteVerticalImportStep(
                             doc,
+                            loaded,
+                            plan.CoordinatePlan,
                             plan.VerticalImportPlan,
                             preflightHandovers,
+                            resolvedModelId,
+                            levelBindings,
                             resolvedVerticalLink.LinkFile,
+                            workingV2Bindings,
                             result);
 
-                        // Step 9: Persist bindings, station identity, preserved/updated adopted baseline, and in-model v1 handover linkage.
+                        // Step 9: Persist bindings, station identity, preserved/updated adopted baseline, v2 kanizu-sync ES bindings, and in-model v1 handover linkage.
                         PersistBootstrapSyncState(
                             doc,
                             loaded,
@@ -727,10 +752,11 @@ public static class KanizuBootstrapSyncCoordinator
                             levelBindings,
                             existingSyncState,
                             updatedShellLink,
-                            updatedVerticalLink);
+                            updatedVerticalLink,
+                            workingV2Bindings);
 
-                        // Step 10: Final state verification (including bound level metadata readback!) BEFORE assimilation.
-                        VerifyFinalDocumentState(doc, plan, resolvedModelId, loaded.Paths.BootstrapDirectory);
+                        // Step 10: Final state verification (including bound level metadata & kanizu-sync readback!) BEFORE assimilation.
+                        VerifyFinalDocumentState(doc, plan, resolvedModelId, loaded.Paths.BootstrapDirectory, workingV2Bindings);
 
                         TransactionStatus assimilateStatus = outerGroup.Assimilate();
                         if (assimilateStatus != TransactionStatus.Committed)
@@ -1575,9 +1601,14 @@ public static class KanizuBootstrapSyncCoordinator
 
     private static ShellImportLinkFile? ExecuteShellImportStep(
         Document doc,
+        LoadedKanizuBootstrap loaded,
+        BootstrapCoordinateSetupPlan coordPlan,
         BootstrapHandoverStepPlan shellPlan,
         KanizuBootstrapHandoverPreflightResult preflightHandovers,
+        string resolvedModelId,
+        IReadOnlyList<PersistedBootstrapLevelBinding> levelBindings,
         ShellImportLinkFile? existingLink,
+        KanizuSyncBindingStorePayload? workingV2Bindings,
         KanizuBootstrapSyncResult result)
     {
         if (shellPlan.Action != BootstrapHandoverAction.ExecuteImport || string.IsNullOrWhiteSpace(shellPlan.FilePath))
@@ -1589,6 +1620,30 @@ public static class KanizuBootstrapSyncCoordinator
                 shellPlan.Action == BootstrapHandoverAction.SkipDisabled
                     ? "Disabled by options."
                     : "Station shell handover not declared."));
+            return null;
+        }
+
+        if (preflightHandovers.HasShellV2)
+        {
+            ProjectedHandoverTransform transform = ResolveLiveProjectedHandoverTransform(doc, coordPlan);
+            HandoverV2ExecutionSummary v2Summary = KanizuHandoverV2Executor.Execute(
+                doc,
+                preflightHandovers.ValidatedShellV2!,
+                loaded.Manifest.StationUuid,
+                resolvedModelId,
+                transform,
+                levelBindings,
+                workingV2Bindings ?? throw new InvalidOperationException("kanizu-sync working bindings were not initialized for v2 shell import."),
+                shellPlan.UpdateExistingOnChange);
+
+            result.ShellElementsCreated = v2Summary.Created;
+            result.ShellElementsUpdated = v2Summary.Updated;
+            result.Warnings.AddRange(v2Summary.Warnings);
+            result.Steps.Add(new KanizuBootstrapStepSummary(
+                KanizuBootstrapSyncPlanner.StepShellImport,
+                "3D Station Shell Import (v2)",
+                "ok",
+                $"Created {v2Summary.Created}, updated {v2Summary.Updated}, skipped {v2Summary.Skipped}, levels adopted {v2Summary.LevelsAdopted}."));
             return null;
         }
 
@@ -1654,9 +1709,14 @@ public static class KanizuBootstrapSyncCoordinator
 
     private static VerticalImportLinkFile? ExecuteVerticalImportStep(
         Document doc,
+        LoadedKanizuBootstrap loaded,
+        BootstrapCoordinateSetupPlan coordPlan,
         BootstrapHandoverStepPlan verticalPlan,
         KanizuBootstrapHandoverPreflightResult preflightHandovers,
+        string resolvedModelId,
+        IReadOnlyList<PersistedBootstrapLevelBinding> levelBindings,
         VerticalImportLinkFile? existingLink,
+        KanizuSyncBindingStorePayload? workingV2Bindings,
         KanizuBootstrapSyncResult result)
     {
         if (verticalPlan.Action != BootstrapHandoverAction.ExecuteImport || string.IsNullOrWhiteSpace(verticalPlan.FilePath))
@@ -1668,6 +1728,30 @@ public static class KanizuBootstrapSyncCoordinator
                 verticalPlan.Action == BootstrapHandoverAction.SkipDisabled
                     ? "Disabled by options."
                     : "Vertical circulation handover not declared."));
+            return null;
+        }
+
+        if (preflightHandovers.HasVerticalV2)
+        {
+            ProjectedHandoverTransform transform = ResolveLiveProjectedHandoverTransform(doc, coordPlan);
+            HandoverV2ExecutionSummary v2Summary = KanizuHandoverV2Executor.Execute(
+                doc,
+                preflightHandovers.ValidatedVerticalV2!,
+                loaded.Manifest.StationUuid,
+                resolvedModelId,
+                transform,
+                levelBindings,
+                workingV2Bindings ?? throw new InvalidOperationException("kanizu-sync working bindings were not initialized for v2 vertical import."),
+                verticalPlan.UpdateExistingOnChange);
+
+            result.VerticalElementsCreated = v2Summary.Created;
+            result.VerticalElementsUpdated = v2Summary.Updated;
+            result.Warnings.AddRange(v2Summary.Warnings);
+            result.Steps.Add(new KanizuBootstrapStepSummary(
+                KanizuBootstrapSyncPlanner.StepVerticalImport,
+                "3D Vertical Circulation Import (v2)",
+                "ok",
+                $"Created {v2Summary.Created}, updated {v2Summary.Updated}, skipped {v2Summary.Skipped}."));
             return null;
         }
 
@@ -1769,7 +1853,8 @@ public static class KanizuBootstrapSyncCoordinator
         List<PersistedBootstrapLevelBinding> levelBindings,
         KanizuBootstrapSyncState? existingSyncState,
         ShellImportLinkFile? updatedShellLink,
-        VerticalImportLinkFile? updatedVerticalLink)
+        VerticalImportLinkFile? updatedVerticalLink,
+        KanizuSyncBindingStorePayload? updatedV2Bindings)
     {
         // Finding 7 & Finding 8: Always verify live transform can be sampled (fail closed on error),
         // and preserve the ORIGINAL adopted anchor + transform baseline when placement was skipped!
@@ -1797,10 +1882,15 @@ public static class KanizuBootstrapSyncCoordinator
         };
 
         ModuleStateStorage moduleStateStore = new();
+        KanizuSyncStorage syncStorage = new();
         RevitDocumentHandle handle = new(doc);
         RunVerifiedTransaction(doc, "Kanizu Bootstrap: Persist Sync State & Adopted Anchor", () =>
         {
             moduleStateStore.Save(handle, ModuleStateIds.BootstrapSync, nextState);
+            if (updatedV2Bindings is not null)
+            {
+                syncStorage.Save(handle, updatedV2Bindings);
+            }
         });
     }
 
@@ -1808,7 +1898,8 @@ public static class KanizuBootstrapSyncCoordinator
         Document doc,
         KanizuBootstrapSyncPlan plan,
         string expectedModelId,
-        string bootstrapDirectory)
+        string bootstrapDirectory,
+        KanizuSyncBindingStorePayload? expectedV2Bindings)
     {
         RevitDocumentHandle handle = new(doc);
         GeoProjectInfo? storedGeo = new GeoProjectInfoStorage().Load(handle);
@@ -1827,6 +1918,17 @@ public static class KanizuBootstrapSyncCoordinator
         if (storedState?.AdoptedAnchor is null || storedState.AdoptedTransform is null)
         {
             throw new InvalidOperationException("Final state verification failed: adopted anchor and transform state were not persisted.");
+        }
+
+        if (expectedV2Bindings is not null)
+        {
+            KanizuSyncBindingStorePayload storedV2 = new KanizuSyncStorage().Load(handle);
+            if (storedV2.Bindings.Count != expectedV2Bindings.Bindings.Count
+                || storedV2.Streams.Count != expectedV2Bindings.Streams.Count)
+            {
+                throw new InvalidOperationException(
+                    $"Final state verification failed: kanizu-sync persisted {storedV2.Bindings.Count} binding(s) / {storedV2.Streams.Count} stream(s), expected {expectedV2Bindings.Bindings.Count} / {expectedV2Bindings.Streams.Count}.");
+            }
         }
 
         // Finding 6: Read back all bound Revit level metadata (level_id, short_name, ordinal) and confirm exact match before assimilation!
@@ -2139,6 +2241,40 @@ public static class KanizuBootstrapSyncCoordinator
                 .OfClass(typeof(ViewPlan))
                 .Cast<ViewPlan>()
                 .FirstOrDefault(v => !v.IsTemplate && v.ViewType == ViewType.FloorPlan);
+    }
+
+    /// <summary>
+    /// Resolves the direct inverse live shared-coordinate transform from <see cref="Document.ActiveProjectLocation"/>
+    /// at the SurveyPoint / ProjectBasePoint anchor for projected Handover v2 placement (P0-2).
+    /// NEVER reprojects through WGS84/ENU, never applies CSF twice, never adds meridian convergence twice,
+    /// and preserves nonzero survey-point XYZ offsets.
+    /// </summary>
+    private static ProjectedHandoverTransform ResolveLiveProjectedHandoverTransform(
+        Document doc,
+        BootstrapCoordinateSetupPlan coordPlan)
+    {
+        ProjectLocation projectLocation = doc.ActiveProjectLocation
+            ?? throw new InvalidOperationException("Cannot build ProjectedHandoverTransform: ActiveProjectLocation is null.");
+
+        XYZ anchorPoint = BasePoint.GetSurveyPoint(doc)?.Position
+            ?? BasePoint.GetProjectBasePoint(doc)?.Position
+            ?? XYZ.Zero;
+        ProjectPosition anchor = projectLocation.GetProjectPosition(anchorPoint);
+        ProjectPosition plusX = projectLocation.GetProjectPosition(new XYZ(anchorPoint.X + 1.0d, anchorPoint.Y, anchorPoint.Z));
+        ProjectPosition plusY = projectLocation.GetProjectPosition(new XYZ(anchorPoint.X, anchorPoint.Y + 1.0d, anchorPoint.Z));
+
+        return ProjectedHandoverTransform.FromSampledProjectLocationBasis(
+            coordPlan.ProjectEpsg,
+            anchorPoint.X,
+            anchorPoint.Y,
+            anchorPoint.Z,
+            anchor.EastWest,
+            anchor.NorthSouth,
+            anchor.Elevation,
+            plusX.EastWest,
+            plusX.NorthSouth,
+            plusY.EastWest,
+            plusY.NorthSouth);
     }
 
     private static VerticalImportReferenceFrame? ResolveContextBuildingsReferenceFrame(

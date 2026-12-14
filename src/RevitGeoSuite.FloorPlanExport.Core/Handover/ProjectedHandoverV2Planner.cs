@@ -1,0 +1,736 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using RevitGeoSuite.Core.Storage;
+using RevitGeoSuite.FloorPlanExport.Core.Bootstrap;
+using RevitGeoSuite.FloorPlanExport.Core.VerticalImport;
+
+namespace RevitGeoSuite.FloorPlanExport.Core.Handover;
+
+/// <summary>Execution action computed by <see cref="ProjectedHandoverV2Planner"/> for one synced element.</summary>
+public enum ProjectedV2ElementAction
+{
+    Create = 0,
+    Update = 1,
+    SkipExisting = 2,
+    AdoptLevel = 3,
+}
+
+/// <summary>Snapshot of one target Revit <c>Level</c> used for pure-C# v2 planning.</summary>
+public sealed class ProjectedV2TargetLevel
+{
+    public ProjectedV2TargetLevel(
+        long elementId,
+        string uniqueId,
+        string name,
+        double projectElevationFeet,
+        string? gisLevelId = null,
+        string? gisShortName = null,
+        int? gisOrdinal = null,
+        IReadOnlyList<string>? handoverLabels = null)
+    {
+        ElementId = elementId;
+        UniqueId = uniqueId ?? string.Empty;
+        Name = name ?? string.Empty;
+        ProjectElevationFeet = projectElevationFeet;
+        GisLevelId = gisLevelId;
+        GisShortName = gisShortName;
+        GisOrdinal = gisOrdinal;
+        HandoverLabels = handoverLabels ?? Array.Empty<string>();
+    }
+
+    public long ElementId { get; }
+
+    public string UniqueId { get; }
+
+    public string Name { get; }
+
+    public double ProjectElevationFeet { get; }
+
+    public double ProjectElevationMeters => ProjectElevationFeet * ProjectedHandoverTransform.FeetToMeters;
+
+    public string? GisLevelId { get; }
+
+    public string? GisShortName { get; }
+
+    public int? GisOrdinal { get; }
+
+    public IReadOnlyList<string> HandoverLabels { get; }
+}
+
+/// <summary>One planned v2 element ready for native Revit execution and binding persistence.</summary>
+public sealed class PlannedProjectedV2Element
+{
+    public PlannedProjectedV2Element(
+        ProjectedHandoverElement source,
+        ProjectedV2ElementAction action,
+        ProjectedV2TargetLevel targetLevel,
+        string? existingRevitUniqueId,
+        IReadOnlyList<string> previousUniqueIdsToDelete,
+        IReadOnlyList<string> changedFacets,
+        string? upperTargetLevelUniqueId = null,
+        long? upperTargetLevelElementId = null,
+        double? upperTargetLevelElevationFeet = null)
+    {
+        Source = source ?? throw new ArgumentNullException(nameof(source));
+        Action = action;
+        TargetLevel = targetLevel ?? throw new ArgumentNullException(nameof(targetLevel));
+        ExistingRevitUniqueId = existingRevitUniqueId;
+        PreviousUniqueIdsToDelete = previousUniqueIdsToDelete ?? Array.Empty<string>();
+        ChangedFacets = changedFacets ?? Array.Empty<string>();
+        UpperTargetLevelUniqueId = upperTargetLevelUniqueId;
+        UpperTargetLevelElementId = upperTargetLevelElementId;
+        UpperTargetLevelElevationFeet = upperTargetLevelElevationFeet;
+    }
+
+    public ProjectedHandoverElement Source { get; }
+
+    public string SyncKey => Source.SyncKey;
+
+    public string Kind => Source.Kind;
+
+    public ProjectedV2ElementAction Action { get; }
+
+    public ProjectedV2TargetLevel TargetLevel { get; }
+
+    public string? ExistingRevitUniqueId { get; }
+
+    public IReadOnlyList<string> PreviousUniqueIdsToDelete { get; }
+
+    public IReadOnlyList<string> ChangedFacets { get; }
+
+    public string? UpperTargetLevelUniqueId { get; }
+
+    public long? UpperTargetLevelElementId { get; }
+
+    public double? UpperTargetLevelElevationFeet { get; }
+}
+
+/// <summary>Complete deterministic execution plan produced by <see cref="ProjectedHandoverV2Planner"/>.</summary>
+public sealed class ProjectedHandoverV2Plan
+{
+    public ProjectedHandoverV2Plan(
+        ProjectedHandoverV2Document document,
+        string stationUuid,
+        string modelId,
+        ProjectedHandoverTransform transform,
+        IReadOnlyList<PlannedProjectedV2Element> elements,
+        IReadOnlyList<string> suppressedKeysNotDeleted,
+        IReadOnlyList<string> omittedBoundKeysPreserved,
+        IReadOnlyList<string> warnings)
+    {
+        Document = document ?? throw new ArgumentNullException(nameof(document));
+        StationUuid = stationUuid ?? string.Empty;
+        ModelId = modelId ?? string.Empty;
+        Transform = transform ?? throw new ArgumentNullException(nameof(transform));
+        Elements = elements ?? Array.Empty<PlannedProjectedV2Element>();
+        SuppressedKeysNotDeleted = suppressedKeysNotDeleted ?? Array.Empty<string>();
+        OmittedBoundKeysPreserved = omittedBoundKeysPreserved ?? Array.Empty<string>();
+        Warnings = warnings ?? Array.Empty<string>();
+    }
+
+    public ProjectedHandoverV2Document Document { get; }
+
+    public string StationUuid { get; }
+
+    public string ModelId { get; }
+
+    public ProjectedHandoverTransform Transform { get; }
+
+    public IReadOnlyList<PlannedProjectedV2Element> Elements { get; }
+
+    /// <summary>Suppressed keys present in <c>document.suppressed</c>; Wave 1 NEVER deletes elements for suppression.</summary>
+    public IReadOnlyList<string> SuppressedKeysNotDeleted { get; }
+
+    /// <summary>Previously bound keys absent from <c>document.elements</c>; Wave 1 NEVER deletes elements for omitted keys or incomplete scopes.</summary>
+    public IReadOnlyList<string> OmittedBoundKeysPreserved { get; }
+
+    public IReadOnlyList<string> Warnings { get; }
+
+    public int CreateCount => Elements.Count(e => e.Action == ProjectedV2ElementAction.Create);
+
+    public int UpdateCount => Elements.Count(e => e.Action == ProjectedV2ElementAction.Update);
+
+    public int SkipExistingCount => Elements.Count(e => e.Action == ProjectedV2ElementAction.SkipExisting);
+
+    public int AdoptLevelCount => Elements.Count(e => e.Action == ProjectedV2ElementAction.AdoptLevel);
+
+    /// <summary>Always 0 in Wave 1: suppression and incomplete scopes never authorize deletion.</summary>
+    public int DeleteCount => 0;
+}
+
+/// <summary>
+/// Pure-C# planner for projected Handover v2 documents (all 12 kinds).
+/// Performs level resolution (<c>sync.adopts</c> -> persisted binding -> GIS <c>level_id</c> ->
+/// handover label -> exact name -> elevation), facet-hash diffing against <see cref="KanizuSyncBindingStorePayload"/>,
+/// Kanizu ownership verification on bound elements, hosted-opening cascade updates, and Wave 1
+/// non-deletion guarantees for suppression and incomplete scopes.
+/// </summary>
+public static class ProjectedHandoverV2Planner
+{
+    public const string ShellOwnerApplicationId = "Kanizu.HandoverV2.Shell";
+    public const string VerticalOwnerApplicationId = "Kanizu.HandoverV2.Vertical";
+    private const double LevelElevationMatchToleranceMeters = 0.01d;
+
+    public static string OwnerApplicationIdForSchema(string schema) =>
+        string.Equals(schema, ProjectedHandoverV2Contract.StationShellSchema, StringComparison.Ordinal)
+            ? ShellOwnerApplicationId
+            : VerticalOwnerApplicationId;
+
+    public static ProjectedHandoverV2Plan Plan(
+        ProjectedHandoverV2Document document,
+        string? stationUuid,
+        string? modelId,
+        ProjectedHandoverTransform transform,
+        IReadOnlyList<ProjectedV2TargetLevel> targetLevels,
+        KanizuSyncBindingStorePayload? existingBindings,
+        Func<string, LiveRevitElementDescriptor?> resolveLiveElementByUniqueId,
+        bool updateExistingOnChange = true)
+    {
+        if (document is null)
+        {
+            throw new ArgumentNullException(nameof(document));
+        }
+
+        if (transform is null)
+        {
+            throw new ArgumentNullException(nameof(transform));
+        }
+
+        if (targetLevels is null)
+        {
+            throw new ArgumentNullException(nameof(targetLevels));
+        }
+
+        if (resolveLiveElementByUniqueId is null)
+        {
+            throw new ArgumentNullException(nameof(resolveLiveElementByUniqueId));
+        }
+
+        if (transform.ProjectEpsg > 0 && transform.ProjectEpsg != (int)document.Frame.Epsg)
+        {
+            throw new KanizuBootstrapPreflightException(
+                "BS-HO-EPSG-MISMATCH",
+                $"Handover '{document.Schema}' uses EPSG:{document.Frame.Epsg}, which does not match active transform EPSG:{transform.ProjectEpsg}.");
+        }
+
+        string normStation = KanizuSyncBindingStorePayload.NormalizeScopeToken(stationUuid);
+        string normModel = KanizuSyncBindingStorePayload.NormalizeScopeToken(modelId);
+        string expectedOwnerApp = OwnerApplicationIdForSchema(document.Schema);
+        KanizuSyncBindingStorePayload bindings = existingBindings ?? new KanizuSyncBindingStorePayload();
+
+        List<string> warnings = new();
+        Dictionary<string, ProjectedV2TargetLevel> resolvedLevelsByLabel = new(StringComparer.OrdinalIgnoreCase);
+
+        // Pass 1: Resolve all steward:"revit" level elements first so every dependent element uses the exact matched level.
+        foreach (ProjectedLevelElement levelEl in document.Levels)
+        {
+            KanizuSyncBindingEntry? existingLevelBinding = bindings.FindBinding(normStation, normModel, levelEl.SyncKey);
+            ProjectedV2TargetLevel matched = ResolveTargetLevelForLevelElement(
+                levelEl,
+                existingLevelBinding,
+                targetLevels,
+                transform);
+            resolvedLevelsByLabel[levelEl.Level] = matched;
+        }
+
+        // First pass: plan every element individually.
+        List<PlannedProjectedV2Element> planned = new(document.Elements.Count);
+        Dictionary<string, ProjectedV2ElementAction> wallActionsByKey = new(StringComparer.Ordinal);
+        HashSet<string> incomingKeys = new(StringComparer.Ordinal);
+
+        // Order shell elements: level -> slab -> wall -> opening -> gate -> locker -> track -> tactile
+        // Order vertical elements: assembly -> escalator -> shaft -> void
+        IEnumerable<ProjectedHandoverElement> orderedElements = document.Elements
+            .OrderBy(e => ExecutionOrder(e.Kind))
+            .ThenBy(e => e.SyncKey, StringComparer.Ordinal);
+
+        foreach (ProjectedHandoverElement element in orderedElements)
+        {
+            incomingKeys.Add(element.SyncKey);
+            KanizuSyncBindingEntry? existing = bindings.FindBinding(normStation, normModel, element.SyncKey);
+
+            if (element is ProjectedLevelElement levelEl)
+            {
+                ProjectedV2TargetLevel matched = resolvedLevelsByLabel[levelEl.Level];
+                List<string> changed = ComputeChangedFacets(existing, element.Sync.Hashes);
+                planned.Add(new PlannedProjectedV2Element(
+                    element,
+                    ProjectedV2ElementAction.AdoptLevel,
+                    matched,
+                    matched.UniqueId,
+                    Array.Empty<string>(),
+                    Array.AsReadOnly(changed.ToArray())));
+                continue;
+            }
+
+            ProjectedV2TargetLevel targetLevel = ResolveTargetLevelByLabel(
+                element.Level,
+                resolvedLevelsByLabel,
+                targetLevels,
+                $"{element.Kind} '{element.SyncKey}'");
+
+            // Resolve optional upper target level for escalators / assemblies when present.
+            ProjectedV2TargetLevel? upperLevel = null;
+            if (element is ProjectedEscalatorElement esc && !string.IsNullOrWhiteSpace(esc.UpperLevel))
+            {
+                upperLevel = ResolveTargetLevelByLabel(
+                    esc.UpperLevel,
+                    resolvedLevelsByLabel,
+                    targetLevels,
+                    $"escalator '{esc.SyncKey}' upper_level");
+            }
+            else if (element is ProjectedAssemblyElement asm)
+            {
+                upperLevel = TryResolveAssemblyUpperLevel(asm, targetLevel, targetLevels, transform);
+            }
+
+            (ProjectedV2ElementAction action, string? existingUid, IReadOnlyList<string> prevToDelete, IReadOnlyList<string> changedFacets) =
+                DecideElementAction(
+                    element,
+                    existing,
+                    expectedOwnerApp,
+                    resolveLiveElementByUniqueId,
+                    updateExistingOnChange);
+
+            // Hosted opening whose host wall is being recreated/updated must also be recreated to stay hosted.
+            if (element is ProjectedOpeningElement opening
+                && !opening.Freestanding
+                && action == ProjectedV2ElementAction.SkipExisting
+                && wallActionsByKey.TryGetValue(opening.HostWallKey, out ProjectedV2ElementAction hostAction)
+                && (hostAction == ProjectedV2ElementAction.Update || hostAction == ProjectedV2ElementAction.Create))
+            {
+                List<string> deleteUids = new();
+                if (existing is not null)
+                {
+                    foreach (string uid in existing.GetAllRevitUniqueIds())
+                    {
+                        if (resolveLiveElementByUniqueId(uid) is not null)
+                        {
+                            deleteUids.Add(uid);
+                        }
+                    }
+                }
+
+                action = ProjectedV2ElementAction.Update;
+                prevToDelete = Array.AsReadOnly(deleteUids.ToArray());
+                List<string> cascadeChanged = new(changedFacets);
+                if (!cascadeChanged.Contains("host", StringComparer.Ordinal))
+                {
+                    cascadeChanged.Add("host");
+                }
+
+                changedFacets = Array.AsReadOnly(cascadeChanged.ToArray());
+            }
+
+            if (element is ProjectedWallElement)
+            {
+                wallActionsByKey[element.SyncKey] = action;
+            }
+
+            planned.Add(new PlannedProjectedV2Element(
+                element,
+                action,
+                targetLevel,
+                existingUid,
+                prevToDelete,
+                changedFacets,
+                upperLevel?.UniqueId,
+                upperLevel?.ElementId,
+                upperLevel?.ProjectElevationFeet));
+        }
+
+        // Wave 1 non-deletion guarantee: record suppressed and omitted bound keys without authorizing ANY deletion.
+        List<string> suppressedNotDeleted = new(document.Suppressed);
+        if (suppressedNotDeleted.Count > 0)
+        {
+            warnings.Add(
+                $"Handover '{document.Schema}' lists {suppressedNotDeleted.Count} suppressed key(s); Wave 1 preserves existing elements and performs zero deletions.");
+        }
+
+        List<string> omittedPreserved = new();
+        IReadOnlyList<KanizuSyncBindingEntry> priorScopeBindings = bindings.GetBindingsForScope(normStation, normModel, document.Schema);
+        foreach (KanizuSyncBindingEntry prior in priorScopeBindings)
+        {
+            if (!incomingKeys.Contains(prior.SyncKey))
+            {
+                omittedPreserved.Add(prior.SyncKey);
+            }
+        }
+
+        if (omittedPreserved.Count > 0)
+        {
+            warnings.Add(
+                $"Handover '{document.Schema}' (scope.complete={document.Scope.Complete.ToString().ToLowerInvariant()}) omitted {omittedPreserved.Count} previously bound key(s); Wave 1 preserves existing elements and performs zero deletions.");
+        }
+
+        return new ProjectedHandoverV2Plan(
+            document,
+            normStation,
+            normModel,
+            transform,
+            Array.AsReadOnly(planned.ToArray()),
+            Array.AsReadOnly(suppressedNotDeleted.ToArray()),
+            Array.AsReadOnly(omittedPreserved.ToArray()),
+            Array.AsReadOnly(warnings.ToArray()));
+    }
+
+    /// <summary>
+    /// Validates that a live Revit element bound to a v2 sync key carries affirmative Kanizu ownership
+    /// evidence matching <paramref name="expectedOwnerApp"/> and <paramref name="syncKey"/> (F12).
+    /// </summary>
+    public static bool IsOwnedByKanizuSync(
+        LiveRevitElementDescriptor descriptor,
+        string expectedOwnerApp,
+        string syncKey,
+        out string? failureReason)
+    {
+        failureReason = null;
+        if (descriptor is null)
+        {
+            failureReason = "element descriptor is null";
+            return false;
+        }
+
+        string? actualApp = descriptor.KanizuOwnerApplicationId?.Trim();
+        string? actualKey = descriptor.KanizuOwnerLinkKey?.Trim();
+        if (string.IsNullOrWhiteSpace(actualApp) || string.IsNullOrWhiteSpace(actualKey))
+        {
+            failureReason = $"element '{descriptor.UniqueId}' ({descriptor.ElementClass}) lacks a Kanizu ExtensibleStorage ownership stamp";
+            return false;
+        }
+
+        if (!string.Equals(actualApp, expectedOwnerApp, StringComparison.Ordinal))
+        {
+            failureReason = $"element '{descriptor.UniqueId}' ownership application '{actualApp}' does not match expected '{expectedOwnerApp}'";
+            return false;
+        }
+
+        // Exact syncKey match OR multi-host void opening key "<syncKey>::host:<floorId>".
+        bool exactMatch = string.Equals(actualKey, syncKey, StringComparison.Ordinal);
+        bool multiHostMatch = actualKey!.StartsWith(syncKey + ProjectedHandoverV2Contract.ReservedHostSeparator, StringComparison.Ordinal);
+        if (!exactMatch && !multiHostMatch)
+        {
+            failureReason = $"element '{descriptor.UniqueId}' ownership key '{actualKey}' does not match sync.key '{syncKey}'";
+            return false;
+        }
+
+        return true;
+    }
+
+    private static (ProjectedV2ElementAction Action, string? ExistingUid, IReadOnlyList<string> PrevToDelete, IReadOnlyList<string> ChangedFacets) DecideElementAction(
+        ProjectedHandoverElement element,
+        KanizuSyncBindingEntry? existing,
+        string expectedOwnerApp,
+        Func<string, LiveRevitElementDescriptor?> resolveLiveElementByUniqueId,
+        bool updateExistingOnChange)
+    {
+        if (existing is null)
+        {
+            return (ProjectedV2ElementAction.Create, null, Array.Empty<string>(), Array.AsReadOnly(element.Sync.Hashes.Keys.ToArray()));
+        }
+
+        IReadOnlyList<string> boundUids = existing.GetAllRevitUniqueIds();
+        if (boundUids.Count == 0)
+        {
+            return (ProjectedV2ElementAction.Create, null, Array.Empty<string>(), Array.AsReadOnly(element.Sync.Hashes.Keys.ToArray()));
+        }
+
+        List<string> liveUids = new(boundUids.Count);
+        bool anyMissing = false;
+
+        foreach (string uid in boundUids)
+        {
+            LiveRevitElementDescriptor? live = resolveLiveElementByUniqueId(uid);
+            if (live is null)
+            {
+                anyMissing = true;
+                continue;
+            }
+
+            if (!IsOwnedByKanizuSync(live, expectedOwnerApp, element.SyncKey, out string? ownershipError))
+            {
+                throw new KanizuBootstrapPreflightException(
+                    "BS-SYNC-OWNERSHIP",
+                    $"Refusing to reuse or modify {element.Kind} '{element.SyncKey}': {ownershipError}.");
+            }
+
+            liveUids.Add(uid);
+        }
+
+        // If every linked element was manually deleted from Revit, recreate cleanly.
+        if (liveUids.Count == 0)
+        {
+            return (ProjectedV2ElementAction.Create, null, Array.Empty<string>(), Array.AsReadOnly(element.Sync.Hashes.Keys.ToArray()));
+        }
+
+        // If a multi-element binding (e.g. multi-host void) lost one of its elements, recreate all cleanly.
+        if (anyMissing)
+        {
+            return (
+                ProjectedV2ElementAction.Update,
+                liveUids[0],
+                Array.AsReadOnly(liveUids.ToArray()),
+                Array.AsReadOnly(new[] { "missing-part" }));
+        }
+
+        List<string> changedFacets = ComputeChangedFacets(existing, element.Sync.Hashes);
+        if (changedFacets.Count == 0)
+        {
+            return (ProjectedV2ElementAction.SkipExisting, liveUids[0], Array.Empty<string>(), Array.Empty<string>());
+        }
+
+        if (!updateExistingOnChange)
+        {
+            return (ProjectedV2ElementAction.SkipExisting, liveUids[0], Array.Empty<string>(), Array.AsReadOnly(changedFacets.ToArray()));
+        }
+
+        return (
+            ProjectedV2ElementAction.Update,
+            liveUids[0],
+            Array.AsReadOnly(liveUids.ToArray()),
+            Array.AsReadOnly(changedFacets.ToArray()));
+    }
+
+    private static List<string> ComputeChangedFacets(
+        KanizuSyncBindingEntry? existing,
+        IReadOnlyDictionary<string, string> incomingHashes)
+    {
+        if (existing?.FacetHashes is null)
+        {
+            return incomingHashes.Keys.OrderBy(k => k, StringComparer.Ordinal).ToList();
+        }
+
+        List<string> changed = new();
+        HashSet<string> allKeys = new(incomingHashes.Keys, StringComparer.Ordinal);
+        foreach (string k in existing.FacetHashes.Keys)
+        {
+            allKeys.Add(k);
+        }
+
+        foreach (string facet in allKeys.OrderBy(k => k, StringComparer.Ordinal))
+        {
+            bool hasIn = incomingHashes.TryGetValue(facet, out string? inHash);
+            bool hasEx = existing.FacetHashes.TryGetValue(facet, out string? exHash);
+            if (!hasIn || !hasEx || !string.Equals(inHash, exHash, StringComparison.Ordinal))
+            {
+                changed.Add(facet);
+            }
+        }
+
+        return changed;
+    }
+
+    private static ProjectedV2TargetLevel ResolveTargetLevelForLevelElement(
+        ProjectedLevelElement levelEl,
+        KanizuSyncBindingEntry? existingBinding,
+        IReadOnlyList<ProjectedV2TargetLevel> targetLevels,
+        ProjectedHandoverTransform transform)
+    {
+        // 1. sync.adopts (exact Revit Level.UniqueId)
+        if (!string.IsNullOrWhiteSpace(levelEl.Sync.Adopts))
+        {
+            string adoptUid = levelEl.Sync.Adopts!.Trim();
+            List<ProjectedV2TargetLevel> byAdopt = targetLevels
+                .Where(l => string.Equals(l.UniqueId.Trim(), adoptUid, StringComparison.Ordinal))
+                .ToList();
+            if (byAdopt.Count == 1)
+            {
+                return byAdopt[0];
+            }
+
+            throw new KanizuBootstrapPreflightException(
+                "BS-LVL-ADOPTS-MISSING",
+                $"Level '{levelEl.Level}' ({levelEl.SyncKey}) declares sync.adopts='{adoptUid}', which matched {byAdopt.Count} Revit level(s).");
+        }
+
+        // 2. Persisted v2 binding
+        if (existingBinding is not null && !string.IsNullOrWhiteSpace(existingBinding.RevitUniqueId))
+        {
+            string boundUid = existingBinding.RevitUniqueId.Trim();
+            ProjectedV2TargetLevel? byBound = targetLevels.FirstOrDefault(l =>
+                string.Equals(l.UniqueId.Trim(), boundUid, StringComparison.Ordinal));
+            if (byBound is not null)
+            {
+                return byBound;
+            }
+        }
+
+        // 3. Handover labels / GIS level_id / exact name
+        ProjectedV2TargetLevel? byLabel = TryResolveLevelByMetadataOrName(levelEl.Level, targetLevels, $"level '{levelEl.SyncKey}'");
+        if (byLabel is not null)
+        {
+            return byLabel;
+        }
+
+        // 4. Unique elevation within 10 mm
+        double expectedLocalFeet = transform.ToLocalElevationFeet(levelEl.ElevationMeters);
+        double tolFeet = LevelElevationMatchToleranceMeters * ProjectedHandoverTransform.MetersToFeet;
+        List<ProjectedV2TargetLevel> byElev = targetLevels
+            .Where(l => Math.Abs(l.ProjectElevationFeet - expectedLocalFeet) <= tolFeet)
+            .ToList();
+        if (byElev.Count == 1)
+        {
+            return byElev[0];
+        }
+
+        throw new KanizuBootstrapPreflightException(
+            "BS-HO-LEVEL-UNRESOLVED",
+            $"Could not unambiguously resolve v2 level '{levelEl.Level}' ({levelEl.SyncKey}, elev={levelEl.ElevationMeters.ToString(CultureInfo.InvariantCulture)} m) to a Revit Level.");
+    }
+
+    private static ProjectedV2TargetLevel ResolveTargetLevelByLabel(
+        string label,
+        Dictionary<string, ProjectedV2TargetLevel> resolvedLevelsByLabel,
+        IReadOnlyList<ProjectedV2TargetLevel> targetLevels,
+        string ownerDesc)
+    {
+        string trimmed = (label ?? string.Empty).Trim();
+        if (resolvedLevelsByLabel.TryGetValue(trimmed, out ProjectedV2TargetLevel? cached))
+        {
+            return cached;
+        }
+
+        ProjectedV2TargetLevel? matched = TryResolveLevelByMetadataOrName(trimmed, targetLevels, ownerDesc);
+        if (matched is not null)
+        {
+            resolvedLevelsByLabel[trimmed] = matched;
+            return matched;
+        }
+
+        throw new KanizuBootstrapPreflightException(
+            "BS-HO-LEVEL-UNRESOLVED",
+            $"Handover element {ownerDesc} references level '{label}', which could not be resolved to any Revit Level.");
+    }
+
+    private static ProjectedV2TargetLevel? TryResolveLevelByMetadataOrName(
+        string label,
+        IReadOnlyList<ProjectedV2TargetLevel> targetLevels,
+        string ownerDesc)
+    {
+        // Priority A: Explicit manifest handoverLabels
+        List<ProjectedV2TargetLevel> byHandoverLabel = targetLevels
+            .Where(l => l.HandoverLabels.Any(hl => string.Equals(hl.Trim(), label, StringComparison.OrdinalIgnoreCase)))
+            .ToList();
+        if (byHandoverLabel.Count == 1)
+        {
+            return byHandoverLabel[0];
+        }
+
+        if (byHandoverLabel.Count > 1)
+        {
+            throw new KanizuBootstrapPreflightException(
+                "BS-HO-LEVEL-AMBIGUOUS",
+                $"Handover {ownerDesc} level '{label}' ambiguously matches {byHandoverLabel.Count} levels by handoverLabels.");
+        }
+
+        // Priority B: GIS level_id (exact or "level:<label>")
+        string prefixed = label.StartsWith("level:", StringComparison.OrdinalIgnoreCase) ? label : "level:" + label;
+        List<ProjectedV2TargetLevel> byGisId = targetLevels
+            .Where(l => !string.IsNullOrWhiteSpace(l.GisLevelId)
+                && (string.Equals(l.GisLevelId!.Trim(), label, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(l.GisLevelId!.Trim(), prefixed, StringComparison.OrdinalIgnoreCase)))
+            .ToList();
+        if (byGisId.Count == 1)
+        {
+            return byGisId[0];
+        }
+
+        if (byGisId.Count > 1)
+        {
+            throw new KanizuBootstrapPreflightException(
+                "BS-HO-LEVEL-AMBIGUOUS",
+                $"Handover {ownerDesc} level '{label}' ambiguously matches {byGisId.Count} levels by GIS level_id.");
+        }
+
+        // Priority C: Exact GIS short_name or Revit Level.Name
+        List<ProjectedV2TargetLevel> byName = targetLevels
+            .Where(l => string.Equals(l.Name.Trim(), label, StringComparison.OrdinalIgnoreCase)
+                || (!string.IsNullOrWhiteSpace(l.GisShortName)
+                    && string.Equals(l.GisShortName!.Trim(), label, StringComparison.OrdinalIgnoreCase)))
+            .ToList();
+        if (byName.Count == 1)
+        {
+            return byName[0];
+        }
+
+        if (byName.Count > 1)
+        {
+            throw new KanizuBootstrapPreflightException(
+                "BS-HO-LEVEL-AMBIGUOUS",
+                $"Handover {ownerDesc} level '{label}' ambiguously matches {byName.Count} levels by name.");
+        }
+
+        return null;
+    }
+
+    private static ProjectedV2TargetLevel? TryResolveAssemblyUpperLevel(
+        ProjectedAssemblyElement assembly,
+        ProjectedV2TargetLevel baseLevel,
+        IReadOnlyList<ProjectedV2TargetLevel> targetLevels,
+        ProjectedHandoverTransform transform)
+    {
+        double maxH = double.NegativeInfinity;
+        int? maxFloorOrdinal = null;
+        foreach (ProjectedAssemblyFlight flight in assembly.Flights.Values)
+        {
+            double topH = Math.Max(flight.Start.HeightAboveLevelMeters, flight.End.HeightAboveLevelMeters);
+            if (topH > maxH)
+            {
+                maxH = topH;
+            }
+
+            if (flight.To.Kind == AssemblyEndpointKind.FloorOrdinal && flight.To.FloorOrdinal.HasValue)
+            {
+                if (!maxFloorOrdinal.HasValue || flight.To.FloorOrdinal.Value > maxFloorOrdinal.Value)
+                {
+                    maxFloorOrdinal = flight.To.FloorOrdinal.Value;
+                }
+            }
+        }
+
+        if (maxFloorOrdinal.HasValue)
+        {
+            List<ProjectedV2TargetLevel> byOrd = targetLevels
+                .Where(l => l.GisOrdinal.HasValue && l.GisOrdinal.Value == maxFloorOrdinal.Value && l.ElementId != baseLevel.ElementId)
+                .ToList();
+            if (byOrd.Count == 1)
+            {
+                return byOrd[0];
+            }
+        }
+
+        if (!double.IsInfinity(maxH) && maxH > 0.05d)
+        {
+            double targetZFeet = baseLevel.ProjectElevationFeet + (maxH * ProjectedHandoverTransform.MetersToFeet);
+            ProjectedV2TargetLevel? nearest = targetLevels
+                .Where(l => l.ElementId != baseLevel.ElementId && l.ProjectElevationFeet > baseLevel.ProjectElevationFeet)
+                .OrderBy(l => Math.Abs(l.ProjectElevationFeet - targetZFeet))
+                .FirstOrDefault();
+            if (nearest is not null && Math.Abs(nearest.ProjectElevationFeet - targetZFeet) <= 0.15d * ProjectedHandoverTransform.MetersToFeet)
+            {
+                return nearest;
+            }
+        }
+
+        return null;
+    }
+
+    private static int ExecutionOrder(string kind) => kind switch
+    {
+        "level" => 0,
+        "slab" => 1,
+        "wall" => 2,
+        "opening" => 3,
+        "gate" => 4,
+        "locker" => 5,
+        "track" => 6,
+        "tactile" => 7,
+        "assembly" => 10,
+        "escalator" => 11,
+        "shaft" => 12,
+        "void" => 13,
+        _ => 99,
+    };
+}
