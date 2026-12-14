@@ -59,18 +59,7 @@ public sealed class ShellImportLinkFile
             throw new ArgumentException("Link file path is required.", nameof(path));
         }
 
-        ShellImportLinkFile? file = JsonConvert.DeserializeObject<ShellImportLinkFile>(File.ReadAllText(path, Encoding.UTF8));
-        if (file is null || !string.Equals(file.FileFormat, Format, StringComparison.Ordinal))
-        {
-            throw new InvalidDataException($"{path} is not a station shell import link file.");
-        }
-
-        if (file.Version > CurrentVersion)
-        {
-            throw new InvalidDataException($"{path} has version {file.Version}; this build reads up to {CurrentVersion}.");
-        }
-
-        return file;
+        return ImportLinkSidecarJson.Load<ShellImportLinkFile>(path, Format, CurrentVersion, "station shell import link file");
     }
 
     /// <summary>Builds a lookup by <see cref="ShellImportLinkElement.CanonicalId"/> for idempotent planning.</summary>
@@ -88,6 +77,9 @@ public sealed class ShellImportLinkFile
         return map;
     }
 
+    /// <summary>Serializes this link sidecar to canonical indented JSON.</summary>
+    public string SerializeJson() => JsonConvert.SerializeObject(this, Formatting.Indented);
+
     /// <summary>Atomic write through a temporary file + replace/move so readers never observe partial JSON.</summary>
     public void Save(string path)
     {
@@ -102,16 +94,35 @@ public sealed class ShellImportLinkFile
             Directory.CreateDirectory(directory!);
         }
 
-        string json = JsonConvert.SerializeObject(this, Formatting.Indented);
-        string temp = path + ".tmp";
-        File.WriteAllText(temp, json, new UTF8Encoding(false));
-        if (File.Exists(path))
+        string json = SerializeJson();
+        string temp = $"{path}.{Guid.NewGuid():N}.tmp";
+        try
         {
-            File.Replace(temp, path, null);
+            File.WriteAllText(temp, json, new UTF8Encoding(false));
+            if (File.Exists(path))
+            {
+                File.Replace(temp, path, null);
+            }
+            else
+            {
+                File.Move(temp, path);
+            }
         }
-        else
+        finally
         {
-            File.Move(temp, path);
+            if (File.Exists(temp))
+            {
+                try
+                {
+                    File.Delete(temp);
+                }
+                catch (IOException)
+                {
+                }
+                catch (UnauthorizedAccessException)
+                {
+                }
+            }
         }
     }
 
@@ -148,6 +159,9 @@ public sealed class ShellImportLinkSource
 
 public sealed class ShellImportLinkModel
 {
+    [JsonProperty("modelId", NullValueHandling = NullValueHandling.Ignore)]
+    public string? ModelId { get; set; }
+
     [JsonProperty("title")]
     public string Title { get; set; } = string.Empty;
 

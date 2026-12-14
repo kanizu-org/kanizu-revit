@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using Newtonsoft.Json;
 
 namespace RevitGeoSuite.CesiumHandoff;
 
@@ -95,6 +96,15 @@ public sealed class CesiumPackageBuildInputs
 
     public CesiumPackageGisRules? GisRules { get; set; }
 
+    /// <summary>Optional path (absolute or package-relative) to the generated GIS diagnostics report (e.g. <c>gis/export-diagnostics.json</c>).</summary>
+    public string? GisDiagnosticsPath { get; set; }
+
+    /// <summary>
+    /// Optional paths (absolute or package-relative) of the other files the GIS export wrote into
+    /// <c>gis/</c>, such as its QGIS project and styles; written as <c>gis.generatedFiles</c>.
+    /// </summary>
+    public List<string>? GisGeneratedFilePaths { get; set; }
+
     /// <summary>What the 3D Tiles export covered and how; written as the manifest's <c>export</c>.</summary>
     public CesiumPackageExport? Export { get; set; }
 }
@@ -109,6 +119,7 @@ public sealed class CesiumPackageLayoutBuilder
     public CesiumPackageLayout CreateLayout(string rootDirectory)
     {
         var layout = new CesiumPackageLayout(rootDirectory);
+        ValidatePublishDestination(layout.RootDirectory);
         Directory.CreateDirectory(layout.RootDirectory);
         foreach (string directory in new[] { layout.TilesDirectory, layout.GisDirectory })
         {
@@ -127,9 +138,176 @@ public sealed class CesiumPackageLayoutBuilder
         return layout;
     }
 
+    /// <summary>
+    /// Verifies that <paramref name="destinationRootDirectory"/> is safe for non-versioned Cesium
+    /// package publication (P1-4): rejects symlinks, junctions, and reparse points, and requires a
+    /// valid Kanizu <c>cesium-package.json</c> manifest with no unowned or unexpected files inside
+    /// existing <c>tiles/</c> or <c>gis/</c> directories before anything is replaced or deleted.
+    /// </summary>
+    public void ValidatePublishDestination(string destinationRootDirectory)
+    {
+        ValidateDestinationAndResolveOwnedPayload(destinationRootDirectory);
+    }
+
+    /// <summary>
+    /// The payload the manifest of the managed package at <paramref name="rootDirectory"/> declares,
+    /// after every <see cref="ValidatePublishDestination"/> check has passed; null when the folder
+    /// holds no managed package (no <c>cesium-package.json</c> beside a <c>tiles</c> or <c>gis</c> entry).
+    /// </summary>
+    internal static HashSet<string>? ResolveManagedPackagePayload(string rootDirectory)
+    {
+        var layout = new CesiumPackageLayout(Path.GetFullPath(rootDirectory));
+        bool managed = PathExistsAsAnyEntry(layout.ManifestPath)
+            && (PathExistsAsAnyEntry(layout.TilesDirectory) || PathExistsAsAnyEntry(layout.GisDirectory));
+        return managed ? ValidateDestinationAndResolveOwnedPayload(layout.RootDirectory) : null;
+    }
+
+    /// <returns>The owned payload paths, or null when the destination holds none of <c>tiles</c>, <c>gis</c> and the manifest.</returns>
+    private static HashSet<string>? ValidateDestinationAndResolveOwnedPayload(string destinationRootDirectory)
+    {
+        var destination = new CesiumPackageLayout(Path.GetFullPath(destinationRootDirectory));
+        string fullRoot = destination.RootDirectory;
+
+        ValidateDestinationAncestors(fullRoot);
+
+        if (PathExistsAsAnyEntry(fullRoot))
+        {
+            if (IsReparsePoint(fullRoot))
+            {
+                throw new InvalidOperationException(
+                    $"Refusing to publish Cesium package to '{fullRoot}': the destination directory is a symbolic link, junction, or reparse point.");
+            }
+
+            if (!Directory.Exists(fullRoot))
+            {
+                throw new InvalidOperationException(
+                    $"Refusing to publish Cesium package to '{fullRoot}': the destination path is not a directory.");
+            }
+        }
+
+        bool tilesEntryExists = PathExistsAsAnyEntry(destination.TilesDirectory);
+        bool gisEntryExists = PathExistsAsAnyEntry(destination.GisDirectory);
+        bool manifestEntryExists = PathExistsAsAnyEntry(destination.ManifestPath);
+
+        if (tilesEntryExists && IsReparsePoint(destination.TilesDirectory))
+        {
+            throw new InvalidOperationException(
+                $"Refusing to replace '{destination.TilesDirectory}': it is a symbolic link, junction, or reparse point.");
+        }
+
+        if (gisEntryExists && IsReparsePoint(destination.GisDirectory))
+        {
+            throw new InvalidOperationException(
+                $"Refusing to replace '{destination.GisDirectory}': it is a symbolic link, junction, or reparse point.");
+        }
+
+        if (manifestEntryExists && IsReparsePoint(destination.ManifestPath))
+        {
+            throw new InvalidOperationException(
+                $"Refusing to replace '{destination.ManifestPath}': it is a symbolic link, junction, or reparse point.");
+        }
+
+        if (tilesEntryExists && !Directory.Exists(destination.TilesDirectory))
+        {
+            throw new InvalidOperationException(
+                $"Refusing to publish Cesium package to '{fullRoot}': '{destination.TilesDirectory}' exists as a file rather than a managed tiles directory.");
+        }
+
+        if (gisEntryExists && !Directory.Exists(destination.GisDirectory))
+        {
+            throw new InvalidOperationException(
+                $"Refusing to publish Cesium package to '{fullRoot}': '{destination.GisDirectory}' exists as a file rather than a managed gis directory.");
+        }
+
+        if (manifestEntryExists && !File.Exists(destination.ManifestPath))
+        {
+            throw new InvalidOperationException(
+                $"Refusing to publish Cesium package to '{fullRoot}': '{destination.ManifestPath}' is not a regular manifest file.");
+        }
+
+        if (!tilesEntryExists && !gisEntryExists && !manifestEntryExists)
+        {
+            return null;
+        }
+
+        if (!manifestEntryExists)
+        {
+            throw new InvalidOperationException(
+                $"Refusing to replace existing 'tiles' or 'gis' directory in '{fullRoot}': " +
+                "no Kanizu 'cesium-package.json' manifest is present to confirm package ownership.");
+        }
+
+        CesiumPackageManifest existingManifest;
+        try
+        {
+            existingManifest = CesiumPackageManifestSerializer.Deserialize(File.ReadAllText(destination.ManifestPath));
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or ArgumentException or IOException or UnauthorizedAccessException)
+        {
+            throw new InvalidOperationException(
+                $"Refusing to replace existing package in '{fullRoot}': 'cesium-package.json' is not a valid Kanizu package manifest ({ex.Message}).",
+                ex);
+        }
+
+        if (string.IsNullOrWhiteSpace(existingManifest.PackageId)
+            || (existingManifest.Tiles is null && existingManifest.Gis is null))
+        {
+            throw new InvalidOperationException(
+                $"Refusing to replace existing package in '{fullRoot}': 'cesium-package.json' is missing required package ownership fields.");
+        }
+
+        HashSet<string> ownedTilesPaths;
+        HashSet<string> ownedGisPaths;
+        try
+        {
+            ownedTilesPaths = ResolveScopedOwnedPaths(
+                fullRoot,
+                new CesiumPackageManifest { Tiles = existingManifest.Tiles },
+                requiredSectionPrefix: "tiles/");
+            ownedGisPaths = ResolveScopedOwnedPaths(
+                fullRoot,
+                new CesiumPackageManifest { Gis = existingManifest.Gis },
+                requiredSectionPrefix: "gis/");
+
+            if (!string.IsNullOrWhiteSpace(existingManifest.Gis?.Diagnostics))
+            {
+                string declaredDiagnostics = NormalizeScopedManagedPath(
+                    fullRoot,
+                    existingManifest.Gis!.Diagnostics!,
+                    requiredSectionPrefix: "gis/");
+                ownedGisPaths.Add(declaredDiagnostics);
+            }
+
+            foreach (string generated in existingManifest.Gis?.GeneratedFiles ?? new List<string>())
+            {
+                ownedGisPaths.Add(NormalizeScopedManagedPath(fullRoot, generated, requiredSectionPrefix: "gis/"));
+            }
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or ArgumentException or IOException or UnauthorizedAccessException)
+        {
+            throw new InvalidOperationException(
+                $"Refusing to replace existing package in '{fullRoot}': could not verify existing package manifest payload ({ex.Message}).",
+                ex);
+        }
+
+        if (tilesEntryExists)
+        {
+            ValidateManagedSubtree(fullRoot, destination.TilesDirectory, ownedTilesPaths);
+        }
+
+        if (gisEntryExists)
+        {
+            ValidateManagedSubtree(fullRoot, destination.GisDirectory, ownedGisPaths);
+        }
+
+        ownedTilesPaths.UnionWith(ownedGisPaths);
+        return ownedTilesPaths;
+    }
+
     public CesiumPackageLayout CreateStagingLayout(string destinationRootDirectory)
     {
         string destination = Path.GetFullPath(new CesiumPackageLayout(destinationRootDirectory).RootDirectory);
+        ValidateDestinationAncestors(destination);
         string parent = Path.GetDirectoryName(destination)
             ?? throw new InvalidOperationException($"Cannot determine the parent of package directory '{destination}'.");
         Directory.CreateDirectory(parent);
@@ -151,6 +329,7 @@ public sealed class CesiumPackageLayoutBuilder
         }
 
         var destination = new CesiumPackageLayout(Path.GetFullPath(destinationRootDirectory));
+        ValidatePublishDestination(destination.RootDirectory);
         string parent = Path.GetDirectoryName(destination.RootDirectory)
             ?? throw new InvalidOperationException($"Cannot determine the parent of package directory '{destination.RootDirectory}'.");
         Directory.CreateDirectory(destination.RootDirectory);
@@ -379,6 +558,7 @@ public sealed class CesiumPackageLayoutBuilder
         }
 
         string? packageManifest = ListRelative(layout, "package-manifest.json").FirstOrDefault();
+        string? diagnostics = ResolveGisDiagnosticsPath(layout, inputs.GisDiagnosticsPath);
         return new CesiumPackageGis
         {
             Format = gpkgFiles.Count > 0 ? "geopackage" : "shapefile",
@@ -390,8 +570,61 @@ public sealed class CesiumPackageLayoutBuilder
                 })
                 .ToList(),
             PackageManifest = packageManifest,
+            Diagnostics = diagnostics,
+            GeneratedFiles = ResolveGisGeneratedFiles(layout, inputs.GisGeneratedFilePaths),
             Rules = inputs.GisRules,
         };
+    }
+
+    private static List<string>? ResolveGisGeneratedFiles(CesiumPackageLayout layout, List<string>? explicitPaths)
+    {
+        List<string> declared = (explicitPaths ?? new List<string>())
+            .Where(path => !string.IsNullOrWhiteSpace(path))
+            .Select(path => ResolveDeclaredGisFile(layout, path, "generated GIS file"))
+            .Where(path => path is not null)
+            .Select(path => path!)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(path => path, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        return declared.Count > 0 ? declared : null;
+    }
+
+    /// <summary>
+    /// The package-relative path of a file the GIS export says it wrote, or null when it is not there.
+    /// Throws when the path lies outside <c>gis/</c> or is a link.
+    /// </summary>
+    private static string? ResolveDeclaredGisFile(CesiumPackageLayout layout, string path, string description)
+    {
+        string fullRoot = Path.GetFullPath(layout.RootDirectory);
+        string trimmed = path.Trim();
+        string candidateFull = Path.IsPathRooted(trimmed)
+            ? Path.GetFullPath(trimmed)
+            : Path.GetFullPath(Path.Combine(fullRoot, trimmed.Replace('/', Path.DirectorySeparatorChar)));
+
+        string relative = NormalizeScopedManagedFullPath(fullRoot, candidateFull, requiredSectionPrefix: "gis/");
+        if (PathExistsAsAnyEntry(candidateFull) && IsReparsePoint(candidateFull))
+        {
+            throw new InvalidOperationException(
+                $"Refusing to declare {description} '{relative}': it is a symbolic link, junction, or reparse point.");
+        }
+
+        return File.Exists(candidateFull) ? relative : null;
+    }
+
+    private static string? ResolveGisDiagnosticsPath(CesiumPackageLayout layout, string? explicitPath)
+    {
+        if (!string.IsNullOrWhiteSpace(explicitPath))
+        {
+            return ResolveDeclaredGisFile(layout, explicitPath!, "GIS diagnostics file");
+        }
+
+        string defaultPath = Path.Combine(layout.GisDirectory, "export-diagnostics.json");
+        if (File.Exists(defaultPath) && !IsReparsePoint(defaultPath))
+        {
+            return ToRelativePackagePath(layout.RootDirectory, defaultPath);
+        }
+
+        return null;
     }
 
     private static List<string> ListRelative(CesiumPackageLayout layout, string pattern)
@@ -410,5 +643,166 @@ public sealed class CesiumPackageLayoutBuilder
             ? fullPath.Substring(trimmedRoot.Length).TrimStart(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
             : fullPath;
         return relative.Replace(Path.DirectorySeparatorChar, '/');
+    }
+
+    private static void ValidateManagedSubtree(string packageRoot, string managedRoot, HashSet<string> ownedPayloadPaths)
+    {
+        HashSet<string> ownedDirectories = new(StringComparer.OrdinalIgnoreCase);
+        foreach (string ownedPath in ownedPayloadPaths)
+        {
+            string? dir = Path.GetDirectoryName(ownedPath.Replace('/', Path.DirectorySeparatorChar));
+            while (!string.IsNullOrWhiteSpace(dir))
+            {
+                ownedDirectories.Add(dir!.Replace(Path.DirectorySeparatorChar, '/'));
+                dir = Path.GetDirectoryName(dir);
+            }
+        }
+
+        Stack<string> pendingDirectories = new();
+        pendingDirectories.Push(managedRoot);
+        while (pendingDirectories.Count > 0)
+        {
+            string currentDir = pendingDirectories.Pop();
+            foreach (string entry in Directory.EnumerateFileSystemEntries(currentDir))
+            {
+                string relative = ToRelativePackagePath(packageRoot, entry);
+                if (IsReparsePoint(entry))
+                {
+                    throw new InvalidOperationException(
+                        $"Refusing to replace existing package in '{packageRoot}': '{relative}' is a symbolic link, junction, or reparse point.");
+                }
+
+                if (Directory.Exists(entry))
+                {
+                    if (!ownedDirectories.Contains(relative))
+                    {
+                        throw new InvalidOperationException(
+                            $"Refusing to replace existing package in '{packageRoot}': found unowned or unexpected subdirectory '{relative}' not declared by 'cesium-package.json'.");
+                    }
+
+                    pendingDirectories.Push(entry);
+                    continue;
+                }
+
+                if (!ownedPayloadPaths.Contains(relative))
+                {
+                    throw new InvalidOperationException(
+                        $"Refusing to replace existing package in '{packageRoot}': found unowned or unexpected file '{relative}' not declared by 'cesium-package.json'.");
+                }
+            }
+        }
+    }
+
+    private static void ValidateDestinationAncestors(string fullRoot)
+    {
+        string current = fullRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        string? pathRoot = Path.GetPathRoot(fullRoot)?.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        while (!string.IsNullOrEmpty(current)
+               && !string.Equals(current, pathRoot, StringComparison.OrdinalIgnoreCase))
+        {
+            if (PathExistsAsAnyEntry(current) && IsReparsePoint(current))
+            {
+                throw new InvalidOperationException(
+                    $"Refusing to publish Cesium package to '{fullRoot}': path segment '{current}' is a symbolic link, junction, or reparse point.");
+            }
+
+            string? parent = Path.GetDirectoryName(current);
+            if (string.IsNullOrEmpty(parent) || string.Equals(parent, current, StringComparison.OrdinalIgnoreCase))
+            {
+                break;
+            }
+
+            current = parent!.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        }
+    }
+
+    private static HashSet<string> ResolveScopedOwnedPaths(
+        string packageRoot,
+        CesiumPackageManifest sectionManifest,
+        string requiredSectionPrefix)
+    {
+        HashSet<string> scoped = new(StringComparer.OrdinalIgnoreCase);
+        foreach (string resolvedPath in CesiumPackagePayloadResolver.Resolve(packageRoot, sectionManifest))
+        {
+            scoped.Add(NormalizeScopedManagedPath(packageRoot, resolvedPath, requiredSectionPrefix));
+        }
+
+        return scoped;
+    }
+
+    private static string NormalizeScopedManagedPath(string packageRoot, string relativePath, string requiredSectionPrefix)
+    {
+        string fullPath = Path.GetFullPath(Path.Combine(
+            packageRoot,
+            relativePath.Replace('/', Path.DirectorySeparatorChar)));
+        return NormalizeScopedManagedFullPath(packageRoot, fullPath, requiredSectionPrefix);
+    }
+
+    private static string NormalizeScopedManagedFullPath(string packageRoot, string fullPath, string requiredSectionPrefix)
+    {
+        string rootPrefix = packageRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+            + Path.DirectorySeparatorChar;
+        if (!fullPath.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException($"Manifest path '{fullPath}' escapes package root '{packageRoot}'.");
+        }
+
+        string relative = fullPath.Substring(rootPrefix.Length).Replace(Path.DirectorySeparatorChar, '/');
+        if (!relative.StartsWith(requiredSectionPrefix, StringComparison.OrdinalIgnoreCase)
+            || relative.Length <= requiredSectionPrefix.Length)
+        {
+            throw new InvalidOperationException(
+                $"Manifest path '{relative}' is outside its managed section '{requiredSectionPrefix}'.");
+        }
+
+        return relative;
+    }
+
+    private static bool PathExistsAsAnyEntry(string path)
+    {
+        if (File.Exists(path) || Directory.Exists(path))
+        {
+            return true;
+        }
+
+        return IsReparsePoint(path);
+    }
+
+    private static bool IsReparsePoint(string path)
+    {
+        try
+        {
+#if NET6_0_OR_GREATER
+            FileInfo fileInfo = new(path);
+            if (fileInfo.LinkTarget is not null)
+            {
+                return true;
+            }
+
+            DirectoryInfo dirInfo = new(path);
+            if (dirInfo.LinkTarget is not null)
+            {
+                return true;
+            }
+#endif
+            FileAttributes attributes = File.GetAttributes(path);
+            return (attributes & FileAttributes.ReparsePoint) != 0;
+        }
+        catch (FileNotFoundException)
+        {
+            return false;
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return false;
+        }
+        catch (IOException)
+        {
+            return false;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return true;
+        }
     }
 }

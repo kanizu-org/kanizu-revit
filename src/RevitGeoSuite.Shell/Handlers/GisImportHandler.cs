@@ -333,7 +333,11 @@ public sealed class GisExportHandler : IRpcHandler
                         group.OutputName)
                 });
 
-                group.DxfPath = ReserveUniqueDxfPath(resolvedOutputFolder, group.OutputName, usedDxfPaths);
+                group.DxfPath = GisDxfOutputPathPlanner.ReserveUniqueDxfPath(
+                    resolvedOutputFolder,
+                    group.OutputName,
+                    usedDxfPaths,
+                    exportPaths);
                 PlateauContextDxfImporter.DxfBuildResult dxfBuild = importer.WriteOutlineDxf(
                     group.Outlines,
                     Array.Empty<PlateauContextOutlinesDxfWriter.AreaFeature>(),
@@ -345,7 +349,7 @@ public sealed class GisExportHandler : IRpcHandler
 
                 group.DxfEntityCount = dxfBuild.FeatureCount;
                 finalWarnings.AddRange(dxfBuild.Warnings.Select(w => group.OutputName + ": " + w));
-                WritePrjSidecar(group.DxfPath, referenceContext.ProjectCrs);
+                WritePrjSidecar(group.DxfPath, referenceContext.ProjectCrs, resolvedOutputFolder, exportPaths);
             }
 
             if (outputGroups.All(group => group.DxfEntityCount == 0))
@@ -733,53 +737,11 @@ public sealed class GisExportHandler : IRpcHandler
         return new PreparedRevitContext(referenceContext, levels);
     }
 
-    private static string SanitizeFileName(string value)
-    {
-        value = string.IsNullOrWhiteSpace(value) ? "GIS Basemap" : value.Trim();
-        foreach (char invalid in Path.GetInvalidFileNameChars())
-        {
-            value = value.Replace(invalid, '_');
-        }
-
-        return string.IsNullOrWhiteSpace(value) ? "GIS Basemap" : value;
-    }
-
-    private static string ReserveUniqueDxfPath(string outputFolder, string outputName, ISet<string> usedPaths)
-    {
-        string safeName = SanitizeFileName(outputName);
-        string firstPath = Path.Combine(outputFolder, safeName + ".dxf");
-        if (TryReserveDxfPath(firstPath, usedPaths))
-        {
-            return firstPath;
-        }
-
-        for (int index = 2; index < 1000; index++)
-        {
-            string candidate = Path.Combine(
-                outputFolder,
-                string.Format(CultureInfo.InvariantCulture, "{0} ({1}).dxf", safeName, index));
-            if (TryReserveDxfPath(candidate, usedPaths))
-            {
-                return candidate;
-            }
-        }
-
-        string fallback = Path.Combine(outputFolder, safeName + " " + Guid.NewGuid().ToString("N") + ".dxf");
-        usedPaths.Add(fallback);
-        return fallback;
-    }
-
-    private static bool TryReserveDxfPath(string path, ISet<string> usedPaths)
-    {
-        if (File.Exists(path))
-        {
-            return false;
-        }
-
-        return usedPaths.Add(path);
-    }
-
-    private static void WritePrjSidecar(string dxfPath, CrsReference projectCrs)
+    private static void WritePrjSidecar(
+        string dxfPath,
+        CrsReference projectCrs,
+        string resolvedOutputFolder,
+        IReadOnlyList<string> sourceInputPaths)
     {
         CrsRegistry registry = new CrsRegistry();
         if (!registry.TryGetByEpsgCode(projectCrs.EpsgCode, out CrsDefinition? definition) || definition is null)
@@ -793,14 +755,7 @@ public sealed class GisExportHandler : IRpcHandler
             return;
         }
 
-        try
-        {
-            File.WriteAllText(Path.ChangeExtension(dxfPath, ".prj"), wkt, Encoding.ASCII);
-        }
-        catch
-        {
-            // Non-critical — the DXF still works without it.
-        }
+        GisDxfOutputPathPlanner.TryWritePrjSidecar(dxfPath, wkt!, resolvedOutputFolder, sourceInputPaths);
     }
 
     private static string? BuildPrjWkt(CrsDefinition definition)

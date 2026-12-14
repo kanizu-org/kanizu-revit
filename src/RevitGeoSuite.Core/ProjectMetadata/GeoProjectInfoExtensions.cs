@@ -32,6 +32,19 @@ public static class GeoProjectInfoExtensions
     /// </summary>
     public static void CarryForwardIdentity(this GeoProjectInfo info, GeoProjectInfo? previous)
     {
+        CarryForwardIdentity(info, previous, carryForwardStationFolder: true);
+    }
+
+    /// <summary>
+    /// Keeps the model's identity from <paramref name="previous"/> when <paramref name="info"/> has
+    /// missing identity fields. Pass <paramref name="carryForwardStationFolder"/> = false when
+    /// explicitly clearing <see cref="GeoProjectInfo.GisStationFolder"/>.
+    /// </summary>
+    public static void CarryForwardIdentity(
+        this GeoProjectInfo info,
+        GeoProjectInfo? previous,
+        bool carryForwardStationFolder)
+    {
         if (info is null)
         {
             throw new ArgumentNullException(nameof(info));
@@ -47,7 +60,7 @@ public static class GeoProjectInfoExtensions
             info.ModelId = previous.ModelId;
         }
 
-        if (string.IsNullOrWhiteSpace(info.GisStationFolder))
+        if (carryForwardStationFolder && string.IsNullOrWhiteSpace(info.GisStationFolder))
         {
             info.GisStationFolder = previous.GisStationFolder;
         }
@@ -84,6 +97,33 @@ public static class GeoProjectInfoExtensions
         if (string.IsNullOrWhiteSpace(info.StationName))
         {
             info.StationName = previous.StationName;
+        }
+    }
+
+    /// <summary>
+    /// Prepares <paramref name="info"/> for persistence by carrying forward missing identity fields
+    /// from the stored record only when <paramref name="carryForwardIdentity"/> is true. Callers
+    /// that explicitly clear an identity field (such as <c>ForgetStationFolder</c>) pass
+    /// <c>carryForwardIdentity: false</c> so the cleared field is not resurrected on save (P1-1).
+    /// </summary>
+    public static void PrepareIdentityForSave(
+        this GeoProjectInfo info,
+        Func<GeoProjectInfo?> loadPrevious,
+        bool carryForwardIdentity = true)
+    {
+        if (info is null)
+        {
+            throw new ArgumentNullException(nameof(info));
+        }
+
+        if (loadPrevious is null)
+        {
+            throw new ArgumentNullException(nameof(loadPrevious));
+        }
+
+        if (carryForwardIdentity && info.NeedsIdentityCarriedForward())
+        {
+            info.CarryForwardIdentity(loadPrevious());
         }
     }
 

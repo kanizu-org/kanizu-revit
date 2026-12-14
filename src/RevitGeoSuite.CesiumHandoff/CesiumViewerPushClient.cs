@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Net.Http;
 using System.Net.Http.Headers;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -26,6 +27,12 @@ public sealed class CesiumViewerPushRequest
     public string PackageRoot { get; set; } = string.Empty;
 
     public string? Token { get; set; }
+
+    /// <summary>
+    /// Optional in-memory manifest to upload as <c>cesium-package.json</c> without mutating the
+    /// manifest on disk prior to push confirmation (P1-5).
+    /// </summary>
+    public CesiumPackageManifest? ManifestOverride { get; set; }
 }
 
 public sealed class CesiumViewerPushResult
@@ -75,10 +82,22 @@ public sealed class CesiumViewerPushClient : IDisposable
         }
 
         string manifestPath = Path.Combine(request.PackageRoot, "cesium-package.json");
-        if (!File.Exists(manifestPath))
+        CesiumPackageManifest manifest;
+        byte[]? manifestOverrideBytes = null;
+        if (request.ManifestOverride is not null)
         {
-            throw new FileNotFoundException(
-                $"'{manifestPath}' not found. Write the package manifest before pushing.", manifestPath);
+            manifest = request.ManifestOverride;
+            manifestOverrideBytes = new UTF8Encoding(false).GetBytes(CesiumPackageManifestSerializer.Serialize(manifest));
+        }
+        else
+        {
+            if (!File.Exists(manifestPath))
+            {
+                throw new FileNotFoundException(
+                    $"'{manifestPath}' not found. Write the package manifest before pushing.", manifestPath);
+            }
+
+            manifest = CesiumPackageManifestSerializer.Deserialize(File.ReadAllText(manifestPath));
         }
 
         string endpoint = request.ViewerUrl.TrimEnd('/') + ImportEndpointPath;
@@ -86,7 +105,22 @@ public sealed class CesiumViewerPushClient : IDisposable
         try
         {
             using var content = new MultipartFormDataContent();
-            foreach (string relativePath in EnumeratePackageFiles(request.PackageRoot, manifestPath))
+            if (manifestOverrideBytes is not null)
+            {
+                var manifestPart = new ByteArrayContent(manifestOverrideBytes);
+                manifestPart.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+                content.Add(manifestPart, "cesium-package.json", "cesium-package.json");
+            }
+            else
+            {
+                var manifestStream = new FileStream(manifestPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+                openStreams.Add(manifestStream);
+                var manifestPart = new StreamContent(manifestStream);
+                manifestPart.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+                content.Add(manifestPart, "cesium-package.json", "cesium-package.json");
+            }
+
+            foreach (string relativePath in EnumeratePayloadFiles(request.PackageRoot, manifest))
             {
                 string filePath = Path.Combine(request.PackageRoot, relativePath.Replace('/', Path.DirectorySeparatorChar));
                 var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read);
@@ -145,10 +179,8 @@ public sealed class CesiumViewerPushClient : IDisposable
         }
     }
 
-    private static IEnumerable<string> EnumeratePackageFiles(string packageRoot, string manifestPath)
+    private static IEnumerable<string> EnumeratePayloadFiles(string packageRoot, CesiumPackageManifest manifest)
     {
-        yield return "cesium-package.json";
-        CesiumPackageManifest manifest = CesiumPackageManifestSerializer.Deserialize(File.ReadAllText(manifestPath));
         foreach (string relativePath in CesiumPackagePayloadResolver.Resolve(packageRoot, manifest))
         {
             string fullPath = Path.Combine(packageRoot, relativePath.Replace('/', Path.DirectorySeparatorChar));

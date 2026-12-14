@@ -116,6 +116,10 @@ internal static class CesiumPackagePayloadResolver
 
         JObject document = JObject.Parse(File.ReadAllText(fullManifestPath));
         string manifestDirectory = Path.GetDirectoryName(normalizedManifest)?.Replace('\\', '/') ?? string.Empty;
+        string fullManifestDirectory = Path.GetDirectoryName(fullManifestPath)
+            ?? throw new InvalidOperationException($"Cannot determine directory for manifest '{manifestPath}'.");
+        string manifestDirPrefix = fullManifestDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+            + Path.DirectorySeparatorChar;
         foreach (JToken file in document.GetValue("files", StringComparison.OrdinalIgnoreCase) ?? new JArray())
         {
             string? relativePath = file is JObject fileObject
@@ -123,7 +127,15 @@ internal static class CesiumPackagePayloadResolver
                 : null;
             if (!string.IsNullOrWhiteSpace(relativePath))
             {
-                string referencedPath = Path.Combine(manifestDirectory, relativePath).Replace(Path.DirectorySeparatorChar, '/');
+                string platformRel = relativePath!.Replace('/', Path.DirectorySeparatorChar);
+                string fullReferenced = Path.GetFullPath(Path.Combine(fullManifestDirectory, platformRel));
+                if (!fullReferenced.StartsWith(manifestDirPrefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new InvalidOperationException(
+                        $"Package manifest reference '{relativePath}' escapes its manifest directory.");
+                }
+
+                string referencedPath = Path.Combine(manifestDirectory, platformRel).Replace(Path.DirectorySeparatorChar, '/');
                 AddPath(root, paths, referencedPath);
                 if (string.Equals(Path.GetExtension(relativePath), ".shp", StringComparison.OrdinalIgnoreCase))
                 {

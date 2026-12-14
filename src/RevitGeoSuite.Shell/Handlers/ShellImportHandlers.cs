@@ -6,9 +6,11 @@ using System.Linq;
 using System.Threading.Tasks;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.DB.Structure;
+using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using RevitGeoSuite.Core.Coordinates;
 using RevitGeoSuite.FloorPlanExport.Core.Bootstrap;
+using RevitGeoSuite.FloorPlanExport.Core.Safety;
 using RevitGeoSuite.FloorPlanExport.Core.ShellImport;
 using RevitGeoSuite.FloorPlanExport.Core.Standards;
 using RevitGeoSuite.FloorPlanExport.Core.VerticalImport;
@@ -294,6 +296,12 @@ internal static class ShellImportWork
             : ShellImportPlanOptions.DefaultTicketGateFamilyName;
         bool ticketGateFamilyAvailable = FindFamilySymbol(doc, ticketGateFamilyName, null) is not null;
 
+        string linkPath = ShellImportLinkFile.PathFor(request.Path);
+        ShellImportLinkFile? existingLink = existingLinkOverride
+            ?? (loadSidecarLinkFile ? LoadExistingLinkFile(doc, linkPath) : null);
+
+        Dictionary<string, ShellImportLinkElement> existingByUniqueId = IndexShellEntriesByUniqueId(existingLink);
+
         ShellImportPlanOptions options = new()
         {
             PerimeterWallTypeName = !string.IsNullOrWhiteSpace(selectedPerimeter?.Name)
@@ -323,7 +331,7 @@ internal static class ShellImportWork
             IncludeOpenings = request.IncludeOpenings,
             IncludeTicketGates = request.IncludeTicketGates,
             UpdateExistingOnChange = request.UpdateExistingOnChange,
-            ElementExistsByUniqueId = uid => !string.IsNullOrWhiteSpace(uid) && doc.GetElement(uid) is Element elem && elem.IsValidObject,
+            ElementExistsByUniqueId = uid => IsOwnedShellElementLive(doc, uid, existingByUniqueId),
         };
 
         if (request.MinWallLengthMeters.HasValue && request.MinWallLengthMeters.Value >= 0.05d)
@@ -347,10 +355,6 @@ internal static class ShellImportWork
                 options.LevelOverridesByKanizuId = overrides;
             }
         }
-
-        string linkPath = ShellImportLinkFile.PathFor(request.Path);
-        ShellImportLinkFile? existingLink = existingLinkOverride
-            ?? (loadSidecarLinkFile ? TryLoadExistingLinkFile(linkPath, extraWarnings) : null);
 
         ShellImportPlan plan = ShellImportPlanner.Plan(
             sourceDoc,
@@ -490,6 +494,7 @@ internal static class ShellImportWork
         bool persistSidecarFile,
         out ShellImportLinkFile? updatedLinkFile)
     {
+        updatedLinkFile = null;
         ShellImportPlan plan = prepared.Plan;
         List<ShellImportApplyResultItem> results = new();
         List<ShellImportWarning> warnings = new(prepared.ExtraWarnings);
@@ -513,6 +518,7 @@ internal static class ShellImportWork
             },
             Model = new ShellImportLinkModel
             {
+                ModelId = ResolveDocumentModelId(doc),
                 Title = doc.Title ?? string.Empty,
                 Path = doc.PathName ?? string.Empty,
             },
@@ -525,16 +531,28 @@ internal static class ShellImportWork
         int wallsCreated = 0;
         int openingsCreated = 0;
         int ticketGatesCreated = 0;
+        HashSet<string> preDeletedCanonicalIds = new(StringComparer.Ordinal);
+        HashSet<string> replacedCanonicalIds = new(StringComparer.Ordinal);
+        List<string> failedItemIds = new();
 
         WarningCollector swallower = new();
 
-        TransactionGroup? ownedGroup = useOuterTransactionGroup ? null : new TransactionGroup(doc, "Import station shell");
-        try
-        {
-            if (ownedGroup is not null && ownedGroup.Start() != TransactionStatus.Started)
+        using TransactionGroup? ownedGroup = useOuterTransactionGroup ? null : new TransactionGroup(doc, "Import station shell");
+        using StandaloneSidecarTransaction? sidecarTransaction = persistSidecarFile
+            ? new StandaloneSidecarTransaction(prepared.LinkFilePath)
+            : null;
+
+        StandaloneImportSafety.ExecuteWithReplacementRollbackGuard(
+            "station-shell",
+            startGroup: () =>
             {
-                throw new InvalidOperationException("Revit failed to start the station shell import transaction group.");
-            }
+                if (ownedGroup is not null && ownedGroup.Start() != TransactionStatus.Started)
+                {
+                    throw new InvalidOperationException("Revit failed to start the station shell import transaction group.");
+                }
+            },
+            runWork: () =>
+            {
 
             // 1. Delete previously linked elements marked for Update (and any upgraded FallbackDirectShape ticket gates).
             // Delete openings and ticket gates before walls so cascading Revit wall->door deletes never cause double-delete errors.
@@ -549,7 +567,10 @@ internal static class ShellImportWork
 
                     foreach (ShellImportLinkElement prev in orderedDeletes)
                     {
-                        DeleteLinkedElement(doc, prev);
+                        if (DeleteLinkedElement(doc, prev))
+                        {
+                            preDeletedCanonicalIds.Add(prev.CanonicalId);
+                        }
                     }
                 });
             }
@@ -591,6 +612,7 @@ internal static class ShellImportWork
                         if (outcome.Wall is null)
                         {
                             failed++;
+                            failedItemIds.Add(wall.Id);
                             nextLink.Skipped.Add(new ShellImportLinkSkipped
                             {
                                 CanonicalId = wall.Id,
@@ -611,6 +633,10 @@ internal static class ShellImportWork
 
                         anyWallsBuilt = true;
                         resolvedHostWallsById[wall.Id] = outcome.Wall;
+                        if (preDeletedCanonicalIds.Contains(wall.Id))
+                        {
+                            replacedCanonicalIds.Add(wall.Id);
+                        }
 
                         bool isUpdate = wall.Action == ShellImportElementAction.Update;
                         if (isUpdate)
@@ -681,6 +707,7 @@ internal static class ShellImportWork
                         if (outcome.Instance is null)
                         {
                             failed++;
+                            failedItemIds.Add(opening.Id);
                             nextLink.Skipped.Add(new ShellImportLinkSkipped
                             {
                                 CanonicalId = opening.Id,
@@ -697,6 +724,11 @@ internal static class ShellImportWork
                                 Message = outcome.Message,
                             });
                             continue;
+                        }
+
+                        if (preDeletedCanonicalIds.Contains(opening.Id))
+                        {
+                            replacedCanonicalIds.Add(opening.Id);
                         }
 
                         bool isUpdate = opening.Action == ShellImportElementAction.Update;
@@ -756,6 +788,7 @@ internal static class ShellImportWork
                         if (outcome.Element is null)
                         {
                             failed++;
+                            failedItemIds.Add(gate.Id);
                             nextLink.Skipped.Add(new ShellImportLinkSkipped
                             {
                                 CanonicalId = gate.Id,
@@ -772,6 +805,11 @@ internal static class ShellImportWork
                                 Message = outcome.Message,
                             });
                             continue;
+                        }
+
+                        if (preDeletedCanonicalIds.Contains(gate.Id))
+                        {
+                            replacedCanonicalIds.Add(gate.Id);
                         }
 
                         bool isUpdate = effectiveAction == ShellImportElementAction.Update;
@@ -838,49 +876,50 @@ internal static class ShellImportWork
                 }
             }
 
-            if (ownedGroup is not null)
+            return (nextLink, new StandaloneReplacementOutcome(preDeletedCanonicalIds, replacedCanonicalIds, failedItemIds));
+            },
+            assimilateGroup: () =>
             {
-                TransactionStatus assimilateStatus = ownedGroup.Assimilate();
-                if (assimilateStatus != TransactionStatus.Committed)
+                if (ownedGroup is not null)
                 {
-                    throw new InvalidOperationException(
-                        $"Revit did not assimilate the station shell import transaction group (status: {assimilateStatus}).");
+                    TransactionStatus assimilateStatus = ownedGroup.Assimilate();
+                    if (assimilateStatus != TransactionStatus.Committed)
+                    {
+                        throw new InvalidOperationException(
+                            $"Revit did not assimilate the station shell import transaction group (status: {assimilateStatus}).");
+                    }
                 }
-            }
-        }
-        catch
-        {
-            if (ownedGroup is not null && ownedGroup.GetStatus() == TransactionStatus.Started)
+            },
+            rollBackGroup: () =>
             {
-                ownedGroup.RollBack();
-            }
+                if (ownedGroup is null)
+                {
+                    return true;
+                }
 
-            throw;
-        }
-        finally
-        {
-            ownedGroup?.Dispose();
-        }
+                TransactionStatus status = ownedGroup.GetStatus();
+                if (status == TransactionStatus.Started)
+                {
+                    return ownedGroup.RollBack() == TransactionStatus.RolledBack;
+                }
+
+                return status == TransactionStatus.RolledBack;
+            },
+            persistSidecar: link =>
+            {
+                sidecarTransaction?.Apply(link.SerializeJson());
+            },
+            rollbackSidecar: () =>
+            {
+                sidecarTransaction?.Rollback();
+            },
+            finalizeSidecar: () =>
+            {
+                sidecarTransaction?.Complete();
+            });
 
         updatedLinkFile = nextLink;
-        string? savedLinkPath = null;
-        if (persistSidecarFile)
-        {
-            try
-            {
-                nextLink.Save(prepared.LinkFilePath);
-                savedLinkPath = prepared.LinkFilePath;
-            }
-            catch (Exception ex)
-            {
-                warnings.Add(new ShellImportWarning(
-                    "SH-LINK-002",
-                    "shellImport.warn.linkSaveFailed",
-                    string.Empty,
-                    VerticalImportWarningSeverity.Warning,
-                    $"Station shell was imported, but the link file could not be written: {ex.Message}"));
-            }
-        }
+        string? savedLinkPath = persistSidecarFile ? prepared.LinkFilePath : null;
 
         if (swallower.WarningCount > 0)
         {
@@ -1887,9 +1926,9 @@ internal static class ShellImportWork
     /// instead of leaving an old element behind as an orphan. An element already removed (for example by a cascading
     /// host-wall delete) counts as deleted.
     /// </summary>
-    private static void DeleteLinkedElement(Document doc, ShellImportLinkElement entry)
+    private static bool DeleteLinkedElement(Document doc, ShellImportLinkElement entry)
     {
-        KanizuLinkedElementGuard.DeleteOwnedShellElement(
+        return KanizuLinkedElementGuard.DeleteOwnedShellElement(
             entry,
             uid => doc.GetElement(uid) is { IsValidObject: true } element ? element : null,
             KanizuBootstrapSyncCoordinator.DescribeLiveElement,
@@ -2405,27 +2444,76 @@ internal static class ShellImportWork
         return matches[0];
     }
 
-    private static ShellImportLinkFile? TryLoadExistingLinkFile(string linkPath, List<ShellImportWarning> warnings)
+    private static ShellImportLinkFile? LoadExistingLinkFile(Document doc, string linkPath)
     {
-        if (!File.Exists(linkPath))
-        {
-            return null;
-        }
+        // P0-1: Fail closed on unreadable, corrupt, version-2+, different-model, or non-owned sidecars.
+        return StandaloneImportSafety.LoadExistingShellSidecar(
+            linkPath,
+            ReadActiveModelIdentity(doc),
+            uid => doc.GetElement(uid) is { IsValidObject: true } element
+                ? KanizuBootstrapSyncCoordinator.DescribeLiveElement(element)
+                : null);
+    }
 
+    private static StandaloneSidecarModelIdentity ReadActiveModelIdentity(Document doc) =>
+        new(ResolveDocumentModelId(doc), doc.Title, doc.PathName);
+
+    private static string? ResolveDocumentModelId(Document doc)
+    {
         try
         {
-            return ShellImportLinkFile.Load(linkPath);
+            string? modelId = new GeoProjectInfoStorage().Load(new RevitDocumentHandle(doc))?.ModelId;
+            return string.IsNullOrWhiteSpace(modelId) ? null : modelId!.Trim();
         }
-        catch (Exception ex)
+        catch
         {
-            warnings.Add(new ShellImportWarning(
-                "SH-LINK-001",
-                "shellImport.warn.linkLoadFailed",
-                string.Empty,
-                VerticalImportWarningSeverity.Warning,
-                $"Existing link file '{Path.GetFileName(linkPath)}' could not be read ({ex.Message}); treating all items as new."));
             return null;
         }
+    }
+
+    private static Dictionary<string, ShellImportLinkElement> IndexShellEntriesByUniqueId(ShellImportLinkFile? linkFile)
+    {
+        Dictionary<string, ShellImportLinkElement> map = new(StringComparer.Ordinal);
+        if (linkFile?.Elements is null)
+        {
+            return map;
+        }
+
+        foreach (ShellImportLinkElement entry in linkFile.Elements)
+        {
+            if (entry is not null && !string.IsNullOrWhiteSpace(entry.ElementUniqueId))
+            {
+                string uid = entry.ElementUniqueId.Trim();
+                if (!map.ContainsKey(uid))
+                {
+                    map[uid] = entry;
+                }
+            }
+        }
+
+        return map;
+    }
+
+    private static bool IsOwnedShellElementLive(
+        Document doc,
+        string? uniqueId,
+        Dictionary<string, ShellImportLinkElement> existingByUniqueId)
+    {
+        if (string.IsNullOrWhiteSpace(uniqueId))
+        {
+            return false;
+        }
+
+        string uid = uniqueId!.Trim();
+        if (existingByUniqueId.TryGetValue(uid, out ShellImportLinkElement? entry))
+        {
+            return KanizuLinkedElementGuard.ResolveOwnedShellElement(
+                entry,
+                id => doc.GetElement(id) is { IsValidObject: true } element ? element : null,
+                KanizuBootstrapSyncCoordinator.DescribeLiveElement) is not null;
+        }
+
+        return false;
     }
 
     private static PlateauImportReferenceContext? ResolveReference(Document doc)

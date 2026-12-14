@@ -489,6 +489,9 @@ public sealed class GeoreferenceApplyHandler : IRpcHandler
             SurveyPointZFeet = surveyPosition.Z,
             SurveyPointClipped = surveyPoint.Clipped,
             SurveyPointPinned = surveyPoint.Pinned,
+            ProjectLocationUniqueId = projectLocation.UniqueId,
+            ProjectLocationName = projectLocation.Name ?? string.Empty,
+            SiteLocationUniqueId = siteLocation?.UniqueId,
             PreviousGeoInfo = previousInfo,
             PreviousModuleState = previousModuleState,
             HasPreviousModuleStateSnapshot = true,
@@ -540,6 +543,20 @@ public sealed class GeoreferenceRevertHandler : IRpcHandler
             }
 
             GeoreferenceUndoStorage.ValidateForRestore(snapshot);
+            bool capturedLocationStillExists = snapshot.HasProjectLocationIdentity()
+                && document.GetElement(snapshot.ProjectLocationUniqueId!) is ProjectLocation capturedLocation
+                && capturedLocation.IsValidObject;
+            GeoreferenceUndoStorage.ValidateTargetProjectLocation(
+                snapshot,
+                projectLocation.UniqueId,
+                projectLocation.Name,
+                capturedLocationStillExists,
+                document.SiteLocation?.UniqueId);
+
+            // Target the exact verified ProjectLocation element strictly by UniqueId (never fall back to unchecked active site).
+            ProjectLocation targetLocation = document.GetElement(snapshot.ProjectLocationUniqueId!) as ProjectLocation
+                ?? throw new InvalidOperationException(
+                    $"Cannot revert georeference: target ProjectLocation '{snapshot.ProjectLocationUniqueId}' could not be resolved.");
             double normalizedAngleRadians = GeoreferenceUndoStorage.NormalizeAngleRadians(snapshot.AngleRadians);
 
             using Transaction tx = new Transaction(document, "Revert Georeference");
@@ -560,7 +577,7 @@ public sealed class GeoreferenceRevertHandler : IRpcHandler
                     snapshot.NorthSouthFeet,
                     snapshot.ElevationFeet,
                     normalizedAngleRadians);
-                projectLocation.SetProjectPosition(XYZ.Zero, position);
+                targetLocation.SetProjectPosition(XYZ.Zero, position);
 
                 // Move Survey Point unclipped back to its captured local position so shared coordinates
                 // restored above stay intact while Survey Point placement is faithfully reverted.

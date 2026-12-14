@@ -165,7 +165,7 @@ public sealed class CesiumViewerPushClientTests : IDisposable
         File.WriteAllText(
             Path.Combine(gisDirectory, "package-manifest.json"),
             $"{{\"{filesProperty}\":[{{\"{relativePathProperty}\":\"preview.png\"}}]}}");
-        CesiumPackageFolderComposer.ComposeFromFolder(_packageRoot, new CesiumPackageBuildInputs
+        new CesiumPackageLayoutBuilder().WriteManifest(new CesiumPackageLayout(_packageRoot), new CesiumPackageBuildInputs
         {
             BuildingId = "tower",
             BuildingName = "Tower",
@@ -198,7 +198,7 @@ public sealed class CesiumViewerPushClientTests : IDisposable
         File.WriteAllText(
             Path.Combine(gisDirectory, "package-manifest.json"),
             "{\"Files\":[{\"RelativePath\":\"legacy.shp\"}]}");
-        CesiumPackageFolderComposer.ComposeFromFolder(_packageRoot, new CesiumPackageBuildInputs
+        new CesiumPackageLayoutBuilder().WriteManifest(new CesiumPackageLayout(_packageRoot), new CesiumPackageBuildInputs
         {
             BuildingId = "tower",
             BuildingName = "Tower",

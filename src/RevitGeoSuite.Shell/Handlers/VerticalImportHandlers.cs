@@ -8,9 +8,11 @@ using Autodesk.Revit.DB;
 using Autodesk.Revit.DB.Architecture;
 using Autodesk.Revit.DB.Structure;
 using NetTopologySuite.Geometries;
+using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using RevitGeoSuite.Core.Coordinates;
 using RevitGeoSuite.FloorPlanExport.Core.Bootstrap;
+using RevitGeoSuite.FloorPlanExport.Core.Safety;
 using RevitGeoSuite.FloorPlanExport.Core.Standards;
 using RevitGeoSuite.FloorPlanExport.Core.UnitFloors;
 using RevitGeoSuite.FloorPlanExport.Core.VerticalImport;
@@ -248,6 +250,12 @@ internal static class VerticalImportWork
         List<StairsType> stairTypes = CollectStairTypes(doc);
         StairsType? selectedStairType = ResolveSelectedStairType(doc, request.StairTypeId, stairTypes);
 
+        string linkPath = VerticalImportLinkFile.PathFor(request.Path);
+        VerticalImportLinkFile? existingLink = existingLinkOverride
+            ?? (loadSidecarLinkFile ? LoadExistingLinkFile(doc, linkPath) : null);
+
+        Dictionary<string, VerticalImportLinkElement> existingByUniqueId = IndexVerticalEntriesByUniqueId(existingLink);
+
         VerticalImportPlanOptions options = new()
         {
             IncludeStairs = request.IncludeStairs,
@@ -268,7 +276,7 @@ internal static class VerticalImportWork
             ElevatorFamilyName = !string.IsNullOrWhiteSpace(request.ElevatorFamilyName)
                 ? request.ElevatorFamilyName.Trim()
                 : VerticalImportPlanOptions.DefaultElevatorFamilyName,
-            ElementExistsByUniqueId = uid => !string.IsNullOrWhiteSpace(uid) && doc.GetElement(uid) is Element elem && elem.IsValidObject,
+            ElementExistsByUniqueId = uid => IsOwnedVerticalElementLive(doc, uid, existingByUniqueId),
         };
 
         if (request.MaxRiserHeightMeters.HasValue && request.MaxRiserHeightMeters.Value > 0.05d)
@@ -305,10 +313,6 @@ internal static class VerticalImportWork
                 options.LevelOverridesByKanizuId = overrides;
             }
         }
-
-        string linkPath = VerticalImportLinkFile.PathFor(request.Path);
-        VerticalImportLinkFile? existingLink = existingLinkOverride
-            ?? (loadSidecarLinkFile ? TryLoadExistingLinkFile(linkPath, extraWarnings) : null);
 
         VerticalImportPlan plan = VerticalImportPlanner.Plan(
             sourceDoc,
@@ -446,6 +450,7 @@ internal static class VerticalImportWork
         bool persistSidecarFile,
         out VerticalImportLinkFile? updatedLinkFile)
     {
+        updatedLinkFile = null;
         VerticalImportPlan plan = prepared.Plan;
         List<VerticalImportApplyResultItem> results = new();
         List<VerticalImportWarning> warnings = new(prepared.ExtraWarnings);
@@ -469,6 +474,7 @@ internal static class VerticalImportWork
             },
             Model = new VerticalImportLinkModel
             {
+                ModelId = ResolveDocumentModelId(doc),
                 Title = doc.Title ?? string.Empty,
                 Path = doc.PathName ?? string.Empty,
             },
@@ -483,16 +489,28 @@ internal static class VerticalImportWork
         int movingWalkwaysCreated = 0;
         int elevatorsCreated = 0;
         int voidsCreated = 0;
+        HashSet<string> preDeletedCanonicalIds = new(StringComparer.Ordinal);
+        HashSet<string> replacedCanonicalIds = new(StringComparer.Ordinal);
+        List<string> failedItemIds = new();
 
         WarningCollector swallower = new();
 
-        TransactionGroup? ownedGroup = useOuterTransactionGroup ? null : new TransactionGroup(doc, "Import vertical circulation");
-        try
-        {
-            if (ownedGroup is not null && ownedGroup.Start() != TransactionStatus.Started)
+        using TransactionGroup? ownedGroup = useOuterTransactionGroup ? null : new TransactionGroup(doc, "Import vertical circulation");
+        using StandaloneSidecarTransaction? sidecarTransaction = persistSidecarFile
+            ? new StandaloneSidecarTransaction(prepared.LinkFilePath)
+            : null;
+
+        StandaloneImportSafety.ExecuteWithReplacementRollbackGuard(
+            "vertical-circulation",
+            startGroup: () =>
             {
-                throw new InvalidOperationException("Revit failed to start the vertical circulation import transaction group.");
-            }
+                if (ownedGroup is not null && ownedGroup.Start() != TransactionStatus.Started)
+                {
+                    throw new InvalidOperationException("Revit failed to start the vertical circulation import transaction group.");
+                }
+            },
+            runWork: () =>
+            {
 
             // 1. Delete previously linked elements marked for Update (and any upgraded FallbackDirectShape families).
             HashSet<string> updateCanonicalIds = CollectIdsToDeleteBeforeCreate(doc, plan, previousById);
@@ -502,9 +520,14 @@ internal static class VerticalImportWork
                 {
                     foreach (VerticalImportLinkElement prev in previousElements)
                     {
-                        if (ShouldDeletePreviousEntry(prev.CanonicalId, updateCanonicalIds))
+                        if (ShouldDeletePreviousEntry(prev.CanonicalId, updateCanonicalIds)
+                            && DeleteLinkedElement(doc, prev))
                         {
-                            DeleteLinkedElement(doc, prev);
+                            string baseId = VerticalImportLinkFile.GetBaseCanonicalId(prev.CanonicalId);
+                            if (baseId.Length > 0)
+                            {
+                                preDeletedCanonicalIds.Add(baseId);
+                            }
                         }
                     }
                 });
@@ -525,6 +548,7 @@ internal static class VerticalImportWork
                 if (outcome.Element is null)
                 {
                     failed++;
+                    failedItemIds.Add(stair.Id);
                     nextLink.Skipped.Add(new VerticalImportLinkSkipped
                     {
                         CanonicalId = stair.Id,
@@ -541,6 +565,11 @@ internal static class VerticalImportWork
                         Message = outcome.Message,
                     });
                     continue;
+                }
+
+                if (preDeletedCanonicalIds.Contains(stair.Id))
+                {
+                    replacedCanonicalIds.Add(stair.Id);
                 }
 
                 bool isUpdate = stair.Action == VerticalImportElementAction.Update;
@@ -618,6 +647,9 @@ internal static class VerticalImportWork
                             esc.TopLevelMatch?.KanizuLevel.LevelId,
                             nextLink,
                             results,
+                            preDeletedCanonicalIds,
+                            replacedCanonicalIds,
+                            failedItemIds,
                             ref created,
                             ref updated,
                             ref failed,
@@ -649,6 +681,9 @@ internal static class VerticalImportWork
                             mw.TopLevelMatch?.KanizuLevel.LevelId,
                             nextLink,
                             results,
+                            preDeletedCanonicalIds,
+                            replacedCanonicalIds,
+                            failedItemIds,
                             ref created,
                             ref updated,
                             ref failed,
@@ -680,6 +715,9 @@ internal static class VerticalImportWork
                             elev.TopLevelMatch?.KanizuLevel.LevelId,
                             nextLink,
                             results,
+                            preDeletedCanonicalIds,
+                            replacedCanonicalIds,
+                            failedItemIds,
                             ref created,
                             ref updated,
                             ref failed,
@@ -696,6 +734,7 @@ internal static class VerticalImportWork
                             if (voidPlan.Action == VerticalImportElementAction.SkipExisting && !carried)
                             {
                                 failed++;
+                                failedItemIds.Add(voidPlan.Id);
                                 results.Add(new VerticalImportApplyResultItem
                                 {
                                     Id = voidPlan.Id,
@@ -740,6 +779,7 @@ internal static class VerticalImportWork
                             else
                             {
                                 failed++;
+                                failedItemIds.Add(voidPlan.Id);
                                 nextLink.Skipped.Add(new VerticalImportLinkSkipped
                                 {
                                     CanonicalId = voidPlan.Id,
@@ -758,6 +798,11 @@ internal static class VerticalImportWork
                             }
 
                             continue;
+                        }
+
+                        if (preDeletedCanonicalIds.Contains(voidPlan.Id))
+                        {
+                            replacedCanonicalIds.Add(voidPlan.Id);
                         }
 
                         bool isUpdate = voidPlan.Action == VerticalImportElementAction.Update;
@@ -835,6 +880,7 @@ internal static class VerticalImportWork
                     if (voidPlan.Action == VerticalImportElementAction.SkipExisting && !carried)
                     {
                         failed++;
+                        failedItemIds.Add(voidPlan.Id);
                         results.Add(new VerticalImportApplyResultItem
                         {
                             Id = voidPlan.Id,
@@ -853,49 +899,50 @@ internal static class VerticalImportWork
                 }
             }
 
-            if (ownedGroup is not null)
+            return (nextLink, new StandaloneReplacementOutcome(preDeletedCanonicalIds, replacedCanonicalIds, failedItemIds));
+            },
+            assimilateGroup: () =>
             {
-                TransactionStatus assimilateStatus = ownedGroup.Assimilate();
-                if (assimilateStatus != TransactionStatus.Committed)
+                if (ownedGroup is not null)
                 {
-                    throw new InvalidOperationException(
-                        $"Revit did not assimilate the vertical circulation import transaction group (status: {assimilateStatus}).");
+                    TransactionStatus assimilateStatus = ownedGroup.Assimilate();
+                    if (assimilateStatus != TransactionStatus.Committed)
+                    {
+                        throw new InvalidOperationException(
+                            $"Revit did not assimilate the vertical circulation import transaction group (status: {assimilateStatus}).");
+                    }
                 }
-            }
-        }
-        catch
-        {
-            if (ownedGroup is not null && ownedGroup.GetStatus() == TransactionStatus.Started)
+            },
+            rollBackGroup: () =>
             {
-                ownedGroup.RollBack();
-            }
+                if (ownedGroup is null)
+                {
+                    return true;
+                }
 
-            throw;
-        }
-        finally
-        {
-            ownedGroup?.Dispose();
-        }
+                TransactionStatus status = ownedGroup.GetStatus();
+                if (status == TransactionStatus.Started)
+                {
+                    return ownedGroup.RollBack() == TransactionStatus.RolledBack;
+                }
+
+                return status == TransactionStatus.RolledBack;
+            },
+            persistSidecar: link =>
+            {
+                sidecarTransaction?.Apply(link.SerializeJson());
+            },
+            rollbackSidecar: () =>
+            {
+                sidecarTransaction?.Rollback();
+            },
+            finalizeSidecar: () =>
+            {
+                sidecarTransaction?.Complete();
+            });
 
         updatedLinkFile = nextLink;
-        string? savedLinkPath = null;
-        if (persistSidecarFile)
-        {
-            try
-            {
-                nextLink.Save(prepared.LinkFilePath);
-                savedLinkPath = prepared.LinkFilePath;
-            }
-            catch (Exception ex)
-            {
-                warnings.Add(new VerticalImportWarning(
-                    "VI-LINK-002",
-                    "verticalImport.warn.linkSaveFailed",
-                    string.Empty,
-                    VerticalImportWarningSeverity.Warning,
-                    $"Vertical circulation was imported, but the link file could not be written: {ex.Message}"));
-            }
-        }
+        string? savedLinkPath = persistSidecarFile ? prepared.LinkFilePath : null;
 
         if (swallower.WarningCount > 0)
         {
@@ -1809,6 +1856,9 @@ internal static class VerticalImportWork
         string? topLevelId,
         VerticalImportLinkFile nextLink,
         List<VerticalImportApplyResultItem> results,
+        HashSet<string> preDeletedCanonicalIds,
+        HashSet<string> replacedCanonicalIds,
+        List<string> failedItemIds,
         ref int created,
         ref int updated,
         ref int failed,
@@ -1817,6 +1867,7 @@ internal static class VerticalImportWork
         if (outcome.Element is null)
         {
             failed++;
+            failedItemIds.Add(canonicalId);
             nextLink.Skipped.Add(new VerticalImportLinkSkipped
             {
                 CanonicalId = canonicalId,
@@ -1833,6 +1884,11 @@ internal static class VerticalImportWork
                 Message = outcome.Message,
             });
             return;
+        }
+
+        if (preDeletedCanonicalIds.Contains(canonicalId))
+        {
+            replacedCanonicalIds.Add(canonicalId);
         }
 
         bool isUpdate = effectiveAction == VerticalImportElementAction.Update;
@@ -1952,10 +2008,11 @@ internal static class VerticalImportWork
                     hasPrimary = true;
                 }
 
-                Element? liveElem = !string.IsNullOrWhiteSpace(prev.ElementUniqueId)
-                    ? doc.GetElement(prev.ElementUniqueId)
-                    : null;
-                if (liveElem is not Opening || !liveElem.IsValidObject)
+                Opening? liveElem = KanizuLinkedElementGuard.ResolveOwnedVerticalElement(
+                    prev,
+                    uid => doc.GetElement(uid) is { IsValidObject: true } element ? element : null,
+                    KanizuBootstrapSyncCoordinator.DescribeLiveElement) as Opening;
+                if (liveElem is null)
                 {
                     allLive = false;
                     break;
@@ -2071,9 +2128,9 @@ internal static class VerticalImportWork
     /// element must be Kanizu-owned for this exact link key, and any refusal or failed delete throws so the import
     /// rolls back instead of leaving an old opening or element behind as an orphan.
     /// </summary>
-    private static void DeleteLinkedElement(Document doc, VerticalImportLinkElement entry)
+    private static bool DeleteLinkedElement(Document doc, VerticalImportLinkElement entry)
     {
-        KanizuLinkedElementGuard.DeleteOwnedVerticalElement(
+        return KanizuLinkedElementGuard.DeleteOwnedVerticalElement(
             entry,
             uid => doc.GetElement(uid) is { IsValidObject: true } element ? element : null,
             KanizuBootstrapSyncCoordinator.DescribeLiveElement,
@@ -2623,27 +2680,76 @@ internal static class VerticalImportWork
         return parts;
     }
 
-    private static VerticalImportLinkFile? TryLoadExistingLinkFile(string linkPath, List<VerticalImportWarning> warnings)
+    private static VerticalImportLinkFile? LoadExistingLinkFile(Document doc, string linkPath)
     {
-        if (!File.Exists(linkPath))
-        {
-            return null;
-        }
+        // P0-1: Fail closed on unreadable, corrupt, version-2+, different-model, or non-owned sidecars.
+        return StandaloneImportSafety.LoadExistingVerticalSidecar(
+            linkPath,
+            ReadActiveModelIdentity(doc),
+            uid => doc.GetElement(uid) is { IsValidObject: true } element
+                ? KanizuBootstrapSyncCoordinator.DescribeLiveElement(element)
+                : null);
+    }
 
+    private static StandaloneSidecarModelIdentity ReadActiveModelIdentity(Document doc) =>
+        new(ResolveDocumentModelId(doc), doc.Title, doc.PathName);
+
+    private static string? ResolveDocumentModelId(Document doc)
+    {
         try
         {
-            return VerticalImportLinkFile.Load(linkPath);
+            string? modelId = new GeoProjectInfoStorage().Load(new RevitDocumentHandle(doc))?.ModelId;
+            return string.IsNullOrWhiteSpace(modelId) ? null : modelId!.Trim();
         }
-        catch (Exception ex)
+        catch
         {
-            warnings.Add(new VerticalImportWarning(
-                "VI-LINK-001",
-                "verticalImport.warn.linkLoadFailed",
-                string.Empty,
-                VerticalImportWarningSeverity.Warning,
-                $"Existing link file '{Path.GetFileName(linkPath)}' could not be read ({ex.Message}); treating all items as new."));
             return null;
         }
+    }
+
+    private static Dictionary<string, VerticalImportLinkElement> IndexVerticalEntriesByUniqueId(VerticalImportLinkFile? linkFile)
+    {
+        Dictionary<string, VerticalImportLinkElement> map = new(StringComparer.Ordinal);
+        if (linkFile?.Elements is null)
+        {
+            return map;
+        }
+
+        foreach (VerticalImportLinkElement entry in linkFile.Elements)
+        {
+            if (entry is not null && !string.IsNullOrWhiteSpace(entry.ElementUniqueId))
+            {
+                string uid = entry.ElementUniqueId.Trim();
+                if (!map.ContainsKey(uid))
+                {
+                    map[uid] = entry;
+                }
+            }
+        }
+
+        return map;
+    }
+
+    private static bool IsOwnedVerticalElementLive(
+        Document doc,
+        string? uniqueId,
+        Dictionary<string, VerticalImportLinkElement> existingByUniqueId)
+    {
+        if (string.IsNullOrWhiteSpace(uniqueId))
+        {
+            return false;
+        }
+
+        string uid = uniqueId!.Trim();
+        if (existingByUniqueId.TryGetValue(uid, out VerticalImportLinkElement? entry))
+        {
+            return KanizuLinkedElementGuard.ResolveOwnedVerticalElement(
+                entry,
+                id => doc.GetElement(id) is { IsValidObject: true } element ? element : null,
+                KanizuBootstrapSyncCoordinator.DescribeLiveElement) is not null;
+        }
+
+        return false;
     }
 
     private static PlateauImportReferenceContext? ResolveReference(Document doc)

@@ -236,6 +236,12 @@ public sealed class CesiumExportRunHandler : IRpcHandler
         string jobId = jobs.Start(async (ct, progress) =>
         {
             var builder = new CesiumPackageLayoutBuilder();
+            if (!request.KeepVersions)
+            {
+                // P1-4: Fail fast before running expensive exports if the destination has unowned tiles/ or gis/.
+                builder.ValidatePublishDestination(request.OutputFolder);
+            }
+
             CesiumPackageLayout stagingLayout = request.KeepVersions
                 ? CesiumStationFolder.CreateStagingLayout(request.OutputFolder)
                 : builder.CreateStagingLayout(request.OutputFolder);
@@ -299,6 +305,8 @@ public sealed class CesiumExportRunHandler : IRpcHandler
                 LevelMap = gis.LevelMap,
                 GisLayers = new List<string> { "unit", "detail", "opening", "fixture", "level" },
                 GisRules = gis.Rules,
+                GisDiagnosticsPath = gis.ExportResult.DiagnosticsReportPath,
+                GisGeneratedFilePaths = gis.ExportResult.QgisArtifactPaths.ToList(),
                 Export = tiles.Export,
                 });
 
@@ -597,23 +605,23 @@ public sealed class CesiumPushHandler : IRpcHandler
                 })
                 .ConfigureAwait(false);
 
-            CesiumPackageManifest manifest = CesiumPackageFolderComposer.ComposeFromFolder(request.Folder, inputs);
-            if (CesiumModelRoles.IsShowcase(manifest.Source?.ModelRole))
-            {
-                ShowcaseExportGuard.ThrowIfAuthoringExportBlocked(manifest.Source!.ModelRole, "Cesium push");
-            }
-
             progress.Report(new JobProgress { Phase = "push", Percent = 40, Message = "Pushing to Cesium viewer…" });
             CesiumViewerSettings viewerSettings = new CesiumViewerSettingsStore().Load();
             using var pushClient = new CesiumViewerPushClient();
-            CesiumViewerPushResult pushResult = await pushClient.PushAsync(
-                new CesiumViewerPushRequest
+            (_, CesiumViewerPushResult pushResult) = await CesiumPackageFolderComposer.PushFolderAsync(
+                request.Folder,
+                inputs,
+                pushClient.PushAsync,
+                viewerSettings.ViewerUrl,
+                viewerSettings.Token,
+                ct,
+                validateBeforePush: manifest =>
                 {
-                    ViewerUrl = viewerSettings.ViewerUrl,
-                    PackageRoot = request.Folder,
-                    Token = viewerSettings.Token,
-                },
-                ct).ConfigureAwait(false);
+                    if (CesiumModelRoles.IsShowcase(manifest.Source?.ModelRole))
+                    {
+                        ShowcaseExportGuard.ThrowIfAuthoringExportBlocked(manifest.Source!.ModelRole, "Cesium push");
+                    }
+                }).ConfigureAwait(false);
 
             progress.Report(new JobProgress { Phase = "completed", Percent = 100, Message = pushResult.Message });
             return (object?)new CesiumPushResponse
