@@ -8,10 +8,122 @@ export interface AvailableCrsResponse {
   groups: CrsOptionGroup[]
 }
 
+export interface BootstrapSyncContextBuildingsPlan {
+  action: string
+  buildingCount: number
+  elementName: string
+  skippedByCap: number
+}
+
+export interface BootstrapSyncFloorGdbDxfPlan {
+  action: string
+  fileName: string
+  isMigrationFromLegacyBundleDir: boolean
+  legacySourcePath?: string | null
+  levelName?: string | null
+  outputPath: string
+  thisViewOnly: boolean
+}
+
+export interface BootstrapSyncInspectResponse {
+  anchorRevision?: number | null
+  contextBuildings3D: BootstrapSyncContextBuildingsPlan
+  coordinateAction: string
+  dxfOutputDirectory: string
+  floorGdbDxfs: BootstrapSyncFloorGdbDxfPlan[]
+  legacyFilesForCleanup: string[]
+  levels: BootstrapSyncLevelPlanItem[]
+  modelId?: string | null
+  northReference?: string | null
+  orderedSteps: string[]
+  projectEpsg: number
+  shellImportAction: string
+  siteMapDxf: BootstrapSyncSiteMapDxfPlan
+  stationId: string
+  stationName: string
+  stationNameJa?: string | null
+  stationUuid?: string | null
+  verticalDatumEpsg?: number | null
+  verticalImportAction: string
+  warnings: string[]
+}
+
+export interface BootstrapSyncLevelPlanItem {
+  action: string
+  elevationTpM: number
+  id: string
+  internalElevationM: number
+  matchMethod: string
+  name: string
+  needsFloorPlanView: boolean
+  ordinal: number
+}
+
+export interface BootstrapSyncRequest {
+  allowCrsChange?: boolean | null
+  allowLevelMetadataOverwrite?: boolean | null
+  allowProjectAdoption?: boolean | null
+  allowReanchor?: boolean | null
+  contextBuildingsMaxCount?: number | null
+  contextBuildingsMaxRadiusMeters?: number | null
+  contextBuildingsMinAreaSqMeters?: number | null
+  dxfOutputDirectory?: string | null
+  includeContextBuildings3D?: boolean | null
+  includeFloorGdbDxfs?: boolean | null
+  includeShellImport?: boolean | null
+  includeSiteMapDxf?: boolean | null
+  includeVerticalImport?: boolean | null
+  manifestPath: string
+}
+
+export interface BootstrapSyncRunResponse {
+  contextBuildingsExtruded: number
+  contextBuildingsReplaced: boolean
+  documentTitle: string
+  dxfLinksCreated: number
+  dxfLinksReloaded: number
+  dxfOutputDirectory: string
+  failureReason?: string | null
+  floorPlanViewsCreated: number
+  legacyFilesForCleanup: string[]
+  levelsCreated: number
+  levelsReused: number
+  modelId?: string | null
+  preservedDxfBackupDirectory?: string | null
+  projectEpsg: number
+  savedRvtPath?: string | null
+  shellElementsCreated: number
+  shellElementsUpdated: number
+  stationId: string
+  stationName: string
+  stationUuid?: string | null
+  steps: BootstrapSyncStepSummary[]
+  succeeded: boolean
+  verticalElementsCreated: number
+  verticalElementsUpdated: number
+  warnings: string[]
+}
+
+export interface BootstrapSyncSiteMapDxfPlan {
+  action: string
+  fileName: string
+  isMigrationFromLegacyBundleDir: boolean
+  legacySourcePath?: string | null
+  outputPath: string
+  thisViewOnly: boolean
+}
+
+export interface BootstrapSyncStepSummary {
+  detail: string
+  status: string
+  stepId: string
+  title: string
+}
+
 export interface CesiumExportRunRequest {
   documentKey: string
   floorPlanProfileName: string
-  geoidOffset?: number
+  geoidOffset?: number | null
   heightDatum: string
   keepVersions: boolean
   lod: string
@@ -20,7 +132,7 @@ export interface CesiumExportRunRequest {
   push: boolean
   scope: string
   selectedLinkUniqueIds: string[]
-  selectedViewUniqueId?: string
+  selectedViewUniqueId?: string | null
 }
 
 export interface CesiumExportRunResponse {
@@ -62,7 +174,7 @@ export interface CesiumViewerSettingsGetRequest {
 
 export interface CesiumViewerSettingsPayload {
   hasToken: boolean
-  token?: string
+  token?: string | null
   viewerUrl: string
 }
 
@@ -108,26 +220,26 @@ export interface CrsOptionGroup {
 }
 
 export interface DialogOpenFileRequest {
-  filter?: string
-  initialPath?: string
-  multiSelect?: boolean
-  title?: string
+  filter?: string | null
+  initialPath?: string | null
+  multiSelect?: boolean | null
+  title?: string | null
 }
 
 export interface DialogOpenFileResponse {
-  error?: string
-  path?: string
+  error?: string | null
+  path?: string | null
   paths: string[]
 }
 
 export interface DialogOpenFolderRequest {
-  initialPath?: string
-  title?: string
+  initialPath?: string | null
+  title?: string | null
 }
 
 export interface DialogOpenFolderResponse {
-  error?: string
-  path?: string
+  error?: string | null
+  path?: string | null
 }
 
 export interface DocumentChangedEvent {
@@ -136,7 +248,7 @@ export interface DocumentChangedEvent {
 }
 
 export interface ExecutionActionResponse {
-  error?: string
+  error?: string | null
   success: boolean
 }
 
@@ -210,8 +322,8 @@ export interface ExporterProfileOption {
 }
 
 export interface ExporterRunResponse {
-  error?: string
-  result?: ExportResultInitialStateResponse
+  error?: string | null
+  result?: ExportResultInitialStateResponse | null
   success: boolean
 }
 
@@ -247,7 +359,7 @@ export interface ExporterSettingsPayload {
   sectionBoxAboveFloorMeters: number
   sectionBoxBelowFloorMeters: number
   selectedLinkIds: number[]
-  selectedProfileName?: string
+  selectedProfileName?: string | null
   selectedViewIds: number[]
   simplifyEscalatorUnits: boolean
   simplifyStairUnits: boolean
@@ -262,7 +374,7 @@ export interface ExporterSettingsPayload {
 
 export interface ExporterSubmitResponse {
   accepted: boolean
-  error?: string
+  error?: string | null
 }
 
 export interface ExporterViewOption {
@@ -317,8 +429,8 @@ export interface ExportResultTimingPayload {
 export interface GeoreferenceApplyRequest {
   confirmExistingSetup: boolean
   crsCode: string
-  documentId?: string
-  manualProjectBasePoint?: GeoreferenceManualProjectBasePoint
+  documentId?: string | null
+  manualProjectBasePoint?: GeoreferenceManualProjectBasePoint | null
   selectedMeshCodes: string[]
 }
 
@@ -336,12 +448,12 @@ export interface GeoreferenceBasePointResponse {
 }
 
 export interface GeoreferenceBasePointSnapshot {
-  estimatedLatitudeDegrees?: number
-  estimatedLongitudeDegrees?: number
+  estimatedLatitudeDegrees?: number | null
+  estimatedLongitudeDegrees?: number | null
   name: string
-  sharedEastWestFeet?: number
-  sharedElevationFeet?: number
-  sharedNorthSouthFeet?: number
+  sharedEastWestFeet?: number | null
+  sharedElevationFeet?: number | null
+  sharedNorthSouthFeet?: number | null
   xFeet: number
   yFeet: number
   zFeet: number
@@ -355,7 +467,7 @@ export interface GeoreferenceCurrentStateRequest {
 }
 
 export interface GeoreferenceCurrentStateResponse {
-  documentId?: string
+  documentId?: string | null
   documentTitle: string
   existingSetupDetected: boolean
   existingSetupMessage: string
@@ -365,13 +477,13 @@ export interface GeoreferenceCurrentStateResponse {
   isSupportedDocument: boolean
   projectBasePoint: GeoreferenceBasePointSnapshot
   projectPosition: GeoreferenceProjectPositionSnapshot
-  siteLatitudeDegrees?: number
-  siteLongitudeDegrees?: number
+  siteLatitudeDegrees?: number | null
+  siteLongitudeDegrees?: number | null
   statusMessage: string
-  storedCrsEpsgCode?: number
-  storedOriginLatitude?: number
-  storedOriginLongitude?: number
-  storedTrueNorthAngleDegrees?: number
+  storedCrsEpsgCode?: number | null
+  storedOriginLatitude?: number | null
+  storedOriginLongitude?: number | null
+  storedTrueNorthAngleDegrees?: number | null
   surveyPoint: GeoreferenceBasePointSnapshot
 }
 
@@ -427,7 +539,7 @@ export interface GeoreferenceResolveManualBasePointRequest {
 }
 
 export interface GeoreferenceRevertRequest {
-  documentId?: string
+  documentId?: string | null
 }
 
 export interface GeoreferenceRevertResponse {
@@ -500,7 +612,7 @@ export interface GisExportCategoryColor {
 
 export interface GisExportFileAssignment {
   category: string
-  levelId?: number
+  levelId?: number | null
   path: string
 }
 
@@ -508,7 +620,7 @@ export interface GisExportOptionsRequest {
 }
 
 export interface GisExportOptionsResponse {
-  defaultLevelId?: number
+  defaultLevelId?: number | null
   levels: GisLevelOption[]
 }
 
@@ -702,7 +814,7 @@ export interface GisStandardEmptyRequest {
 }
 
 export interface GisStandardInspectRequest {
-  mode?: string
+  mode?: string | null
   stationFolder: string
 }
 
@@ -715,14 +827,14 @@ export interface GisStandardInspectResponse {
   fixBlocker: string
   modelVersion: string
   proposals: GisFloorTypeProposalItem[]
-  readiness?: GisReadinessSummary
+  readiness?: GisReadinessSummary | null
   setupLines: string[]
   standardVersion: number
   unmatched: GisUnmatchedFloorTypeItem[]
 }
 
 export interface GisStandardPrepareTemplateRequest {
-  documentKey?: string
+  documentKey?: string | null
 }
 
 export interface GisTemplateReadinessItem {
@@ -793,7 +905,7 @@ export interface JobCancelResponse {
 
 export interface JobCompleted {
   jobId: string
-  result?: unknown
+  result?: unknown | null
 }
 
 export interface JobFailed {
@@ -805,9 +917,9 @@ export interface JobFailed {
 export interface JobProgress {
   current: number
   jobId: string
-  message?: string
+  message?: string | null
   percent: number
-  phase?: string
+  phase?: string | null
   total: number
 }
 
@@ -823,7 +935,7 @@ export interface LocalizationSetLanguageRequest {
 }
 
 export interface LocalizationSetLanguageResponse {
-  error?: string
+  error?: string | null
   language: string
   strings: Record<string, string>
   success: boolean
@@ -838,12 +950,12 @@ export interface MeshOverlayRequest {
 }
 
 export interface MeshOverlayResponse {
-  centerLatitude?: number
-  centerLongitude?: number
-  error?: string
+  centerLatitude?: number | null
+  centerLongitude?: number | null
+  error?: string | null
   neighborMeshCodes: string[]
-  overlayGeoJson?: string
-  primaryMeshCode?: string
+  overlayGeoJson?: string | null
+  primaryMeshCode?: string | null
   statusMessage: string
 }
 
@@ -885,11 +997,14 @@ export interface PlateauCkanArea {
   displayLabel: string
   englishName: string
   latestYear: string
-  latitude?: number
-  longitude?: number
+  latitude?: number | null
+  longitude?: number | null
   searchTokens: string
   slugByYear: Record<string, string>
   years: string[]
+}
+
+export interface PlateauCkanCatalogRequest {
 }
 
 export interface PlateauCkanCatalogResponse {
@@ -897,17 +1012,25 @@ export interface PlateauCkanCatalogResponse {
   areas: PlateauCkanArea[]
 }
 
+export interface PlateauCkanDownloadCheckRequest {
+  areaName?: string | null
+  code: string
+  destinationFolder?: string | null
+  resourceUrls: string[]
+  year?: string | null
+}
+
 export interface PlateauCkanDownloadCheckResponse {
   existingUrls: string[]
 }
 
 export interface PlateauCkanDownloadRequest {
-  areaName: string
+  areaName?: string | null
   code: string
-  destinationFolder: string
-  force: boolean
+  destinationFolder?: string | null
+  force?: boolean | null
   resourceUrls: string[]
-  year: string
+  year?: string | null
 }
 
 export interface PlateauCkanDownloadResponse {
@@ -942,12 +1065,12 @@ export interface PlateauContextExportFormats {
 }
 
 export interface PlateauContextExportOptions {
-  dxf?: boolean
+  dxf?: boolean | null
   formats: PlateauContextExportFormats
   includeContext: boolean
   includeKiban: boolean
   includeRevitModel: boolean
-  shapefile?: boolean
+  shapefile?: boolean | null
 }
 
 export interface PlateauContextExportPreviewResponse {
@@ -958,19 +1081,19 @@ export interface PlateauContextExportPreviewResponse {
 }
 
 export interface PlateauContextExportRequest {
-  additionalGreenLandUseTokens?: string[]
-  featureTypes?: string[]
+  additionalGreenLandUseTokens?: string[] | null
+  featureTypes?: string[] | null
   folderPath: string
-  greenLandUseTokens?: string[]
+  greenLandUseTokens?: string[] | null
   kibanFolderPath: string
-  kibanLayers?: string[]
+  kibanLayers?: string[] | null
   options: PlateauContextExportOptions
   outputFolder: string
-  path?: string
-  selectedFeatureTypes?: string[]
+  path?: string | null
+  selectedFeatureTypes?: string[] | null
   selectedKibanLayers: string[]
   selectedTileIds: string[]
-  tileIds?: string[]
+  tileIds?: string[] | null
 }
 
 export interface PlateauContextExportResponse {
@@ -982,8 +1105,29 @@ export interface PlateauContextExportResponse {
   warnings: string[]
 }
 
+export interface PlateauGroundImportRequest {
+  documentId?: string | null
+  geoidOffsetMeters?: number | null
+  gridSpacingMeters?: number | null
+  ionToken?: string | null
+  path?: string | null
+  radiusMeters?: number | null
+  source?: string | null
+  tileIds?: string[] | null
+}
+
+export interface PlateauGroundImportResponse {
+  mode: string
+  pointCount: number
+  replaced: number
+  spacingMeters: number
+  summary: string
+  surfaceId: number
+  warnings: string[]
+}
+
 export interface PlateauImportRequest {
-  documentId?: string
+  documentId?: string | null
   mode: string
   path: string
   tileIds: string[]
@@ -997,8 +1141,8 @@ export interface PlateauOnlineArea {
   displayLabel: string
   hasBuildings: boolean
   label: string
-  latitude?: number
-  longitude?: number
+  latitude?: number | null
+  longitude?: number | null
   prefecture: string
   searchTokens: string
   ward: string
@@ -1016,20 +1160,20 @@ export interface PlateauOnlineCatalogResponse {
   areaCount: number
   areas: PlateauOnlineArea[]
   datasetCount: number
-  documentId?: string
+  documentId?: string | null
   dracoAvailable: boolean
   dracoMessage: string
-  suggestion?: PlateauOnlineSuggestion
+  suggestion?: PlateauOnlineSuggestion | null
 }
 
 export interface PlateauOnlineGrid {
   areaCodes: string[]
   areaLabels: string[]
-  geometry?: unknown
+  geometry?: unknown | null
   id: string
   label: string
   lod: string
-  texture?: boolean
+  texture?: boolean | null
 }
 
 export interface PlateauOnlineGridsRequest {
@@ -1043,7 +1187,7 @@ export interface PlateauOnlineGridsResponse {
   areaLabel: string
   areaLabels: string[]
   datasetLod: string
-  datasetTexture?: boolean
+  datasetTexture?: boolean | null
   gridCount: number
   grids: PlateauOnlineGrid[]
 }
@@ -1061,7 +1205,7 @@ export interface PlateauOnlineImportRequest {
   areaCodes: string[]
   areaSelections: PlateauOnlineAreaGridSelection[]
   categories: string[]
-  documentId?: string
+  documentId?: string | null
   gridIds: string[]
   mode: string
 }
@@ -1168,7 +1312,7 @@ export interface PreviewInitialStateRequest {
 export interface PreviewInitialStateResponse {
   assignmentSummary: PreviewAssignmentSummaryPayload
   coordinateSummary: string
-  currentView?: PreviewViewPayload
+  currentView?: PreviewViewPayload | null
   language: string
   readinessIssueCount: number
   readinessUnassignedFloorTypeCount: number
@@ -1244,7 +1388,7 @@ export interface ReadinessStatusRequest {
 }
 
 export interface ReadinessStatusResponse {
-  error?: string
+  error?: string | null
   exportReadiness: ReadinessExportSummary
   findings: ReadinessFinding[]
   status: string
@@ -1254,7 +1398,7 @@ export interface ReadinessStatusResponse {
 export interface ShellImportApplyResponse {
   created: number
   failed: number
-  linkFilePath?: string
+  linkFilePath?: string | null
   openingsCreated: number
   results: ShellImportApplyResultItem[]
   skipped: number
@@ -1267,7 +1411,7 @@ export interface ShellImportApplyResponse {
 export interface ShellImportApplyResultItem {
   action: string
   buildMode: string
-  elementId?: number
+  elementId?: number | null
   id: string
   kind: string
   message: string
@@ -1280,10 +1424,10 @@ export interface ShellImportInspectRequest {
 }
 
 export interface ShellImportInspectResponse {
-  defaultGuardWallTypeId?: number
-  defaultPartitionWallTypeId?: number
-  defaultPerimeterWallTypeId?: number
-  existingLinkFilePath?: string
+  defaultGuardWallTypeId?: number | null
+  defaultPartitionWallTypeId?: number | null
+  defaultPerimeterWallTypeId?: number | null
+  existingLinkFilePath?: string | null
   guardWallCount: number
   hasExistingLinkFile: boolean
   hostedOpeningCount: number
@@ -1312,8 +1456,8 @@ export interface ShellImportLevelMappingItem {
   kanizuElevationMeters: number
   kanizuLevelId: string
   kanizuLevelName: string
-  matchedElevationMeters?: number
-  matchedLevelId?: number
+  matchedElevationMeters?: number | null
+  matchedLevelId?: number | null
   matchedLevelName: string
   matchKind: string
   ordinal: number
@@ -1334,7 +1478,7 @@ export interface ShellImportOpeningPreviewItem {
   gisId: string
   gisOpeningCategory: string
   heightMeters: number
-  hostWallId?: string
+  hostWallId?: string | null
   id: string
   levelName: string
   name: string
@@ -1349,18 +1493,18 @@ export interface ShellImportPlanRequest {
   doorAutoFamilyName: string
   doorSlideFamilyName: string
   doorSwingFamilyName: string
-  guardWallTypeId?: number
+  guardWallTypeId?: number | null
   includeGuardWalls: boolean
   includeOpenings: boolean
   includePartitionWalls: boolean
   includePerimeterWalls: boolean
   includeTicketGates: boolean
   levelOverrides: ShellImportLevelOverride[]
-  minWallLengthMeters?: number
+  minWallLengthMeters?: number | null
   openingFamilyName: string
-  partitionWallTypeId?: number
+  partitionWallTypeId?: number | null
   path: string
-  perimeterWallTypeId?: number
+  perimeterWallTypeId?: number | null
   shutterFamilyName: string
   ticketGateFamilyName: string
   updateExistingOnChange: boolean
@@ -1410,7 +1554,7 @@ export interface ShellImportTypeOption {
   id: number
   isStarterKit: boolean
   name: string
-  thicknessMeters?: number
+  thicknessMeters?: number | null
 }
 
 export interface ShellImportWallPreviewItem {
@@ -1465,7 +1609,7 @@ export interface StationSendRunResponse {
 }
 
 export interface StationSendStateRequest {
-  stationFolder?: string
+  stationFolder?: string | null
 }
 
 export interface StationSendStateResponse {
@@ -1477,7 +1621,7 @@ export interface StationSendStateResponse {
 }
 
 export interface Tiles3DExportOptions {
-  geoidOffset?: number
+  geoidOffset?: number | null
   geometryMode: string
   lod: string
   preciseCrs: boolean
@@ -1554,7 +1698,7 @@ export interface UnitFloorsInspectRequest {
 }
 
 export interface UnitFloorsInspectResponse {
-  defaultLevelId?: number
+  defaultLevelId?: number | null
   floorTypes: UnitFloorsFloorType[]
   levels: GisLevelOption[]
   tables: UnitFloorsTable[]
@@ -1562,7 +1706,7 @@ export interface UnitFloorsInspectResponse {
 
 export interface UnitFloorsRequest {
   deleteReplaced: boolean
-  fallbackTypeId?: number
+  fallbackTypeId?: number | null
   filterColumn: string
   filterValue: string
   keyColumn: string
@@ -1577,7 +1721,7 @@ export interface UnitFloorsResponse {
   duplicateKey: number
   failed: number
   hosts: UnitFloorsHost[]
-  linkFile?: string
+  linkFile?: string | null
   matched: number
   noHost: number
   notPolygon: number
@@ -1588,7 +1732,7 @@ export interface UnitFloorsResponse {
 
 export interface UnitFloorsTable {
   columns: string[]
-  epsg?: number
+  epsg?: number | null
   featureCount: number
   name: string
 }
@@ -1604,7 +1748,7 @@ export interface VerticalImportApplyResponse {
   elevatorsCreated: number
   escalatorsCreated: number
   failed: number
-  linkFilePath?: string
+  linkFilePath?: string | null
   movingWalkwaysCreated: number
   results: VerticalImportApplyResultItem[]
   skipped: number
@@ -1617,7 +1761,7 @@ export interface VerticalImportApplyResponse {
 export interface VerticalImportApplyResultItem {
   action: string
   buildMode: string
-  elementId?: number
+  elementId?: number | null
   id: string
   kind: string
   message: string
@@ -1631,10 +1775,10 @@ export interface VerticalImportInspectRequest {
 
 export interface VerticalImportInspectResponse {
   circulationFamilies: VerticalImportTypeOption[]
-  defaultStairTypeId?: number
+  defaultStairTypeId?: number | null
   elevatorCount: number
   escalatorCount: number
-  existingLinkFilePath?: string
+  existingLinkFilePath?: string | null
   flightCount: number
   hasExistingLinkFile: boolean
   levels: VerticalImportLevelMappingItem[]
@@ -1657,8 +1801,8 @@ export interface VerticalImportLevelMappingItem {
   kanizuElevationMeters: number
   kanizuLevelId: string
   kanizuLevelName: string
-  matchedElevationMeters?: number
-  matchedLevelId?: number
+  matchedElevationMeters?: number | null
+  matchedLevelId?: number | null
   matchedLevelName: string
   matchKind: string
   ordinal: number
@@ -1678,11 +1822,11 @@ export interface VerticalImportPlanRequest {
   includeStairs: boolean
   includeVoidCutouts: boolean
   levelOverrides: VerticalImportLevelOverride[]
-  maxRiserHeightMeters?: number
-  minTreadDepthMeters?: number
+  maxRiserHeightMeters?: number | null
+  minTreadDepthMeters?: number | null
   movingWalkwayFamilyName: string
   path: string
-  stairTypeId?: number
+  stairTypeId?: number | null
   updateExistingOnChange: boolean
 }
 
@@ -1740,8 +1884,8 @@ export interface VerticalImportVoidPreviewItem {
   id: string
   levelName: string
   reason: string
-  sourceFlightId?: string
-  sourceShaftId?: string
+  sourceFlightId?: string | null
+  sourceShaftId?: string | null
   warningKeys: string[]
   warnings: string[]
 }
@@ -1754,7 +1898,16 @@ export interface VerticalImportWarningItem {
   severity: string
 }
 
+export interface WindowEmptyRequest {
+}
+
+export interface WindowResizeRequest {
+  direction: string
+}
+
 export interface RpcMethods {
+  'bootstrapSync.inspect': { request: BootstrapSyncRequest; response: BootstrapSyncInspectResponse }
+  'bootstrapSync.run': { request: BootstrapSyncRequest; response: BootstrapSyncRunResponse }
   'cesium.export.getState': { request: CesiumExportStateRequest; response: CesiumExportStateResponse }
   'cesium.export.run': { request: CesiumExportRunRequest; response: JobStarted }
   'cesium.push': { request: CesiumPushRequest; response: JobStarted }
@@ -1816,8 +1969,13 @@ export interface RpcMethods {
   'mesh.getOverlay': { request: MeshOverlayRequest; response: MeshOverlayResponse }
   'osm.importBuildings': { request: OsmBuildingsImportRequest; response: JobStarted }
   'plateau.areaLocation': { request: PlateauAreaLocationRequest; response: PlateauAreaLocationResponse }
+  'plateau.ckanCatalog': { request: PlateauCkanCatalogRequest; response: JobStarted }
+  'plateau.ckanDownload': { request: PlateauCkanDownloadRequest; response: JobStarted }
+  'plateau.ckanDownloadCheck': { request: PlateauCkanDownloadCheckRequest; response: PlateauCkanDownloadCheckResponse }
+  'plateau.ckanResources': { request: PlateauCkanResourcesRequest; response: PlateauCkanResourcesResponse }
   'plateau.exportContext': { request: PlateauContextExportRequest; response: JobStarted }
   'plateau.exportContext.prepare': { request: PlateauContextExportRequest; response: JobStarted }
+  'plateau.importGround': { request: PlateauGroundImportRequest; response: JobStarted }
   'plateau.importTiles': { request: PlateauImportRequest; response: JobStarted }
   'plateau.onlineCatalog': { request: PlateauOnlineCatalogRequest; response: JobStarted }
   'plateau.onlineGrids': { request: PlateauOnlineGridsRequest; response: JobStarted }
@@ -1838,7 +1996,11 @@ export interface RpcMethods {
   'verticalImport.apply': { request: VerticalImportPlanRequest; response: VerticalImportApplyResponse }
   'verticalImport.inspect': { request: VerticalImportInspectRequest; response: VerticalImportInspectResponse }
   'verticalImport.preview': { request: VerticalImportPlanRequest; response: VerticalImportPreviewResponse }
+  'window.close': { request: WindowEmptyRequest; response: void }
+  'window.maximize': { request: WindowEmptyRequest; response: void }
+  'window.minimize': { request: WindowEmptyRequest; response: void }
   'window.navigate': { request: NavigateRequest; response: void }
+  'window.resize': { request: WindowResizeRequest; response: void }
 }
 
 export interface RpcEvents {

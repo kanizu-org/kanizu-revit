@@ -1,8 +1,8 @@
 export interface PlateauAreaSearchCandidate {
   code?: string
   hasBuildings?: boolean
-  latitude?: number
-  longitude?: number
+  latitude?: number | null
+  longitude?: number | null
   searchTokens?: string
 }
 

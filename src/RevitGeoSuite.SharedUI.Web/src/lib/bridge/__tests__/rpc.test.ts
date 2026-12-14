@@ -1,5 +1,21 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import type { RpcEnvelope } from '../rpc'
+import type {
+  BootstrapSyncInspectResponse,
+  BootstrapSyncRequest,
+  BootstrapSyncRunResponse,
+  JobStarted,
+  PlateauCkanCatalogRequest,
+  PlateauCkanDownloadCheckRequest,
+  PlateauCkanDownloadCheckResponse,
+  PlateauCkanDownloadRequest,
+  PlateauCkanResourcesRequest,
+  PlateauCkanResourcesResponse,
+  PlateauGroundImportRequest,
+  RpcMethods,
+  WindowEmptyRequest,
+  WindowResizeRequest
+} from '../contracts.generated'
 
 type MessageHandler = (event: MessageEvent) => void
 
@@ -261,5 +277,37 @@ describe('rpc bridge', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('typed RpcMethods cover window, plateau CKAN/ground, and bootstrapSync contracts', async () => {
+    const { request } = await import('../rpc')
+
+    // Compile-time assertions on generated RpcMethods signatures (verified by tsc and svelte-check).
+    type AssertEqual<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : never
+    const _checks: [
+      AssertEqual<RpcMethods['window.close'], { request: WindowEmptyRequest; response: void }>,
+      AssertEqual<RpcMethods['window.minimize'], { request: WindowEmptyRequest; response: void }>,
+      AssertEqual<RpcMethods['window.maximize'], { request: WindowEmptyRequest; response: void }>,
+      AssertEqual<RpcMethods['window.resize'], { request: WindowResizeRequest; response: void }>,
+      AssertEqual<RpcMethods['plateau.ckanCatalog'], { request: PlateauCkanCatalogRequest; response: JobStarted }>,
+      AssertEqual<RpcMethods['plateau.ckanResources'], { request: PlateauCkanResourcesRequest; response: PlateauCkanResourcesResponse }>,
+      AssertEqual<RpcMethods['plateau.ckanDownloadCheck'], { request: PlateauCkanDownloadCheckRequest; response: PlateauCkanDownloadCheckResponse }>,
+      AssertEqual<RpcMethods['plateau.ckanDownload'], { request: PlateauCkanDownloadRequest; response: JobStarted }>,
+      AssertEqual<RpcMethods['plateau.importGround'], { request: PlateauGroundImportRequest; response: JobStarted }>,
+      AssertEqual<RpcMethods['bootstrapSync.inspect'], { request: BootstrapSyncRequest; response: BootstrapSyncInspectResponse }>,
+      AssertEqual<RpcMethods['bootstrapSync.run'], { request: BootstrapSyncRequest; response: BootstrapSyncRunResponse }>,
+      AssertEqual<BootstrapSyncInspectResponse['anchorRevision'], number | null | undefined>,
+      AssertEqual<BootstrapSyncInspectResponse['stationNameJa'], string | null | undefined>,
+      AssertEqual<BootstrapSyncRunResponse['failureReason'], string | null | undefined>,
+      AssertEqual<'echo' extends keyof RpcMethods ? true : false, false>
+    ] = [true, true, true, true, true, true, true, true, true, true, true, true, true, true, true]
+    expect(_checks).toHaveLength(15)
+
+    const p = request('window.resize', { direction: 'bottom-right' })
+    const sent = postedMessages[0] as RpcEnvelope
+    expect(sent.method).toBe('window.resize')
+    expect(sent.payload).toEqual({ direction: 'bottom-right' })
+    simulateResponse({ kind: 'res', id: sent.id, method: 'window.resize', payload: null })
+    await expect(p).resolves.toBeNull()
   })
 })

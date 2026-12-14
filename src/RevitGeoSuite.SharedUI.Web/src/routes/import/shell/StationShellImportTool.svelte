@@ -213,7 +213,7 @@
   function resolveWallTypeSelection(
     preserve: boolean,
     prevValue: string,
-    defaultId: number | undefined,
+    defaultId: number | null | undefined,
     available: ShellImportTypeOption[]
   ): string {
     if (preserve && prevValue && available.some((wt) => String(wt.id) === prevValue)) {
