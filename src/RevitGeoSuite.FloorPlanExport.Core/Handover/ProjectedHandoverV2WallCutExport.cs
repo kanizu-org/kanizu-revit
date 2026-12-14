@@ -68,20 +68,19 @@ public static class ProjectedHandoverV2WallCutExport
         Math.Abs(wallLevelElevationFeet - exportLevelElevationFeet) <= LevelToleranceFeet;
 
     /// <summary>
-    /// The cuts to export, each element once and in element order. A cut whose sync key a door of the same export
-    /// also carries is left out, so one opening never makes two features.
+    /// The cuts to export, each element once and in element order. Only an emitted door from the same owner and
+    /// with the same sync key takes precedence over a cut.
     /// </summary>
     public static IReadOnlyList<T> Select<T>(
         IEnumerable<T> cuts,
         Func<T, long> elementId,
-        Func<T, string?> linkKey,
-        ISet<string> doorLinkKeys)
+        Func<T, (string Owner, string Key)?> identity,
+        ISet<(string Owner, string Key)> emittedDoors)
     {
         SortedDictionary<long, T> chosen = new();
         foreach (T cut in cuts)
         {
-            string? key = linkKey(cut);
-            if (key is not null && doorLinkKeys.Contains(key.Trim()))
+            if (emittedDoors.Count > 0 && identity(cut) is { } key && emittedDoors.Contains(key))
             {
                 continue;
             }

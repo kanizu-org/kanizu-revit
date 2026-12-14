@@ -139,7 +139,7 @@ public sealed class ViewExportContextProvider
                     columns: CollectColumnsInView(view.Id, zoneCatalog, overrides, clipRegion),
                     nonParametricStairs: CollectNonParametricStairsForLevel(view, level, clipRegion, hostVerticalIndex, viewVisibility),
                     verticalFallbackGeometryViewFactory: verticalFallbackFactory,
-                    wallCuts: CollectKanizuWallCutsForLevel(level, clipRegion, hostVerticalIndex, viewVisibility, openingInstances)));
+                    wallCuts: CollectKanizuWallCutsForLevel(level, clipRegion, hostVerticalIndex, viewVisibility)));
         }
 
         return contexts;
@@ -252,25 +252,23 @@ public sealed class ViewExportContextProvider
     }
 
     /// <summary>
-    /// The wall cuts a v2 handover sync built for hosted openings on this level (build mode <c>HostedWallCut</c>), so
-    /// the export keeps them as openings. Other wall cuts are not openings. Phase, design option, workset and hidden
-    /// elements follow the view, for the cut and its wall; the wall-opening category does not, as for slab openings.
+    /// A v2 handover can use a rectangular wall cut in place of a hosted door. Respect view filters on both
+    /// the wall and the cut. Hiding the opening symbol category alone still allows the passage to be exported.
     /// </summary>
     private static List<Opening> CollectKanizuWallCutsForLevel(
         Level level,
         ClipRegion2D? clipRegion,
         DocumentVerticalIndex hostIndex,
-        ViewVisibilityFilterState viewVisibility,
-        IReadOnlyList<FamilyInstance> openingInstances)
+        ViewVisibilityFilterState viewVisibility)
     {
-        return SelectKanizuWallCuts(
-            hostIndex.KanizuWallCuts.Where(cut =>
+        return hostIndex.KanizuWallCuts
+            .Where(cut =>
                 cut.Host is Wall wall &&
                 wall.LevelId == level.Id &&
                 viewVisibility.IsHostElementVisible(cut, checkCategoryVisibility: false) &&
-                viewVisibility.IsHostElementVisible(wall, checkCategoryVisibility: false) &&
-                IsElementInClipRegion(cut, clipRegion)),
-            openingInstances);
+                viewVisibility.IsHostElementVisible(wall, checkCategoryVisibility: true) &&
+                IsElementInClipRegion(cut, clipRegion))
+            .ToList();
     }
 
     private static List<Opening> CollectKanizuWallCutsInLink(
@@ -279,40 +277,20 @@ public sealed class ViewExportContextProvider
         Level hostLevel,
         ClipRegion2D? clipRegion,
         ViewVisibilityFilterState viewVisibility,
-        ElementId? linkedPhaseId,
-        IReadOnlyList<FamilyInstance> linkedOpeningInstances)
+        ElementId? linkedPhaseId)
     {
-        return SelectKanizuWallCuts(
-            linkedIndex.KanizuWallCuts.Where(cut =>
+        return linkedIndex.KanizuWallCuts
+            .Where(cut =>
                 cut.Host is Wall wall &&
                 wall.Document.GetElement(wall.LevelId) is Level wallLevel &&
                 ProjectedHandoverV2WallCutExport.IsOnLevel(
                     linkTransform.OfPoint(new XYZ(0d, 0d, wallLevel.ProjectElevation)).Z,
                     hostLevel.ProjectElevation) &&
                 viewVisibility.IsLinkedElementVisible(cut, linkedPhaseId, checkCategoryVisibility: false) &&
-                viewVisibility.IsLinkedElementVisible(wall, linkedPhaseId, checkCategoryVisibility: false) &&
-                IsLinkedElementInClipRegion(cut, linkTransform, clipRegion)),
-            linkedOpeningInstances);
-    }
-
-    private static List<Opening> SelectKanizuWallCuts(IEnumerable<Opening> cuts, IReadOnlyList<FamilyInstance> openingInstances)
-    {
-        HashSet<string> doorLinkKeys = new(StringComparer.Ordinal);
-        foreach (FamilyInstance door in openingInstances)
-        {
-            if (KanizuElementOwnershipStorage.TryRead(door, out _, out string? doorKey) && !string.IsNullOrWhiteSpace(doorKey))
-            {
-                doorLinkKeys.Add(doorKey!.Trim());
-            }
-        }
-
-        return ProjectedHandoverV2WallCutExport
-            .Select(cuts, cut => cut.Id.Value, ReadOwnershipKey, doorLinkKeys)
+                viewVisibility.IsLinkedElementVisible(wall, linkedPhaseId, checkCategoryVisibility: true) &&
+                IsLinkedElementInClipRegion(cut, linkTransform, clipRegion))
             .ToList();
     }
-
-    private static string? ReadOwnershipKey(Element element) =>
-        KanizuElementOwnershipStorage.TryRead(element, out _, out string? linkKey) ? linkKey : null;
 
     private static bool IsKanizuWallCut(Opening opening) =>
         opening.Host is Wall &&
@@ -600,7 +578,7 @@ public sealed class ViewExportContextProvider
                             ? CollectNonParametricStairsInLink(linkedIndex, linkTransform, hostLevel, clipRegion, viewVisibility, linkedPhaseId)
                             : new List<Element>(),
                         isLinkVisible
-                            ? CollectKanizuWallCutsInLink(linkedIndex, linkTransform, hostLevel, clipRegion, viewVisibility, linkedPhaseId, linkedOpeningInstances)
+                            ? CollectKanizuWallCutsInLink(linkedIndex, linkTransform, hostLevel, clipRegion, viewVisibility, linkedPhaseId)
                             : new List<Opening>()));
             }
             catch (Exception ex)
@@ -1576,7 +1554,7 @@ public sealed class ViewExportContextProvider
                 return false;
             }
 
-            if (checkCategoryVisibility && IsHiddenByViewFilters(element, isLinked: false))
+            if ((checkCategoryVisibility || element is Opening { Host: Wall }) && IsHiddenByViewFilters(element, isLinked: false))
             {
                 return false;
             }
@@ -1642,7 +1620,7 @@ public sealed class ViewExportContextProvider
                 return false;
             }
 
-            if (checkCategoryVisibility && IsHiddenByViewFilters(element, isLinked: true))
+            if ((checkCategoryVisibility || element is Opening { Host: Wall }) && IsHiddenByViewFilters(element, isLinked: true))
             {
                 return false;
             }

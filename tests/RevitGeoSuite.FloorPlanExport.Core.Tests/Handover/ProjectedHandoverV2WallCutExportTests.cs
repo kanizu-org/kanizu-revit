@@ -87,7 +87,7 @@ public sealed class ProjectedHandoverV2WallCutExportTests
     }
 
     [Fact]
-    public void ExportsEachCutOnceAndNeverBesideADoorWithTheSameKey()
+    public void ExportsEachCutOnceUnlessItsOwnerAlreadyEmittedTheDoor()
     {
         var cuts = new[]
         {
@@ -98,7 +98,13 @@ public sealed class ProjectedHandoverV2WallCutExportTests
         };
 
         IReadOnlyList<(long Id, string Key)> chosen = ProjectedHandoverV2WallCutExport.Select(
-            cuts, c => c.Id, c => c.Key, new HashSet<string>(StringComparer.Ordinal) { "s:door-c" });
+            cuts, c => c.Id, c => (ProjectedHandoverV2Planner.ShellOwnerApplicationId, c.Key),
+            new HashSet<(string, string)>
+            {
+                (ProjectedHandoverV2Planner.ShellOwnerApplicationId, "s:door-c"),
+                (ProjectedHandoverV2Planner.VerticalOwnerApplicationId, "s:door-b"),
+                ("Kanizu.ShellImport", "s:door-a"),
+            });
 
         Assert.Equal(new long[] { 10, 12 }, chosen.Select(c => c.Id).ToArray());
     }

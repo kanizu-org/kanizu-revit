@@ -13,6 +13,7 @@ using RevitGeoSuite.FloorPlanExport.Core.Schema;
 using RevitGeoSuite.FloorPlanExport.Core.Standards;
 using RevitGeoSuite.FloorPlanExport.Core.Utilities;
 using RevitGeoSuite.FloorPlanExport.Export;
+using RevitGeoSuite.RevitInterop.Storage;
 using RevitGeoSuite.Verticals.Adapters;
 using RevitGeoSuite.Verticals.Attributes;
 using RevitGeoSuite.Verticals.Escalators;
@@ -154,6 +155,8 @@ public sealed class OpeningExtractor
         HashSet<string> seenGeometryKeys = new(StringComparer.Ordinal);
         List<BoundarySegment> snapSegments = BuildSnapSegments(unitFeatures);
 
+        // Collect keys per source and level, after clipping, validation and geometry deduplication.
+        HashSet<(string Owner, string Key)> emittedDoors = new();
         foreach (FamilyInstance opening in openingInstances)
         {
             if (opening == null || RevitShowcaseElementFilter.IsShowcaseElement(opening))
@@ -184,7 +187,7 @@ public sealed class OpeningExtractor
             }
 
             ExportElementMetadata metadata = _metadataProvider.GetElementMetadata(opening, warnings);
-            AddFeature(
+            bool emitted = AddFeature(
                 features,
                 seenGeometryKeys,
                 opening,
@@ -197,9 +200,14 @@ public sealed class OpeningExtractor
                 OpeningFamilyClassifier.GetFamilyName(opening),
                 viewName,
                 warnings);
+            if (emitted && wallCuts is { Count: > 0 } && ReadOwnershipKey(opening) is { } key)
+            {
+                emittedDoors.Add(key);
+            }
         }
 
-        foreach (Opening cut in wallCuts ?? Array.Empty<Opening>())
+        foreach (Opening cut in ProjectedHandoverV2WallCutExport.Select(
+                     wallCuts ?? Array.Empty<Opening>(), cut => cut.Id.Value, ReadOwnershipKey, emittedDoors))
         {
             if (!TryExtractWallCutLine(cut, out LineString2D lineString))
             {
@@ -912,7 +920,18 @@ public sealed class OpeningExtractor
         return true;
     }
 
-    private void AddFeature(
+    private static (string Owner, string Key)? ReadOwnershipKey(Element element)
+    {
+        if (KanizuElementOwnershipStorage.TryRead(element, out string? owner, out string? key) &&
+            ProjectedHandoverV2WallCutExport.IsKanizuWallCut(owner, key))
+        {
+            return (owner!, key!.Trim());
+        }
+
+        return null;
+    }
+
+    private bool AddFeature(
         ICollection<ExportLineString> target,
         ISet<string> seenGeometryKeys,
         Element sourceElement,
@@ -929,7 +948,7 @@ public sealed class OpeningExtractor
         string geometryKey = BuildGeometryKey(lineString);
         if (!seenGeometryKeys.Add(geometryKey))
         {
-            return;
+            return false;
         }
 
         Dictionary<string, object?> attributes = new()
@@ -957,6 +976,7 @@ public sealed class OpeningExtractor
             viewName,
             warnings);
         target.Add(new ExportLineString(lineString, attributes));
+        return true;
     }
 
     private bool TryExtractOpeningLine(FamilyInstance opening, out LineString2D lineString)
