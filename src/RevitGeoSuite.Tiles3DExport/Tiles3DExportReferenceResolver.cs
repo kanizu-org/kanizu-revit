@@ -42,7 +42,7 @@ public sealed class Tiles3DExportReferenceResolver
                     AnchorProjectedCoordinate = currentState.StoredWorkingProjectBasePoint.ProjectedCoordinate!.Value,
                     AnchorLatitude = currentState.StoredWorkingProjectBasePoint.Origin!.Latitude,
                     AnchorLongitude = currentState.StoredWorkingProjectBasePoint.Origin.Longitude,
-                    AnchorElevationMeters = currentState.StoredWorkingProjectBasePoint.Origin.ElevationMeters,
+                    AnchorElevationMeters = LiveSharedElevationMeters(currentState.ProjectBasePoint) ?? currentState.StoredWorkingProjectBasePoint.Origin.ElevationMeters,
                     AnchorXFeet = currentState.ProjectBasePoint.XFeet,
                     AnchorYFeet = currentState.ProjectBasePoint.YFeet,
                     AnchorZFeet = currentState.ProjectBasePoint.ZFeet
@@ -57,7 +57,8 @@ public sealed class Tiles3DExportReferenceResolver
                         currentState.ProjectBasePoint.EstimatedLongitudeDegrees!.Value),
                     info.ProjectCrs);
 
-                double elevationMeters = info.Origin.ElevationMeters + ((currentState.ProjectBasePoint.ZFeet - currentState.SurveyPoint.ZFeet) * FeetToMeters);
+                double elevationMeters = LiveSharedElevationMeters(currentState.ProjectBasePoint)
+                    ?? info.Origin.ElevationMeters + ((currentState.ProjectBasePoint.ZFeet - currentState.SurveyPoint.ZFeet) * FeetToMeters);
                 return new Tiles3DExportReferenceContext
                 {
                     Title = "Revit Project Base Point",
@@ -86,10 +87,20 @@ public sealed class Tiles3DExportReferenceResolver
             AnchorProjectedCoordinate = canonicalProjectedCoordinate,
             AnchorLatitude = info.Origin.Latitude,
             AnchorLongitude = info.Origin.Longitude,
-            AnchorElevationMeters = info.Origin.ElevationMeters,
+            AnchorElevationMeters = LiveSharedElevationMeters(currentState.SurveyPoint) ?? info.Origin.ElevationMeters,
             AnchorXFeet = currentState.SurveyPoint.XFeet,
             AnchorYFeet = currentState.SurveyPoint.YFeet,
             AnchorZFeet = currentState.SurveyPoint.ZFeet
         };
     }
+
+    /// <summary>
+    /// The shared elevation the model has now at the anchor's internal point: the height its levels sit on and the
+    /// one a T.P. answer describes. Saved elevations are kept only when it cannot be read, because a re-anchor
+    /// moves shared heights without rewriting them.
+    /// </summary>
+    private static double? LiveSharedElevationMeters(BasePointSnapshot anchor) =>
+        anchor.SharedElevationFeet is double feet && !double.IsNaN(feet) && !double.IsInfinity(feet)
+            ? feet * FeetToMeters
+            : null;
 }

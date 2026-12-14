@@ -18,6 +18,7 @@ internal static class WebShellHandlerRegistry
         bridge.RegisterHandler(new MeshGetOverlayHandler());
         bridge.RegisterHandler(new ReadinessGetStatusHandler());
         bridge.RegisterHandler(new ProjectGetSnapshotHandler());
+        bridge.RegisterHandler(new ProjectConfirmHeightDatumHandler());
         bridge.RegisterHandler(new GeoreferenceGetCurrentStateHandler());
         bridge.RegisterHandler(new GeoreferenceGetCrsOriginHandler());
         bridge.RegisterHandler(new GeoreferenceGetGridCandidatesHandler());
@@ -94,7 +95,8 @@ internal static class WebShellHandlerRegistry
         bridge.RegisterHandler(new CesiumViewerSettingsGetHandler());
         bridge.RegisterHandler(new CesiumViewerSettingsSaveHandler());
 
-        FloorPlanExportSessionManager floorPlanExport = new(bridge);
+        FloorPlanExportSessionManager floorPlanExport = new(bridge, HostJobLifetime.Instance.SummaryStore);
+        HostJobLifetime.Instance.RegisterWindowSession(jobs, floorPlanExport);
         floorPlanExport.RegisterHandlers(bridge);
     }
 }

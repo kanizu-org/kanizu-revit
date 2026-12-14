@@ -409,6 +409,7 @@ public static class KanizuBootstrapSyncCoordinator
                 surveyPointEastWestMeters: surveyPos is not null ? surveyPos.EastWest * FeetToMeters : double.NaN,
                 surveyPointNorthSouthMeters: surveyPos is not null ? surveyPos.NorthSouth * FeetToMeters : double.NaN,
                 surveyPointElevationMeters: surveyPos is not null ? surveyPos.Elevation * FeetToMeters : double.NaN,
+                surveyPointInternalElevationMeters: surveyPointPos is not null ? surveyPointPos.Z * FeetToMeters : double.NaN,
                 trueNorthAngleRadians: angleRad,
                 out snapshot,
                 out error);
@@ -1931,6 +1932,35 @@ public static class KanizuBootstrapSyncCoordinator
         });
     }
 
+    /// <summary>
+    /// Shared elevation, in metres, of each bound level by manifest level ID, read from
+    /// <see cref="Document.ActiveProjectLocation"/> above the survey point as the live transform is sampled.
+    /// </summary>
+    private static Dictionary<string, double> ReadLevelSharedElevations(
+        Document doc,
+        IEnumerable<PersistedBootstrapLevelBinding> bindings)
+    {
+        ProjectLocation location = doc.ActiveProjectLocation
+            ?? throw new InvalidOperationException("Final state verification failed: ActiveProjectLocation is null, so level shared elevations cannot be read back.");
+        XYZ surveyPoint = BasePoint.GetSurveyPoint(doc)?.Position
+            ?? throw new InvalidOperationException("Final state verification failed: the survey point is missing, so level shared elevations cannot be read back.");
+
+        Dictionary<string, double> sharedByLevelId = new(StringComparer.OrdinalIgnoreCase);
+        foreach (PersistedBootstrapLevelBinding binding in bindings)
+        {
+            if (doc.GetElement(binding.RevitLevelUniqueId) is not Level level)
+            {
+                continue;
+            }
+
+            ProjectPosition position = location.GetProjectPosition(new XYZ(surveyPoint.X, surveyPoint.Y, level.ProjectElevation))
+                ?? throw new InvalidOperationException($"Final state verification failed: no shared position for level '{level.Name}'.");
+            sharedByLevelId[binding.ManifestLevelId] = position.Elevation * FeetToMeters;
+        }
+
+        return sharedByLevelId;
+    }
+
     private static void VerifyFinalDocumentState(
         Document doc,
         KanizuBootstrapSyncPlan plan,
@@ -1987,6 +2017,11 @@ public static class KanizuBootstrapSyncCoordinator
             plan.Levels,
             storedState.LevelBindings ?? new List<PersistedBootstrapLevelBinding>(),
             actualLevels);
+
+        // Every bound level must sit at its manifest T.P. elevation in the live shared frame.
+        KanizuBootstrapSyncPlanner.VerifyLevelSharedElevationReadback(
+            plan.Levels,
+            ReadLevelSharedElevations(doc, storedState.LevelBindings ?? new List<PersistedBootstrapLevelBinding>()));
 
         // Verify no planned CAD link ended up pointing inside the replaceable bootstrap bundle directory B.
         if (KanizuBootstrapDxfPathResolver.IsEqualOrBeneath(plan.DxfOutputDirectory, bootstrapDirectory))

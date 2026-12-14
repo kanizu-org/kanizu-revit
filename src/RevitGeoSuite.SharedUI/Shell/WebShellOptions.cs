@@ -10,7 +10,8 @@ public sealed class WebShellOptions
     public string TitleKey { get; init; } = string.Empty;
     public IntPtr OwnerHandle { get; init; }
     public IReadOnlyList<IRpcHandler> Handlers { get; init; } = Array.Empty<IRpcHandler>();
-    
+    public HostJobSummaryStore? JobSummaryStore { get; init; }
+
     public Action<WebRpcBridge, JobManager>? RegisterHandlers { get; init; }
 }
 

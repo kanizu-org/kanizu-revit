@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Threading;
@@ -28,11 +29,17 @@ public sealed class FloorPlanExportSession : IDisposable
     private readonly IReadOnlyList<ViewPlan> _views;
     private readonly IReadOnlyList<LinkSelectionItem> _availableLinks;
     private readonly Func<ExportDialogResult, Action<ExportProgressUpdate>?, FloorGeoPackageExportResult>? _runExportRequested;
+    private readonly Func<ExportDialogResult, Action<ExportProgressUpdate>?, CancellationToken, Action<string>?, Action?, Task<FloorGeoPackageExportResult>>? _runExportAsyncRequested;
     private readonly Func<ExportProfileScope, string, ExportDialogSettings, ExportProfileScope>? _saveProfileRequested;
     private readonly Action<ExportProfile>? _deleteProfileRequested;
     private readonly Action<ExportDialogSettings>? _saveSettingsRequested;
     private readonly ModelCoordinateInfo? _coordinateInfo;
     private readonly WebRpcBridge _bridge;
+    private readonly HostJobSummaryStore? _jobSummaryStore;
+    private readonly string _documentId;
+    private readonly FloorPlanExportRunCoordinator _runCoordinator;
+    private readonly bool _ownsRunCoordinator;
+    private readonly SynchronizationContext? _uiSyncContext;
     private ExporterSettingsPayload _currentPayload;
     private ExportDialogSettings _baseSettings;
     private List<ExportProfile> _profiles;
@@ -43,6 +50,7 @@ public sealed class FloorPlanExportSession : IDisposable
     private ViewPlan? _currentPreviewView;
     private PreviewInitialStateResponse? _previewState;
     private ExportResultInitialStateResponse? _lastResultPayload;
+    private FloorPlanExportRunOutcome<ExportResultInitialStateResponse>? _lastOutcome;
     private string _lastOutputDirectory = string.Empty;
     private readonly Func<string?>? _rulesSavedStatus;
     private readonly Func<ExportDialogResult, string?>? _stationOverrides;
@@ -62,7 +70,11 @@ public sealed class FloorPlanExportSession : IDisposable
         Func<ExportDialogResult, Action<ExportProgressUpdate>?, FloorGeoPackageExportResult>? runExportRequested = null,
         ModelCoordinateInfo? coordinateInfo = null,
         Func<string?>? rulesSavedStatus = null,
-        Func<ExportDialogResult, string?>? stationOverrides = null)
+        Func<ExportDialogResult, string?>? stationOverrides = null,
+        Func<ExportDialogResult, Action<ExportProgressUpdate>?, CancellationToken, Action<string>?, Action?, Task<FloorGeoPackageExportResult>>? runExportAsyncRequested = null,
+        HostJobSummaryStore? jobSummaryStore = null,
+        string? documentId = null,
+        FloorPlanExportRunCoordinator? runCoordinator = null)
     {
         _rulesSavedStatus = rulesSavedStatus;
         _stationOverrides = stationOverrides;
@@ -75,7 +87,15 @@ public sealed class FloorPlanExportSession : IDisposable
         _saveProfileRequested = saveProfileRequested;
         _deleteProfileRequested = deleteProfileRequested;
         _runExportRequested = runExportRequested;
+        _runExportAsyncRequested = runExportAsyncRequested;
         _coordinateInfo = coordinateInfo;
+        _jobSummaryStore = jobSummaryStore;
+        _documentId = documentId?.Trim() ?? string.Empty;
+        // The shell window shares one coordinator across the sessions it creates, so a run is
+        // reserved before the first Revit callback picks (or replaces) the session.
+        _ownsRunCoordinator = runCoordinator == null;
+        _runCoordinator = runCoordinator ?? new FloorPlanExportRunCoordinator(_jobSummaryStore);
+        _uiSyncContext = SynchronizationContext.Current;
         _schemaProfiles = SchemaProfile.NormalizeProfiles(_baseSettings.SchemaProfiles).Select(profile => profile.Clone()).ToList();
         _validationPolicyProfiles = ValidationPolicyProfile.NormalizeProfiles(_baseSettings.ValidationPolicyProfiles).Select(profile => profile.Clone()).ToList();
         _currentPayload = ToPayload(_baseSettings, selectedProfileName: null);
@@ -87,8 +107,15 @@ public sealed class FloorPlanExportSession : IDisposable
         return ToSettings(_currentPayload);
     }
 
+    public string DocumentId => _documentId;
+
     public void Dispose()
     {
+        if (_ownsRunCoordinator)
+        {
+            _runCoordinator.Dispose();
+        }
+
         _previewController?.DiscardPendingChangesOnClose();
     }
 
@@ -102,6 +129,7 @@ public sealed class FloorPlanExportSession : IDisposable
         bridge.RegisterHandler(new PreviewClearAssignmentHandler(this));
         bridge.RegisterHandler(new PreviewSaveAssignmentsHandler(this));
         bridge.RegisterHandler(new PreviewDiscardAssignmentsHandler(this));
+        bridge.RegisterHandler(new PreviewDiscardOnCloseHandler(this));
         bridge.RegisterHandler(new RunExportHandler(this));
         bridge.RegisterHandler(new ProgressInitialStateHandler(this));
         bridge.RegisterHandler(new ResultInitialStateHandler(this));
@@ -156,6 +184,7 @@ public sealed class FloorPlanExportSession : IDisposable
             SchemaProfiles = _schemaProfiles.Select(profile => new ExporterNamedOption { Name = profile.Name }).ToList(),
             ValidationPolicies = _validationPolicyProfiles.Select(profile => new ExporterNamedOption { Name = profile.Name }).ToList(),
             UnitCategoryOptions = ZoneCatalog.CreateDefault().GetKnownCategories(includeUnspecified: true).ToList(),
+            LatestJobSummary = _jobSummaryStore?.TryGetLatestForDocument(_documentId)?.ToPayload(),
             CrsPresetGroups = CrsPresetCatalog.GetAllGroups()
                 .Select(group => new ExporterCrsPresetGroup
                 {
@@ -635,73 +664,193 @@ public sealed class FloorPlanExportSession : IDisposable
         return _previewController ?? throw new InvalidOperationException("Preview has not been prepared.");
     }
 
-    public ExporterRunResponse RunExport(ExporterSettingsPayload payload)
+    /// <summary>
+    /// Validates and builds the <see cref="ExportDialogResult"/> on Revit's UI thread before
+    /// handing off to <see cref="ExecuteExportWorkAsync"/> so no Revit reads happen off-thread.
+    /// </summary>
+    public (ExportDialogResult? Request, ExporterRunResponse? Failure) PrepareRunOnRevitThread(ExporterSettingsPayload payload)
     {
         string? validationError = Validate(payload);
         if (validationError != null)
         {
-            return new ExporterRunResponse { Success = false, Error = validationError };
+            return (null, new ExporterRunResponse { Success = false, Error = validationError });
         }
 
         Document? document = _views.FirstOrDefault()?.Document;
         int auditErrors = document == null ? 0 : ModelSnapshotReader.AuditErrors(document).Count;
         if (auditErrors > 0 && !payload.AuditErrorsAccepted)
         {
-            return new ExporterRunResponse
+            return (null, new ExporterRunResponse
             {
                 Success = false,
                 Error = $"The GIS audit found {auditErrors} error(s) that make the export come out wrong. Fix them on the GIS standard page, or confirm Export anyway.",
-            };
+            });
         }
 
-        if (_runExportRequested == null)
+        if (_runExportAsyncRequested == null && _runExportRequested == null)
         {
-            return new ExporterRunResponse
+            return (null, new ExporterRunResponse
             {
                 Success = false,
                 Error = "Export is not available in this window.",
-            };
+            });
         }
 
         _currentPayload = ClonePayload(payload);
         ExportDialogResult request = ToResult(_currentPayload);
         _lastOutputDirectory = request.OutputDirectory;
-        _latestProgress = BuildInitialProgress(request.UiLanguage);
-        SendProgressEvent();
+        _saveSettingsRequested?.Invoke(BuildSettings());
+        return (request, null);
+    }
 
-        try
+    public bool IsJapanese => ToSettings(_currentPayload).UiLanguage == UiLanguage.Japanese;
+
+    /// <summary>
+    /// Standalone-window run: reserves the job under <see cref="ExporterSettingsPayload.JobId"/>
+    /// before any work, then prepares and exports inside it.
+    /// </summary>
+    public async Task<ExporterRunResponse> RunExportAsync(ExporterSettingsPayload payload)
+    {
+        FloorPlanExportRunOutcome<ExportResultInitialStateResponse> outcome = await _runCoordinator
+            .RunAsync(
+                _documentId,
+                outputDirectory: null,
+                EmitProgress,
+                ctx =>
+                {
+                    (ExportDialogResult? request, ExporterRunResponse? failure) = PrepareRunOnRevitThread(payload);
+                    if (failure != null || request == null)
+                    {
+                        throw new FloorPlanExportRejectedException(failure?.Error ?? "Export could not start.");
+                    }
+
+                    return ExecuteExportWorkAsync(request, ctx);
+                },
+                isJapanese: IsJapanese,
+                jobId: payload.JobId)
+            .ConfigureAwait(false);
+        return CompleteRun(outcome);
+    }
+
+    /// <summary>Runs a prepared export inside a reserved floor-plan job.</summary>
+    public async Task<FloorPlanExportWorkResult<ExportResultInitialStateResponse>> ExecuteExportWorkAsync(
+        ExportDialogResult request,
+        FloorPlanExportRunContext ctx)
+    {
+        if (request is null)
         {
-            _saveSettingsRequested?.Invoke(BuildSettings());
-            FloorGeoPackageExportResult result = _runExportRequested(request, UpdateProgress);
-            if (request.PostExportActions.LaunchQgis)
+            throw new ArgumentNullException(nameof(request));
+        }
+
+        if (ctx is null)
+        {
+            throw new ArgumentNullException(nameof(ctx));
+        }
+
+        ExecutionProgressPayload initial = BuildInitialProgress(request.UiLanguage);
+        ctx.ReportProgress(initial);
+        string startedAtUtc = initial.StartedAtUtc;
+
+        void HandleProgress(ExportProgressUpdate update)
+        {
+            if (update is null)
             {
-                LaunchQgisProject(result);
+                return;
             }
 
-            _lastResultPayload = WebExportResultPayloadBuilder.Build(result, request.OutputDirectory, request.UiLanguage);
+            int total = Math.Max(1, update.TotalSteps);
+            int completed = Math.Max(0, Math.Min(update.CompletedSteps, total));
+            ctx.ReportProgress(new ExecutionProgressPayload
+            {
+                StatusText = string.IsNullOrWhiteSpace(update.StatusText)
+                    ? "Exporting..."
+                    : update.StatusText,
+                CompletedSteps = completed,
+                TotalSteps = total,
+                IsCancelling = ctx.CancellationToken.IsCancellationRequested,
+                StartedAtUtc = startedAtUtc,
+            });
+        }
 
+        FloorGeoPackageExportResult result;
+        if (_runExportAsyncRequested != null)
+        {
+            result = await _runExportAsyncRequested(
+                request,
+                HandleProgress,
+                ctx.CancellationToken,
+                ctx.NotePartialOutput,
+                ctx.CommitBaseline).ConfigureAwait(false);
+        }
+        else
+        {
+            ctx.CancellationToken.ThrowIfCancellationRequested();
+            result = _runExportRequested!(request, HandleProgress);
+            ctx.MarkCommitted();
+        }
+
+        if (request.PostExportActions.LaunchQgis)
+        {
+            LaunchQgisProject(result);
+        }
+
+        ExportResultInitialStateResponse payload = WebExportResultPayloadBuilder.Build(
+            result,
+            request.OutputDirectory,
+            request.UiLanguage);
+        payload.JobId = ctx.JobId;
+        return new FloorPlanExportWorkResult<ExportResultInitialStateResponse>(
+            payload,
+            warningCount: result.Warnings.Count,
+            outputPath: payload.OutputDirectory,
+            message: payload.Message);
+    }
+
+    /// <summary>
+    /// Keeps the finished run as this window's displayed result and turns it into the run reply.
+    /// A run that did not succeed replaces an earlier success, so the result page and Open folder
+    /// never fall back to an older job.
+    /// </summary>
+    public ExporterRunResponse CompleteRun(FloorPlanExportRunOutcome<ExportResultInitialStateResponse> outcome)
+    {
+        if (outcome.Succeeded && outcome.Value != null)
+        {
+            outcome.Value.JobId = outcome.JobId;
+            _lastResultPayload = outcome.Value;
+            _lastOutcome = null;
+            _jobSummaryStore?.RecordFloorPlanResult(_documentId, outcome.Value);
+        }
+        else
+        {
+            _lastResultPayload = null;
+            _lastOutcome = outcome;
+        }
+
+        return ToRunResponse(outcome);
+    }
+
+    public static ExporterRunResponse ToRunResponse(FloorPlanExportRunOutcome<ExportResultInitialStateResponse> outcome)
+    {
+        if (outcome.Succeeded && outcome.Value != null)
+        {
             return new ExporterRunResponse
             {
                 Success = true,
-                Result = _lastResultPayload,
+                OutputDirectory = outcome.Value.OutputDirectory,
+                JobId = outcome.JobId,
+                Result = outcome.Value,
             };
         }
-        catch (OperationCanceledException)
+
+        return new ExporterRunResponse
         {
-            return new ExporterRunResponse
-            {
-                Success = false,
-                Error = UiLanguageText.Get(request.UiLanguage, "Command.ExportCancelled", "Export was cancelled. Partial output may have been written to the output directory."),
-            };
-        }
-        catch (Exception ex)
-        {
-            return new ExporterRunResponse
-            {
-                Success = false,
-                Error = ex.Message,
-            };
-        }
+            Success = false,
+            Cancelled = outcome.Cancelled,
+            PartialOutput = outcome.HasPartialOutput,
+            OutputDirectory = outcome.OutputPath,
+            JobId = outcome.JobId,
+            Error = outcome.ErrorMessage,
+        };
     }
 
     public ExecutionProgressInitialStateResponse BuildProgressInitialState()
@@ -740,9 +889,49 @@ public sealed class FloorPlanExportSession : IDisposable
 
     public ExportResultInitialStateResponse BuildResultInitialState()
     {
-        return _lastResultPayload ?? new ExportResultInitialStateResponse
+        string language = IsJapanese ? "japanese" : "english";
+        if (_jobSummaryStore != null)
         {
-            Language = ToSettings(_currentPayload).UiLanguage == UiLanguage.Japanese ? "japanese" : "english",
+            ExportResultInitialStateResponse? recovered = _jobSummaryStore.TryGetLatestFloorPlanResult(_documentId);
+            if (recovered != null)
+            {
+                return recovered;
+            }
+
+            HostJobSummary? latestSummary = _jobSummaryStore.TryGetLatestForDocument(
+                _documentId,
+                FloorPlanExportRunCoordinator.FloorPlanJobType);
+            if (latestSummary != null)
+            {
+                string outputDirectory = latestSummary.OutputPath ?? string.Empty;
+                return new ExportResultInitialStateResponse
+                {
+                    JobId = latestSummary.JobId,
+                    Language = language,
+                    Title = latestSummary.Outcome switch
+                    {
+                        HostJobOutcome.Cancelled => "Export Cancelled",
+                        HostJobOutcome.Failed => "Export Failed",
+                        _ => "Export Results",
+                    },
+                    Message = latestSummary.Message ?? $"Last job ({latestSummary.JobType}) ended with status: {latestSummary.Outcome}.",
+                    OutputDirectory = outputDirectory,
+                    CanOpenOutputDirectory = !string.IsNullOrWhiteSpace(outputDirectory) && Directory.Exists(outputDirectory),
+                    Summary = new ExportResultSummaryPayload
+                    {
+                        WarningCount = latestSummary.WarningCount,
+                    },
+                };
+            }
+        }
+        else if (_lastResultPayload != null)
+        {
+            return _lastResultPayload;
+        }
+
+        return new ExportResultInitialStateResponse
+        {
+            Language = language,
             Title = "Export Results",
             Message = "No export has completed in this window.",
             OutputDirectory = _lastOutputDirectory,
@@ -750,44 +939,80 @@ public sealed class FloorPlanExportSession : IDisposable
         };
     }
 
-    public ExecutionActionResponse OpenLastOutputDirectory()
+    /// <summary>
+    /// Opens the folder of the job the page shows: <paramref name="jobId"/> when given, otherwise
+    /// the latest floor-plan job of this document. A cancelled or failed job opens its partial output.
+    /// </summary>
+    public ExecutionActionResponse OpenOutputDirectory(string? jobId)
     {
         UiLanguage language = ToSettings(_currentPayload).UiLanguage;
-        string outputDirectory = _lastResultPayload?.OutputDirectory ?? _lastOutputDirectory;
-        return WebExportResultPayloadBuilder.OpenOutputDirectory(outputDirectory, language);
+        string? outputDirectory = _jobSummaryStore != null
+            ? _jobSummaryStore.TryGetFloorPlanOutputPath(_documentId, jobId)
+            : ResolveLocalOutputDirectory(jobId);
+
+        if (string.IsNullOrWhiteSpace(outputDirectory))
+        {
+            return new ExecutionActionResponse
+            {
+                Success = false,
+                Error = UiLanguageText.Select(
+                    language,
+                    "This export has no output folder to open.",
+                    "このエクスポートには開ける出力フォルダーがありません。"),
+            };
+        }
+
+        return WebExportResultPayloadBuilder.OpenOutputDirectory(outputDirectory!, language);
     }
 
-    private void UpdateProgress(ExportProgressUpdate update)
+    private string? ResolveLocalOutputDirectory(string? jobId)
     {
-        if (update is null)
+        bool any = string.IsNullOrWhiteSpace(jobId);
+        if (_lastResultPayload != null && (any || string.Equals(_lastResultPayload.JobId, jobId, StringComparison.Ordinal)))
+        {
+            return _lastResultPayload.OutputDirectory;
+        }
+
+        if (_lastOutcome != null && (any || string.Equals(_lastOutcome.JobId, jobId, StringComparison.Ordinal)))
+        {
+            return _lastOutcome.OutputPath;
+        }
+
+        return null;
+    }
+
+    /// <summary>Publishes run progress from the coordinator to the page.</summary>
+    public void EmitProgress(ExecutionProgressPayload progress) => SetAndEmitProgress(progress);
+
+    private void SetAndEmitProgress(ExecutionProgressPayload progress)
+    {
+        if (progress is null)
         {
             return;
         }
 
-        int total = Math.Max(1, update.TotalSteps);
-        int completed = Math.Max(0, Math.Min(update.CompletedSteps, total));
-        _latestProgress = new ExecutionProgressPayload
-        {
-            StatusText = string.IsNullOrWhiteSpace(update.StatusText)
-                ? "Exporting..."
-                : update.StatusText,
-            CompletedSteps = completed,
-            TotalSteps = total,
-            IsCancelling = false,
-            StartedAtUtc = string.IsNullOrWhiteSpace(_latestProgress.StartedAtUtc)
-                ? DateTimeOffset.UtcNow.ToString("O")
-                : _latestProgress.StartedAtUtc,
-        };
-
-        SendProgressEvent();
-        PumpWindow();
+        _latestProgress = progress;
+        SendProgressEvent(progress);
     }
 
-    private void SendProgressEvent()
+    private void SendProgressEvent(ExecutionProgressPayload progress)
     {
         void Send()
         {
-            _bridge.SendEvent("floorplan.execution.progress.updated", _latestProgress);
+            try
+            {
+                _bridge.SendEvent("floorplan.execution.progress.updated", progress);
+            }
+            catch
+            {
+                // Keep WebView2 delivery failures from surfacing as unhandled Revit exceptions.
+            }
+        }
+
+        if (_uiSyncContext != null && SynchronizationContext.Current != _uiSyncContext)
+        {
+            _uiSyncContext.Post(_ => Send(), null);
+            return;
         }
 
         Dispatcher? dispatcher = Application.Current?.Dispatcher;
@@ -798,15 +1023,6 @@ public sealed class FloorPlanExportSession : IDisposable
         }
 
         Send();
-    }
-
-    private void PumpWindow()
-    {
-        Dispatcher? dispatcher = Application.Current?.Dispatcher;
-        if (dispatcher != null && !dispatcher.CheckAccess())
-        {
-            dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.Render);
-        }
     }
 
     private static ExecutionProgressPayload BuildInitialProgress(UiLanguage language)
@@ -877,8 +1093,20 @@ public sealed class FloorPlanExportSession : IDisposable
         return BuildInitialState(_currentPayload);
     }
 
-    public void Cancel()
+    /// <summary>Requests cancellation of the active export with this job id. Never touches preview edits.</summary>
+    public bool Cancel(string? jobId) => _runCoordinator.CancelJob(jobId);
+
+    /// <summary>
+    /// Drops unsaved preview assignments when the page closes. Does nothing while an export runs,
+    /// because that export reads the assignments.
+    /// </summary>
+    public void DiscardPreviewOnClose()
     {
+        if (_runCoordinator.HasActiveRun)
+        {
+            return;
+        }
+
         _previewController?.DiscardPendingChangesOnClose();
     }
 
@@ -1107,6 +1335,21 @@ public sealed class FloorPlanExportSession : IDisposable
         public Task<object?> HandleAsync(object? payload) => Task.FromResult<object?>(_dialog.DiscardPreviewAssignments());
     }
 
+    private sealed class PreviewDiscardOnCloseHandler : IRpcHandler
+    {
+        private readonly FloorPlanExportSession _dialog;
+
+        public PreviewDiscardOnCloseHandler(FloorPlanExportSession dialog) => _dialog = dialog;
+
+        public string Method => "floorplan.preview.discardOnClose";
+
+        public Task<object?> HandleAsync(object? payload)
+        {
+            _dialog.DiscardPreviewOnClose();
+            return Task.FromResult<object?>(null);
+        }
+    }
+
     private sealed class RunExportHandler : IRpcHandler
     {
         private readonly FloorPlanExportSession _dialog;
@@ -1115,8 +1358,8 @@ public sealed class FloorPlanExportSession : IDisposable
 
         public string Method => "floorplan.run";
 
-        public Task<object?> HandleAsync(object? payload) =>
-            Task.FromResult<object?>(_dialog.RunExport(PayloadReader.Read<ExporterSettingsPayload>(payload)));
+        public async Task<object?> HandleAsync(object? payload) =>
+            await _dialog.RunExportAsync(PayloadReader.Read<ExporterSettingsPayload>(payload)).ConfigureAwait(false);
     }
 
     private sealed class ProgressInitialStateHandler : IRpcHandler
@@ -1149,7 +1392,8 @@ public sealed class FloorPlanExportSession : IDisposable
 
         public string Method => "floorplan.execution.result.openOutputFolder";
 
-        public Task<object?> HandleAsync(object? payload) => Task.FromResult<object?>(_dialog.OpenLastOutputDirectory());
+        public Task<object?> HandleAsync(object? payload) =>
+            Task.FromResult<object?>(_dialog.OpenOutputDirectory(PayloadReader.Read<ExecutionOpenOutputFolderRequest>(payload).JobId));
     }
 
     private sealed class SaveProfileHandler : IRpcHandler
@@ -1186,7 +1430,8 @@ public sealed class FloorPlanExportSession : IDisposable
 
         public Task<object?> HandleAsync(object? payload)
         {
-            _dialog.Cancel();
+            FloorPlanCancelRequest request = PayloadReader.Read<FloorPlanCancelRequest>(payload);
+            _dialog.Cancel(request.JobId);
             return Task.FromResult<object?>(null);
         }
     }

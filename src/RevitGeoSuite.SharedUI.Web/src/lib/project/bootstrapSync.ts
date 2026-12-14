@@ -38,7 +38,8 @@ let generation = 0
 let pendingId: string | null = null
 let applying = false
 
-function sameOptions(a: BootstrapSyncOptions, b: BootstrapSyncOptions): boolean {
+/** Whether two sets of options ask Revit for the same sync. */
+export function sameOptions(a: BootstrapSyncOptions, b: BootstrapSyncOptions): boolean {
   // All options are scalars. Property order and omitted optional values are immaterial.
   const keys = new Set([...Object.keys(a), ...Object.keys(b)] as (keyof BootstrapSyncOptions)[])
   return [...keys].every(key => a[key] === b[key])
@@ -68,8 +69,15 @@ export function isReviewCurrent(review: BootstrapReview | null | undefined): boo
   return !!review && review.planId === pendingId && hasProject(shown) && shown.documentId === review.documentId && shown.revision === review.revision
 }
 
-/** Inspects the manifest against the current project. Read-only; supersedes any earlier review. */
-export async function reviewBootstrapSync(options: BootstrapSyncOptions): Promise<ReviewOutcome<BootstrapReview>> {
+/**
+ * Inspects the manifest against the current project. Read-only; supersedes any earlier review.
+ * `chosenFor` is the project state the options were chosen for, given when they only make sense
+ * for that state (an authorization does). If the project has moved on, nothing is inspected.
+ */
+export async function reviewBootstrapSync(
+  options: BootstrapSyncOptions,
+  chosenFor?: { documentId: string; revision: number }
+): Promise<ReviewOutcome<BootstrapReview>> {
   // A new inspection on the host expires the plan queued for application.
   if (applying) return { kind: 'superseded' }
   const mine = ++generation
@@ -78,6 +86,7 @@ export async function reviewBootstrapSync(options: BootstrapSyncOptions): Promis
   const snapshot = await refreshProjectSnapshot()
   if (mine !== generation) return { kind: 'superseded' }
   if (!hasProject(snapshot)) return refused('BOOTSTRAP_DOCUMENT_CHANGED')
+  if (chosenFor && (snapshot.documentId !== chosenFor.documentId || snapshot.revision !== chosenFor.revision)) return refused('BOOTSTRAP_REVIEW_STALE')
 
   try {
     const plan = await request('bootstrapSync.inspect', {

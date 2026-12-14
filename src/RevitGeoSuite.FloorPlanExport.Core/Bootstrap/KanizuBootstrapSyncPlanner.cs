@@ -96,6 +96,7 @@ public static class KanizuBootstrapSyncPlanner
         double surveyPointEastWestMeters,
         double surveyPointNorthSouthMeters,
         double surveyPointElevationMeters,
+        double surveyPointInternalElevationMeters,
         double trueNorthAngleRadians,
         out SampledSharedCoordinateTransformSnapshot? snapshot,
         out string? error)
@@ -136,6 +137,7 @@ public static class KanizuBootstrapSyncPlanner
             SurveyPointEastWestMeters = surveyPointEastWestMeters,
             SurveyPointNorthSouthMeters = surveyPointNorthSouthMeters,
             SurveyPointElevationMeters = surveyPointElevationMeters,
+            SurveyPointInternalElevationMeters = surveyPointInternalElevationMeters,
             TrueNorthAngleRadians = trueNorthAngleRadians,
         };
 
@@ -168,6 +170,11 @@ public static class KanizuBootstrapSyncPlanner
         CheckFinite(snapshot.SurveyPointEastWestMeters, nameof(snapshot.SurveyPointEastWestMeters), invalid);
         CheckFinite(snapshot.SurveyPointNorthSouthMeters, nameof(snapshot.SurveyPointNorthSouthMeters), invalid);
         CheckFinite(snapshot.SurveyPointElevationMeters, nameof(snapshot.SurveyPointElevationMeters), invalid);
+        if (snapshot.SurveyPointInternalElevationMeters.HasValue)
+        {
+            CheckFinite(snapshot.SurveyPointInternalElevationMeters.Value, nameof(snapshot.SurveyPointInternalElevationMeters), invalid);
+        }
+
         CheckFinite(snapshot.TrueNorthAngleRadians, nameof(snapshot.TrueNorthAngleRadians), invalid);
         CheckFinite(snapshot.SiteLatitudeDeg, nameof(snapshot.SiteLatitudeDeg), invalid);
         CheckFinite(snapshot.SiteLongitudeDeg, nameof(snapshot.SiteLongitudeDeg), invalid);
@@ -276,8 +283,8 @@ public static class KanizuBootstrapSyncPlanner
         List<BootstrapAuthorizationRequirement> requirements = new();
 
         ValidateProjectIdentityAndModelId(manifest, effectiveOptions, existingDocument, requirements);
-        EvaluateCoordinateAndDriftGuards(manifest, effectiveOptions, existingDocument, requirements, out _);
-        MatchAndValidateLevels(manifest, effectiveOptions, existingDocument, requirements);
+        BootstrapCoordinateSetupPlan coordinatePlan = EvaluateCoordinateAndDriftGuards(manifest, effectiveOptions, existingDocument, requirements, out _);
+        MatchAndValidateLevels(manifest, coordinatePlan, effectiveOptions, existingDocument, requirements);
 
         return Array.AsReadOnly(requirements.ToArray());
     }
@@ -488,6 +495,8 @@ public static class KanizuBootstrapSyncPlanner
     /// preserves the ORIGINAL persisted adopted anchor and sampled transform baseline verbatim so sub-tolerance
     /// drifts (e.g. 0.4 mm + 0.4 mm) can never creep past the 0.5 mm guard undetected.
     /// Updates the baseline ONLY on initial adoption or an explicitly authorized re-anchor / CRS update.
+    /// A preserved baseline persisted before the survey point's internal Z was recorded gets only that value from
+    /// the live sample: this sync placed its levels on that Z, so the next sync must see a later vertical move.
     /// </summary>
     public static (AdoptedBootstrapAnchorSnapshot AdoptedAnchor, SampledSharedCoordinateTransformSnapshot AdoptedTransform)
         ResolveNextPersistedBaseline(
@@ -509,12 +518,13 @@ public static class KanizuBootstrapSyncPlanner
                 throw new KanizuBootstrapPreflightException("BS-DRIFT-SAMPLE-FAILED", anchorErr!);
             }
 
-            if (!TryValidateTransformSnapshot(existingSyncState.AdoptedTransform, "persisted adopted transform", out string? transformErr))
+            SampledSharedCoordinateTransformSnapshot preserved = PreserveTransform(existingSyncState.AdoptedTransform, currentLiveTransform);
+            if (!TryValidateTransformSnapshot(preserved, "persisted adopted transform", out string? transformErr))
             {
                 throw new KanizuBootstrapPreflightException("BS-DRIFT-SAMPLE-FAILED", transformErr!);
             }
 
-            return (CloneAnchor(existingSyncState.AdoptedAnchor), CloneTransform(existingSyncState.AdoptedTransform));
+            return (CloneAnchor(existingSyncState.AdoptedAnchor), preserved);
         }
 
         if (coordPlan.Action == BootstrapCoordinateAction.SkipUnchangedAdoptedFrame)
@@ -530,7 +540,7 @@ public static class KanizuBootstrapSyncPlanner
 
             SampledSharedCoordinateTransformSnapshot preservedOrInitialTransform =
                 existingSyncState?.AdoptedTransform is not null
-                    ? CloneTransform(existingSyncState.AdoptedTransform)
+                    ? PreserveTransform(existingSyncState.AdoptedTransform, currentLiveTransform)
                     : currentLiveTransform is not null
                         ? CloneTransform(currentLiveTransform)
                         : throw new KanizuBootstrapPreflightException(
@@ -602,6 +612,15 @@ public static class KanizuBootstrapSyncPlanner
             TrueNorthAngleDeg = src.TrueNorthAngleDeg,
         };
 
+    private static SampledSharedCoordinateTransformSnapshot PreserveTransform(
+        SampledSharedCoordinateTransformSnapshot persisted,
+        SampledSharedCoordinateTransformSnapshot? live)
+    {
+        SampledSharedCoordinateTransformSnapshot preserved = CloneTransform(persisted);
+        preserved.SurveyPointInternalElevationMeters ??= live?.SurveyPointInternalElevationMeters;
+        return preserved;
+    }
+
     private static SampledSharedCoordinateTransformSnapshot CloneTransform(SampledSharedCoordinateTransformSnapshot src) =>
         new()
         {
@@ -612,6 +631,7 @@ public static class KanizuBootstrapSyncPlanner
             SurveyPointEastWestMeters = src.SurveyPointEastWestMeters,
             SurveyPointNorthSouthMeters = src.SurveyPointNorthSouthMeters,
             SurveyPointElevationMeters = src.SurveyPointElevationMeters,
+            SurveyPointInternalElevationMeters = src.SurveyPointInternalElevationMeters,
             TrueNorthAngleRadians = src.TrueNorthAngleRadians,
         };
 
@@ -736,6 +756,7 @@ public static class KanizuBootstrapSyncPlanner
             out List<string> coordWarnings);
         List<BootstrapLevelSyncItem> levelPlans = MatchAndValidateLevels(
             manifest,
+            coordinatePlan,
             effectiveOptions,
             existingDocument,
             requirements);
@@ -1343,8 +1364,17 @@ public static class KanizuBootstrapSyncPlanner
             }
         }
 
+        // Step 2 writes the anchor at the survey point, or keeps the live frame when the adopted frame is unchanged.
+        // Levels are planned against that same point, wherever it sits in internal Z.
+        SampledSharedCoordinateTransformSnapshot? live = existingDocument?.LiveTransform;
+        double surveyPointSharedElevation = action == BootstrapCoordinateAction.SkipUnchangedAdoptedFrame && live is not null
+            ? live.SurveyPointElevationMeters
+            : anchor.ElevationTpM;
+
         return new BootstrapCoordinateSetupPlan
         {
+            SurveyPointInternalElevationMeters = live?.SurveyPointInternalElevationMeters ?? 0.0d,
+            SurveyPointSharedElevationMeters = surveyPointSharedElevation,
             Action = action,
             ProjectEpsg = crs.ProjectEpsg,
             VerticalDatumEpsg = effectiveVerticalDatum,
@@ -1359,6 +1389,55 @@ public static class KanizuBootstrapSyncPlanner
             ElevationTpMeters = anchor.ElevationTpM,
             TrueNorthAngleDeg = anchor.TrueNorthAngleDeg,
         };
+    }
+
+    /// <summary>
+    /// Fails unless every planned level reads back at its manifest T.P. elevation in the live shared frame, within
+    /// <see cref="AnchorProjectedToleranceMeters"/>, the tolerance the planner keeps an adopted elevation within.
+    /// <paramref name="sharedElevationMetersByLevelId"/> holds the shared elevation of each bound level by manifest level ID.
+    /// </summary>
+    public static void VerifyLevelSharedElevationReadback(
+        IReadOnlyList<BootstrapLevelSyncItem> plannedLevels,
+        IReadOnlyDictionary<string, double> sharedElevationMetersByLevelId)
+    {
+        if (plannedLevels is null)
+        {
+            throw new ArgumentNullException(nameof(plannedLevels));
+        }
+
+        if (sharedElevationMetersByLevelId is null)
+        {
+            throw new ArgumentNullException(nameof(sharedElevationMetersByLevelId));
+        }
+
+        List<string> failures = new();
+        foreach (BootstrapLevelSyncItem item in plannedLevels)
+        {
+            if (!sharedElevationMetersByLevelId.TryGetValue(item.LevelId, out double shared))
+            {
+                failures.Add($"'{item.Name}' ({item.LevelId}) has no bound Revit level to read back");
+                continue;
+            }
+
+            double delta = shared - item.ElevationTpMeters;
+            if (!IsFinite(delta) || Math.Abs(delta) > AnchorProjectedToleranceMeters)
+            {
+                failures.Add(string.Format(
+                    CultureInfo.InvariantCulture,
+                    "'{0}' ({1}) is at {2:F4} m T.P., expected {3:F4} m",
+                    item.Name,
+                    item.LevelId,
+                    shared,
+                    item.ElevationTpMeters));
+            }
+        }
+
+        if (failures.Count > 0)
+        {
+            throw new InvalidOperationException(
+                "Final state verification failed: level shared elevation readback differs from the manifest: "
+                + string.Join("; ", failures) + ".");
+        }
     }
 
     /// <summary>
@@ -1421,6 +1500,16 @@ public static class KanizuBootstrapSyncPlanner
         if (!IsFinite(dZ) || dZ > AnchorProjectedToleranceMeters)
         {
             diffs.Add(string.Format(CultureInfo.InvariantCulture, "dZ={0:F6} m (> {1} m)", dZ, AnchorProjectedToleranceMeters));
+        }
+
+        // Transforms persisted before the survey point's internal Z was recorded carry no value to compare.
+        if (persisted.SurveyPointInternalElevationMeters.HasValue && live.SurveyPointInternalElevationMeters.HasValue)
+        {
+            double dLocalZ = Math.Abs(live.SurveyPointInternalElevationMeters.Value - persisted.SurveyPointInternalElevationMeters.Value);
+            if (!IsFinite(dLocalZ) || dLocalZ > AnchorProjectedToleranceMeters)
+            {
+                diffs.Add(string.Format(CultureInfo.InvariantCulture, "survey point internal dZ={0:F6} m (> {1} m)", dLocalZ, AnchorProjectedToleranceMeters));
+            }
         }
 
         double dAngle = WrappedAngleDifferenceRadians(live.TrueNorthAngleRadians, persisted.TrueNorthAngleRadians);
@@ -1541,11 +1630,11 @@ public static class KanizuBootstrapSyncPlanner
     /// </summary>
     private static List<BootstrapLevelSyncItem> MatchAndValidateLevels(
         KanizuBootstrapManifest manifest,
+        BootstrapCoordinateSetupPlan coordinatePlan,
         KanizuBootstrapSyncOptions options,
         KanizuBootstrapExistingDocumentState? existingDocument,
         List<BootstrapAuthorizationRequirement> requirements)
     {
-        double anchorElevationTp = manifest.Anchor!.ElevationTpM;
         IReadOnlyList<ExistingBootstrapLevelSnapshot> existingLevels =
             existingDocument?.ExistingLevels ?? new List<ExistingBootstrapLevelSnapshot>();
         IReadOnlyList<PersistedBootstrapLevelBinding> persistedBindings =
@@ -1761,7 +1850,7 @@ public static class KanizuBootstrapSyncPlanner
             }
 
             KanizuBootstrapLevel level = sortedLevels[i];
-            double internalElevationMeters = level.ElevationTpM - anchorElevationTp;
+            double internalElevationMeters = coordinatePlan.ToInternalElevationMeters(level.ElevationTpM);
             List<ExistingBootstrapLevelSnapshot> byElev = existingLevels
                 .Where(e => !claimedExistingElementIds.Contains(e.ElementId)
                     && Math.Abs(e.InternalElevationMeters - internalElevationMeters) <= LevelElevationMatchToleranceMeters)
@@ -1794,7 +1883,7 @@ public static class KanizuBootstrapSyncPlanner
             KanizuBootstrapLevel level = sortedLevels[i];
             string levelId = level.Id.Trim();
             string levelName = level.Name.Trim();
-            double internalElevationMeters = level.ElevationTpM - anchorElevationTp;
+            double internalElevationMeters = coordinatePlan.ToInternalElevationMeters(level.ElevationTpM);
             IReadOnlyList<string> handoverLabels = level.HandoverLabels is { Count: > 0 }
                 ? Array.AsReadOnly(level.HandoverLabels.ToArray())
                 : Array.Empty<string>();

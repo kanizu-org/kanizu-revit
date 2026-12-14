@@ -2,7 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Text;
+using System.Threading;
+using RevitGeoSuite.FloorPlanExport.Core.Safety;
 using Newtonsoft.Json;
 using RevitGeoSuite.FloorPlanExport.Core.Utilities;
 
@@ -103,6 +104,17 @@ public sealed class ExportBaselineStore
 
     public void Save(string baselineKey, ExportDiagnosticsReport report, ExportPackageManifest manifest, ExportBaselineSnapshot snapshot)
     {
+        Save(baselineKey, report, manifest, snapshot, CancellationToken.None, null);
+    }
+
+    public void Save(
+        string baselineKey,
+        ExportDiagnosticsReport report,
+        ExportPackageManifest manifest,
+        ExportBaselineSnapshot snapshot,
+        CancellationToken cancellationToken,
+        Action? commit)
+    {
         if (report == null)
         {
             throw new ArgumentNullException(nameof(report));
@@ -123,9 +135,53 @@ public sealed class ExportBaselineStore
         string diagnosticsPath = Path.Combine(_rootDirectory, $"{sanitized}-diagnostics.json");
         string manifestPath = Path.Combine(_rootDirectory, $"{sanitized}-manifest.json");
         string snapshotPath = Path.Combine(_rootDirectory, $"{sanitized}-snapshot.json");
-        File.WriteAllText(diagnosticsPath, JsonConvert.SerializeObject(report, JsonSettings), new UTF8Encoding(false));
-        File.WriteAllText(manifestPath, JsonConvert.SerializeObject(manifest, JsonSettings), new UTF8Encoding(false));
-        File.WriteAllText(snapshotPath, JsonConvert.SerializeObject(snapshot, JsonSettings), new UTF8Encoding(false));
+        // Keep backups until all three files are installed and the host has
+        // stopped accepting cancellation for this job.
+        using var diagnostics = new StandaloneSidecarTransaction(diagnosticsPath);
+        using var package = new StandaloneSidecarTransaction(manifestPath);
+        using var baseline = new StandaloneSidecarTransaction(snapshotPath);
+        try
+        {
+            SaveFile(diagnostics, report);
+            SaveFile(package, manifest);
+            SaveFile(baseline, snapshot);
+            cancellationToken.ThrowIfCancellationRequested();
+            commit?.Invoke();
+        }
+        catch (Exception failure)
+        {
+            var errors = new List<Exception> { failure };
+            foreach (var file in new[] { baseline, package, diagnostics })
+            {
+                try
+                {
+                    file.Rollback();
+                }
+                catch (Exception rollbackError)
+                {
+                    errors.Add(rollbackError);
+                }
+            }
+
+            if (errors.Count > 1)
+            {
+                throw new AggregateException("The previous export baseline could not be fully restored.", errors);
+            }
+
+            throw;
+        }
+
+        diagnostics.Complete();
+        package.Complete();
+        baseline.Complete();
+
+        void SaveFile(StandaloneSidecarTransaction file, object data)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            string json = JsonConvert.SerializeObject(data, JsonSettings);
+            cancellationToken.ThrowIfCancellationRequested();
+            file.Apply(json);
+        }
     }
 
     private static string SanitizeKey(string baselineKey)

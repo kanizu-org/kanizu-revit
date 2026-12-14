@@ -43,6 +43,7 @@ public sealed class RpcRegistryDriftTests
         "PreviewClearAssignmentHandler",
         "PreviewSaveAssignmentsHandler",
         "PreviewDiscardAssignmentsHandler",
+        "PreviewDiscardOnCloseHandler",
         "RunExportHandler",
         "ProgressInitialStateHandler",
         "ResultInitialStateHandler",
@@ -456,13 +457,15 @@ public sealed class RpcRegistryDriftTests
         Assert.Equal(
             new[]
             {
-                "crsEpsg", "documentId", "lastOutcome", "modelId", "revision", "state", "station",
-                "templateStatus", "title", "verticalDatumEpsg",
+                "crsEpsg", "documentId", "heightDatumAnswer", "heightDatumFrame", "heightDatumStale",
+                "lastOutcome", "modelId", "revision", "state", "station", "templateStatus", "title", "verticalDatumEpsg",
             },
             emptySnapshotJson.Properties().Select(p => p.Name).OrderBy(n => n, StringComparer.Ordinal).ToArray());
         Assert.Equal("none", emptySnapshotJson.Value<string>("state"));
         Assert.Equal(JTokenType.Null, emptySnapshotJson["documentId"]!.Type);
         Assert.Equal(JTokenType.Null, emptySnapshotJson["lastOutcome"]!.Type);
+        Assert.Equal(JTokenType.Null, emptySnapshotJson["heightDatumAnswer"]!.Type);
+        Assert.Equal(JTokenType.Null, emptySnapshotJson["heightDatumStale"]!.Type);
 
         JObject changedJson = JObject.Parse(JsonConvert.SerializeObject(new ProjectChangedEvent { DocumentId = "d1", Revision = 4 }, wireSettings));
         Assert.Equal(new[] { "documentId", "revision" }, changedJson.Properties().Select(p => p.Name).OrderBy(n => n, StringComparer.Ordinal).ToArray());

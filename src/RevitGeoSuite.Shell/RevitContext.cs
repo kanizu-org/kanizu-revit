@@ -1,9 +1,9 @@
 using System;
-using System.Collections.Concurrent;
 using System.Threading;
 using System.Threading.Tasks;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.UI;
+using RevitGeoSuite.Core.Threading;
 
 namespace RevitGeoSuite.Shell;
 
@@ -18,12 +18,14 @@ public sealed class RevitContext
     private static RevitContext? instance;
 
     private readonly ExternalEvent externalEvent;
-    private readonly WorkQueueHandler handler;
+    private readonly HostCallbackQueue<UIApplication> queue;
 
     private RevitContext()
     {
-        handler = new WorkQueueHandler();
+        var handler = new WorkQueueHandler();
         externalEvent = ExternalEvent.Create(handler);
+        queue = new HostCallbackQueue<UIApplication>(RequestTurn);
+        handler.Queue = queue;
     }
 
     /// <summary>The initialized instance. Call <see cref="Initialize"/> from OnStartup first.</summary>
@@ -43,44 +45,79 @@ public sealed class RevitContext
     /// <summary>Runs <paramref name="work"/> on the Revit API thread and returns its result.</summary>
     public Task<T> InvokeAsync<T>(Func<UIApplication, T> work)
     {
+        return InvokeAsync(work, CancellationToken.None);
+    }
+
+    /// <summary>
+    /// Runs <paramref name="work"/> on the Revit API thread and returns its result, guarding queued
+    /// callbacks against stale cancellation so work cancelled before Revit dequeues it never runs.
+    /// </summary>
+    public Task<T> InvokeAsync<T>(Func<UIApplication, T> work, CancellationToken cancellationToken)
+    {
         if (work == null) throw new ArgumentNullException(nameof(work));
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return Task.FromCanceled<T>(cancellationToken);
+        }
 
         var tcs = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
         int cancelled = 0;
-        handler.Enqueue(app =>
-        {
-            if (Volatile.Read(ref cancelled) != 0)
+        CancellationTokenRegistration registration = cancellationToken.CanBeCanceled
+            ? cancellationToken.Register(() =>
             {
-                return;
-            }
+                Interlocked.Exchange(ref cancelled, 1);
+                tcs.TrySetCanceled(cancellationToken);
+            })
+            : default;
 
-            try { tcs.TrySetResult(work(app)); }
-            catch (Exception ex) { tcs.TrySetException(ex); }
-        });
-
-        ExternalEventRequest raiseResult = externalEvent.Raise();
-        if (raiseResult != ExternalEventRequest.Accepted && raiseResult != ExternalEventRequest.Pending)
+        bool scheduled = queue.Enqueue(app =>
         {
-            Interlocked.Exchange(ref cancelled, 1);
-            tcs.TrySetException(new InvalidOperationException(
-                $"Revit could not schedule the operation ({raiseResult}). Close any active Revit dialog or command and try again."));
+            using (registration)
+            {
+                if (Volatile.Read(ref cancelled) != 0 || cancellationToken.IsCancellationRequested)
+                {
+                    tcs.TrySetCanceled(cancellationToken);
+                    return;
+                }
+
+                try { tcs.TrySetResult(work(app)); }
+                catch (OperationCanceledException oce)
+                {
+                    tcs.TrySetCanceled(oce.CancellationToken.CanBeCanceled ? oce.CancellationToken : cancellationToken);
+                }
+                catch (Exception ex) { tcs.TrySetException(ex); }
+            }
+        },
+        abandon: Fail);
+
+        if (!scheduled)
+        {
+            Fail(new InvalidOperationException(
+                "Revit could not schedule the operation. Close any active Revit dialog or command and try again."));
         }
 
         return tcs.Task;
+
+        void Fail(Exception error)
+        {
+            Interlocked.Exchange(ref cancelled, 1);
+            registration.Dispose();
+            tcs.TrySetException(error);
+        }
     }
 
     /// <summary>Runs <paramref name="work"/> on the Revit API thread (no return value).</summary>
-    public Task InvokeAsync(Action<UIApplication> work)
+    public Task InvokeAsync(Action<UIApplication> work, CancellationToken cancellationToken = default)
     {
         if (work == null) throw new ArgumentNullException(nameof(work));
-        return InvokeAsync<object?>(app => { work(app); return null; });
+        return InvokeAsync<object?>(app => { work(app); return null; }, cancellationToken);
     }
 
     /// <summary>
     /// Runs <paramref name="work"/> on the API thread against the *current* active document,
     /// throwing a clean error when there is no active document.
     /// </summary>
-    public Task<T> InvokeWithDocumentAsync<T>(Func<Document, T> work)
+    public Task<T> InvokeWithDocumentAsync<T>(Func<Document, T> work, CancellationToken cancellationToken = default)
     {
         if (work == null) throw new ArgumentNullException(nameof(work));
         return InvokeAsync(app =>
@@ -91,7 +128,7 @@ public sealed class RevitContext
                 throw new InvalidOperationException("No active Revit document.");
             }
             return work(doc);
-        });
+        }, cancellationToken);
     }
 
     /// <summary>
@@ -102,7 +139,8 @@ public sealed class RevitContext
         string? expectedDocumentId,
         string operationDescription,
         Func<Document, T> work,
-        Document? expectedDocument = null)
+        Document? expectedDocument = null,
+        CancellationToken cancellationToken = default)
     {
         if (work == null) throw new ArgumentNullException(nameof(work));
         return InvokeWithDocumentAsync(doc =>
@@ -117,24 +155,23 @@ public sealed class RevitContext
 
             DocumentIdentity.EnsureMatches(doc, expectedDocumentId, operationDescription);
             return work(doc);
-        });
+        }, cancellationToken);
+    }
+
+    private bool RequestTurn()
+    {
+        ExternalEventRequest raiseResult = externalEvent.Raise();
+        return raiseResult == ExternalEventRequest.Accepted || raiseResult == ExternalEventRequest.Pending;
     }
 
     private sealed class WorkQueueHandler : IExternalEventHandler
     {
-        private readonly ConcurrentQueue<Action<UIApplication>> queue = new();
+        public HostCallbackQueue<UIApplication>? Queue { get; set; }
 
-        public void Enqueue(Action<UIApplication> work) => queue.Enqueue(work);
-
-        public void Execute(UIApplication app)
-        {
-            while (queue.TryDequeue(out var work))
-            {
-                // Each work item already captures its own try/catch around the caller's TCS,
-                // so one failure can't starve the rest of the queue.
-                work(app);
-            }
-        }
+        // Each work item already captures its own try/catch around the caller's TCS, so one
+        // failure can't starve the rest of the queue. A turn runs only the work queued before it
+        // began; see HostCallbackQueue.
+        public void Execute(UIApplication app) => Queue?.RunTurn(app);
 
         public string GetName() => "RevitGeoSuite.RevitContext";
     }

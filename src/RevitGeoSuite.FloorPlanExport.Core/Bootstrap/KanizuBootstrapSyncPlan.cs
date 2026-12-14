@@ -146,6 +146,14 @@ public sealed class SampledSharedCoordinateTransformSnapshot
 
     public double SurveyPointElevationMeters { get; set; }
 
+    /// <summary>
+    /// The survey point's internal Revit Z (<c>BasePoint.GetSurveyPoint(doc).Position.Z</c>) in metres. Placement
+    /// writes <c>anchor.elevationTpM</c> at the survey point, so a level's shared elevation is
+    /// <c>SurveyPointElevationMeters + (ProjectElevation - SurveyPointInternalElevationMeters)</c>.
+    /// <c>null</c> only in transforms persisted before it was recorded.
+    /// </summary>
+    public double? SurveyPointInternalElevationMeters { get; set; }
+
     public double TrueNorthAngleRadians { get; set; }
 }
 
@@ -369,6 +377,19 @@ public sealed class BootstrapCoordinateSetupPlan
     public double ElevationTpMeters { get; set; }
 
     public double TrueNorthAngleDeg { get; set; }
+
+    /// <summary>Internal Revit Z of the survey point, where step 2 writes or keeps the anchor, in metres.</summary>
+    public double SurveyPointInternalElevationMeters { get; set; }
+
+    /// <summary>
+    /// Shared (T.P.) elevation at the survey point once step 2 has run: <see cref="ElevationTpMeters"/> when the
+    /// placement is written, the live value when an unchanged adopted frame is kept.
+    /// </summary>
+    public double SurveyPointSharedElevationMeters { get; set; }
+
+    /// <summary>Internal Revit <c>ProjectElevation</c>, in metres, that has shared elevation <paramref name="elevationTpMeters"/> after step 2.</summary>
+    public double ToInternalElevationMeters(double elevationTpMeters) =>
+        elevationTpMeters - SurveyPointSharedElevationMeters + SurveyPointInternalElevationMeters;
 }
 
 /// <summary>Step 3: One ordered station level create/match + FloorPlan view plan.</summary>
@@ -383,7 +404,10 @@ public sealed class BootstrapLevelSyncItem
     /// <summary>Orthometric Tokyo Peil elevation from <c>kanizu-bootstrap.json</c>.</summary>
     public double ElevationTpMeters { get; set; }
 
-    /// <summary>Elevation relative to <c>anchor.elevationTpM</c> (Revit internal <c>ProjectElevation</c> in metres).</summary>
+    /// <summary>
+    /// Revit internal <c>ProjectElevation</c> in metres that puts the level at <see cref="ElevationTpMeters"/>
+    /// (<see cref="BootstrapCoordinateSetupPlan.ToInternalElevationMeters"/>).
+    /// </summary>
     public double InternalElevationMeters { get; set; }
 
     public double? FloorHeightMeters { get; set; }

@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using Autodesk.Revit.DB;
 using RevitGeoSuite.Core.ProjectMetadata;
+using RevitGeoSuite.FloorPlanExport.Core;
 using RevitGeoSuite.FloorPlanExport.Core.Coordinates;
 using RevitGeoSuite.FloorPlanExport.Core.Models;
 using RevitGeoSuite.FloorPlanExport.Core.Standards;
@@ -340,7 +341,7 @@ public sealed class GisModelSettings
             .Select(level => new
             {
                 Level = level,
-                LevelId = ReadString(level, GisSharedParameters.LevelId),
+                LevelId = SharedParameterManager.ReadLevelId(level) ?? string.Empty,
             })
             .Where(entry => entry.LevelId.Length > 0 || exportedLevelIds.Contains(entry.Level.Id.Value))
             .OrderBy(entry => entry.Level.ProjectElevation)

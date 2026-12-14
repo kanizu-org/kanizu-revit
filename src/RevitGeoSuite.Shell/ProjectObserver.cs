@@ -9,6 +9,7 @@ using RevitGeoSuite.Core.Storage;
 using RevitGeoSuite.FloorPlanExport.Core.Bootstrap;
 using RevitGeoSuite.FloorPlanExport.Export;
 using RevitGeoSuite.RevitInterop;
+using RevitGeoSuite.RevitInterop.GeoPlacement;
 using RevitGeoSuite.RevitInterop.Storage;
 using RevitGeoSuite.SharedUI.Web.Contracts;
 
@@ -171,6 +172,10 @@ internal sealed class ProjectObserver
             outcomes.TryGetValue(documentId, out outcome);
         }
 
+        HeightDatumStatus height = HeightDatumStatus.Evaluate(
+            info?.HeightDatumVerification,
+            Try(() => HeightDatumFrameReader.Read(document, info), "placement"));
+
         string? stationId = Blank(sync?.StationId);
         return new ProjectSnapshotResponse
         {
@@ -183,7 +188,12 @@ internal sealed class ProjectObserver
             CrsEpsg = Positive(info?.ProjectCrs?.EpsgCode),
             VerticalDatumEpsg = Positive(info?.VerticalDatumEpsg),
             TemplateStatus = template,
-            LastOutcome = ProjectOutcome.WithLastSync(outcome, sync?.LastSyncedAtUtc),
+            LastOutcome = ProjectOutcome.WithLatestJob(
+                ProjectOutcome.WithLastSync(outcome, sync?.LastSyncedAtUtc),
+                HostJobLifetime.Instance.TryGetLatestSummaryPayload(documentId)),
+            HeightDatumAnswer = height.Answer,
+            HeightDatumFrame = height.Frame,
+            HeightDatumStale = height.Stale,
         };
     }
 

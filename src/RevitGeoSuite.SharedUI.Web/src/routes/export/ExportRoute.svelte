@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { datumAnswer, type DatumAnswer } from './heightDatum'
   import { on, request } from '$lib/bridge/rpc'
   import { startJob } from '$lib/bridge/jobs'
   import type {
@@ -109,8 +108,6 @@
   let cesiumPush = $state(true)
   let cesiumLod = $state('fine')
   let cesiumPreciseCrs = $state(true)
-  // '' until the model's survey point question is answered; then 'TP' or 'notTp'.
-  let cesiumHeightDatum = $state<DatumAnswer>('')
   let cesiumKeepVersions = $state(false)
   let cesiumRunning = $state(false)
   let cesiumProgress = $state<any>(null)
@@ -128,11 +125,8 @@
 
   async function loadCesiumState() {
     const token = ++cesiumStateToken
-    // Clear the previous model's state immediately so its survey point answer never stays
-    // selected while getState is in flight or if getState fails. Keep cesiumResult and
-    // cesiumError intact so a finished export's outcome stays visible across document.changed.
+    // Drop the previous document key while loading. Keep the outcome of a finished export.
     cesiumState = null
-    cesiumHeightDatum = ''
     try {
       const state = await request<CesiumExportStateResponse>('cesium.export.getState', {})
       if (token !== cesiumStateToken || !cesiumOpen) return
@@ -146,7 +140,6 @@
         cesiumOutputFolder = state.lastOutputFolder
       }
       cesiumViewerUrl = state.viewerUrl
-      cesiumHeightDatum = datumAnswer(state.lastHeightDatum)
       cesiumKeepVersions = state.lastKeepVersions
     } catch (err: any) {
       if (token !== cesiumStateToken || !cesiumOpen) return
@@ -192,7 +185,7 @@
     }
   }
 
-  async function runCesiumExport() {
+  async function runCesiumExport(heightDatum: 'TP' | 'unknown') {
     if (!cesiumOutputFolder.trim()) {
       cesiumError = $t('Export.Cesium.FolderRequired', 'Choose an output folder for the package')
       return
@@ -201,8 +194,7 @@
       cesiumError = $t('Export.Cesium.ProfileRequired', 'Choose a floor-plan export profile')
       return
     }
-    // Export stays disabled until the model's state is loaded and the question is answered.
-    if (!cesiumHeightDatum || !cesiumState) return
+    if (!cesiumState) return
 
     cesiumRunning = true
     cesiumError = null
@@ -218,7 +210,7 @@
       scope: 'whole',
       lod: cesiumLod,
       preciseCrs: cesiumPreciseCrs,
-      heightDatum: cesiumHeightDatum,
+      heightDatum,
       keepVersions: cesiumKeepVersions,
       selectedLinkUniqueIds: []
     }, {
@@ -249,11 +241,10 @@
     if (format === 'tiles3d') {
       void loadTiles3dExportOptions()
     }
-    // The Cesium dialog's survey point answer and document key belong to the active model.
+    // The Cesium dialog's document key belongs to the active model.
     return on('document.changed', () => {
       if (!cesiumOpen) {
         cesiumState = null
-        cesiumHeightDatum = ''
         return
       }
       if (cesiumRunning) {
@@ -915,7 +906,6 @@
 <CesiumModal
   bind:open={cesiumOpen}
   {cesiumError}
-  bind:cesiumHeightDatum
   bind:cesiumKeepVersions
   bind:cesiumLod
   bind:cesiumOutputFolder

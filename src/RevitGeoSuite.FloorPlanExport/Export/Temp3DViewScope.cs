@@ -415,9 +415,14 @@ public sealed class Temp3DViewScope : IDisposable
 
     private void DisposeCreatedViews(IReadOnlyCollection<View3D> views)
     {
-        if (views.Count == 0 || _document.IsReadOnly)
+        if (!views.Any(view => view != null && view.IsValidObject))
         {
             return;
+        }
+
+        if (_document.IsReadOnly)
+        {
+            throw new InvalidOperationException("Cannot remove temporary export views from a read-only model.");
         }
 
         if (_document.IsModifiable)
@@ -426,22 +431,22 @@ public sealed class Temp3DViewScope : IDisposable
             return;
         }
 
-        Transaction? transaction = null;
+        using Transaction transaction = new Transaction(_document, "RevitGeoSuite FloorPlanExport - delete temp 3D export views");
+        TransactionFailures failures = TransactionFailures.Attach(transaction);
         try
         {
-            transaction = new Transaction(_document, "RevitGeoSuite FloorPlanExport - delete temp 3D export views");
-            TransactionFailures.Attach(transaction);
-            transaction.Start();
+            if (transaction.Start() != TransactionStatus.Started)
+            {
+                throw new InvalidOperationException("Could not start temporary export view cleanup.");
+            }
+
             DeleteViewsDirectly(views);
-            transaction.Commit();
+            failures.Commit(transaction);
         }
         catch
         {
             RollbackIfOpen(transaction);
-        }
-        finally
-        {
-            transaction?.Dispose();
+            throw;
         }
     }
 
@@ -449,15 +454,13 @@ public sealed class Temp3DViewScope : IDisposable
     {
         foreach (View3D view in views)
         {
-            try
+            if (view != null && view.IsValidObject)
             {
-                if (view != null && view.IsValidObject)
+                var id = view.Id;
+                if (!_document.Delete(id).Contains(id))
                 {
-                    _document.Delete(view.Id);
+                    throw new InvalidOperationException("Revit did not remove a temporary export view.");
                 }
-            }
-            catch
-            {
             }
         }
     }

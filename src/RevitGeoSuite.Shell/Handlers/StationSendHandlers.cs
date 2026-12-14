@@ -16,6 +16,7 @@ using RevitGeoSuite.FloorPlanExport.Export;
 using RevitGeoSuite.FloorPlanExport.UI;
 using RevitGeoSuite.Georeference;
 using RevitGeoSuite.RevitInterop;
+using RevitGeoSuite.RevitInterop.GeoPlacement;
 using RevitGeoSuite.RevitInterop.Storage;
 using RevitGeoSuite.SharedUI.Localization;
 using RevitGeoSuite.SharedUI.Shell;
@@ -41,6 +42,7 @@ public sealed class StationSendStateHandler : IRpcHandler
         {
             GeoProjectInfo? info = new GeoProjectInfoStorage().Load(new RevitDocumentHandle(document));
             return (
+                LinkStamp: StationSendLink.Capture(DocumentIdentity.Create(document), info),
                 Remembered: info?.GisStationFolder?.Trim() ?? string.Empty,
                 ModelId: info?.ModelId,
                 DocumentKey: DocumentProjectKeyBuilder.Create(document),
@@ -60,6 +62,7 @@ public sealed class StationSendStateHandler : IRpcHandler
             StationFolder = folder,
             ProfileName = profileName,
             DocumentKey = model.DocumentKey,
+            LinkStamp = model.LinkStamp,
             FolderKind = folder.Length == 0 ? string.Empty : StationSend.KindName(CesiumStationFolder.Classify(folder)),
             LastSentFromAnotherFile = last is not null && last.DocumentKey.Length > 0
                 && !string.Equals(last.DocumentKey, model.DocumentKey, StringComparison.Ordinal),
@@ -101,34 +104,30 @@ public sealed class StationSendRunHandler : IRpcHandler
         }
 
         // One send at a time: a second ribbon click or a reload mid-send must not start another.
-        if (Interlocked.CompareExchange(ref running, 1, 0) != 0)
+        // The job manager frees the slot when the job ends, also when it is cancelled before it runs.
+        string? jobId = jobs.StartExclusive(
+            SendSlot,
+            new JobStartOptions
+            {
+                JobType = "station.send",
+                SummarizeResult = result => result is StationSendRunResponse resp
+                    ? new JobResultSummaryInfo
+                    {
+                        WarningCount = resp.Warnings?.Length ?? 0,
+                        OutputPath = resp.VersionFolder,
+                    }
+                    : new JobResultSummaryInfo(),
+            },
+            async ctx => await SendAsync(stationFolder, request.DocumentKey ?? string.Empty, request.LinkStamp, ctx).ConfigureAwait(false));
+        if (jobId == null)
         {
             throw new InvalidOperationException(Text("Send.Error.Busy"));
         }
 
-        try
-        {
-            string jobId = jobs.Start(async (ct, progress) =>
-            {
-                try
-                {
-                    return (object?)await SendAsync(stationFolder, request.DocumentKey ?? string.Empty, ct, progress).ConfigureAwait(false);
-                }
-                finally
-                {
-                    Interlocked.Exchange(ref running, 0);
-                }
-            });
-            return new JobStarted { JobId = jobId };
-        }
-        catch
-        {
-            Interlocked.Exchange(ref running, 0);
-            throw;
-        }
+        return new JobStarted { JobId = jobId };
     }
 
-    private static int running;
+    private static readonly ExclusiveJobSlot SendSlot = new();
 
     private static string Text(string key) => UiLocalizer.Instance.Get(key);
 
@@ -152,7 +151,7 @@ public sealed class StationSendRunHandler : IRpcHandler
         {
             var restoreWarnings = new List<string>();
             bool restored = await RevitContext.Instance
-                .InvokeWithDocumentAsync(document => StationSend.Restore(document, bound, documentKey, previous, restoreWarnings))
+                .InvokeWithDocumentAsync(document => StationSend.Restore(document, bound, documentKey, previous, attempted, restoreWarnings))
                 .ConfigureAwait(false);
             return restored ? null : string.Format(message, shown, string.Join(" ", restoreWarnings));
         }
@@ -162,8 +161,10 @@ public sealed class StationSendRunHandler : IRpcHandler
         }
     }
 
-    private static async Task<StationSendRunResponse> SendAsync(string stationFolder, string documentKey, CancellationToken ct, IProgress<JobProgress> progress)
+    private static async Task<StationSendRunResponse> SendAsync(string stationFolder, string documentKey, string? linkStamp, JobExecutionContext jobContext)
     {
+        CancellationToken ct = jobContext.CancellationToken;
+        IProgress<JobProgress> progress = jobContext.Progress;
         Stopwatch clock = Stopwatch.StartNew();
         var builder = new CesiumPackageLayoutBuilder();
         CesiumPackageLayout staging = CesiumStationFolder.CreateStagingLayout(stationFolder);
@@ -178,8 +179,13 @@ public sealed class StationSendRunHandler : IRpcHandler
             // the model had; what the export wrote to the new folder's gis-model.json stays.
             // The send stays bound to this Document: every later step on Revit's thread checks it is
             // still the active one by Document.Equals, as well as by its key.
-            (string? before, Document bound) = await RevitContext.Instance
-                .InvokeWithDocumentAsync(document => (StationSend.RememberedFolder(document, documentKey), document))
+            (string? before, string reviewedLink, Document bound) = await RevitContext.Instance
+                .InvokeWithDocumentAsync(document =>
+                {
+                    jobContext.BindDocument(DocumentIdentity.Create(document));
+                    var link = StationSend.ReadLink(document, documentKey, linkStamp);
+                    return (link.Folder, link.Stamp, document);
+                }, ct)
                 .ConfigureAwait(false);
             StationSend.Step step;
             CesiumPackageManifest manifest;
@@ -188,7 +194,7 @@ public sealed class StationSendRunHandler : IRpcHandler
             try
             {
                 step = await RevitContext.Instance
-                    .InvokeWithDocumentAsync(document => StationSend.Run(document, bound, documentKey, stationFolder, staging, attempt, warnings, ct))
+                    .InvokeWithDocumentAsync(document => StationSend.Run(document, bound, documentKey, reviewedLink, stationFolder, staging, attempt, warnings, ct), ct)
                     .ConfigureAwait(false);
 
                 // Closing the shell cancels the job, also after the export's last check. Publishing is
@@ -198,6 +204,7 @@ public sealed class StationSendRunHandler : IRpcHandler
                 manifest = builder.WriteManifest(staging, step.Inputs);
                 ct.ThrowIfCancellationRequested();
                 layout = CesiumStationFolder.Publish(staging, stationFolder, manifest);
+                jobContext.MarkCommitted();
             }
             catch (Exception ex)
             {
@@ -314,10 +321,23 @@ internal static class StationSend
         && string.Equals(DocumentProjectKeyBuilder.Create(document), documentKey, StringComparison.Ordinal);
 
     /// <summary>The station folder the model remembers before this send, after checking it is the page's model.</summary>
-    public static string? RememberedFolder(Document document, string documentKey)
+    public static (string? Folder, string Stamp) ReadLink(Document document, string documentKey, string? expectedStamp)
     {
         RequireDocument(document, documentKey);
-        return new GeoProjectInfoStorage().Load(new RevitDocumentHandle(document))?.GisStationFolder?.Trim();
+        GeoProjectInfo? info = new GeoProjectInfoStorage().Load(new RevitDocumentHandle(document));
+        string stamp = StationSendLink.Capture(DocumentIdentity.Create(document), info);
+        RequireLink(expectedStamp, stamp);
+        return (info?.GisStationFolder?.Trim(), stamp);
+    }
+
+    private static void RequireLink(string? expectedStamp, string actualStamp)
+    {
+        // Older clients have no stamp. Even those sends must keep the same
+        // link between the two Revit callbacks.
+        if (expectedStamp != null && !string.Equals(expectedStamp, actualStamp, StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException(UiLocalizer.Instance.Get("Send.Error.LinkChanged"));
+        }
     }
 
     /// <summary>
@@ -326,12 +346,20 @@ internal static class StationSend
     /// the model's GeoSuite record (not gis-model.json). False, with its warning, when the model is no
     /// longer active or is read-only.
     /// </summary>
-    public static bool Restore(Document document, Document bound, string documentKey, string? folder, List<string> warnings)
+    public static bool Restore(Document document, Document bound, string documentKey, string? folder, string attempted, List<string> warnings)
     {
         if (!IsDocument(document, documentKey, bound))
         {
             warnings.Add(UiLocalizer.Instance.Get("Send.Error.OtherModel"));
             return false;
+        }
+
+        string? current = new GeoProjectInfoStorage().Load(new RevitDocumentHandle(document))?.GisStationFolder;
+        if (!StationSendLink.CanRestore(current, attempted))
+        {
+            // Another operation changed the link after the failed export.
+            // Do not undo that operation when rolling back this send.
+            return true;
         }
 
         var identity = new ModelIdentityService();
@@ -346,13 +374,17 @@ internal static class StationSend
         public bool Recorded;
     }
 
-    public static Step Run(Document document, Document bound, string documentKey, string stationFolder, CesiumPackageLayout staging, Attempt attempt, List<string> warnings, CancellationToken ct)
+    public static Step Run(Document document, Document bound, string documentKey, string reviewedLink, string stationFolder, CesiumPackageLayout staging, Attempt attempt, List<string> warnings, CancellationToken ct)
     {
         RequireDocument(document, documentKey, bound);
 
         var (handle, currentState, info) = ExportHandlerSupport.ReadContext(document);
+        RequireLink(reviewedLink, StationSendLink.Capture(DocumentIdentity.Create(document), info));
         // Resolve first: a model without a georeference fails here, before anything is written.
         var (coordinator, reference, _) = Tiles3DExportSupport.Resolve(document, handle, currentState, info, "whole", null);
+        // The height answer comes from the project and is checked again at the end of this callback, the
+        // last one before publishing. No earlier Cesium export is needed.
+        HeightDatumStatus heightAtSend = Tiles3DExportSupport.HeightDatumFor(document, reference);
 
         // A station with no profile for this model fails before the model gets an id or records it.
         if (ProfileName(stationFolder, DocumentProjectKeyBuilder.Create(document)).Length == 0)
@@ -388,7 +420,7 @@ internal static class StationSend
         Dictionary<string, string> levelIdByUniqueId = new FilteredElementCollector(document)
             .OfClass(typeof(Level))
             .Cast<Level>()
-            .Select(level => (level.UniqueId, LevelId: level.LookupParameter(SharedParameterManager.ImdfLevelIdParameterName)?.AsString()?.Trim()))
+            .Select(level => (level.UniqueId, LevelId: SharedParameterManager.ReadLevelId(level)))
             .Where(level => !string.IsNullOrEmpty(level.UniqueId) && !string.IsNullOrEmpty(level.LevelId))
             .ToDictionary(level => level.UniqueId, level => level.LevelId!, StringComparer.Ordinal);
         IReadOnlyDictionary<string, int> features = GisPackageChanges.FeaturesPerLevel(staging.GisDirectory);
@@ -403,7 +435,6 @@ internal static class StationSend
         }
 
         indexes.Write(staging.TilesDirectory);
-        Tiles3DExportState? tilesState = new Tiles3DExportStateService().Load(handle);
         Tiles3DExportReferenceContext context = indexes.ReferenceContext;
         bool useProjectBasePointControl = currentState.ProjectBasePoint.HasSharedPosition
             && currentState.ProjectBasePoint.HasEstimatedLocation;
@@ -439,6 +470,13 @@ internal static class StationSend
                 geoidOffsetM)
             : null;
 
+        HeightDatumStatus heightAtPublish = HeightDatumFrameReader.Evaluate(document);
+        string heightDatum = HeightDatumExport.Resolve(heightAtSend, heightAtPublish);
+        if (HeightDatumExport.ClaimNotPublished(heightDatum, heightAtPublish))
+        {
+            warnings.Add(UiLocalizer.Instance.Get("HeightDatum.Warning.NotVerified"));
+        }
+
         return new Step
         {
             Gis = gis,
@@ -457,7 +495,7 @@ internal static class StationSend
                 AnchorElevationMeters = context.AnchorElevationMeters,
                 GeoidOffsetMeters = indexes.GeoidHeightOffsetMeters,
                 GeoidModel = indexes.GeoidModel,
-                HeightDatum = tilesState?.LastHeightDatum,
+                HeightDatum = heightDatum,
                 AnchorEasting = context.AnchorProjectedCoordinate.Easting,
                 AnchorNorthing = context.AnchorProjectedCoordinate.Northing,
                 VerticalDatumEpsg = info?.VerticalDatumEpsg,

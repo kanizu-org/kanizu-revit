@@ -8,7 +8,7 @@
   // theme/listener, and i18n fetches localization.getAll.
   import '$lib/ui/theme'
   import '$lib/i18n'
-  import { Sidebar, StatusBar, TitleBar, entryFor, refreshReadiness } from '$lib/shell'
+  import { Sidebar, StatusBar, TitleBar, canonicalRoute, entryFor, refreshReadiness } from '$lib/shell'
   import { Toaster } from '$lib/kit'
   import { t } from '$lib/i18n'
   import WindowResizeGrips from '$lib/ui/WindowResizeGrips.svelte'
@@ -17,13 +17,16 @@
   import ExportRoute from './routes/export/ExportRoute.svelte'
   import FloorPlanExportRoute from './routes/export/FloorPlanExportRoute.svelte'
   import GisStandardRoute from './routes/gis-standard/GisStandardRoute.svelte'
-  import SendRoute from './routes/send/SendRoute.svelte'
+  import ProjectRoute from './routes/project/ProjectRoute.svelte'
+  import SyncRoute from './routes/sync/SyncRoute.svelte'
 
   // The route is driven entirely by the URL hash (e.g. index.html#/import). The shell window sets
   // the initial hash via WebShellOptions.InitialRoute; the rail changes it for in-place navigation.
+  // A moved address (#/send, #/send/now) shows the page that took it over; the page itself reads the
+  // address it was opened with.
   function routeFromHash(): string {
     const hash = window.location.hash.replace(/^#/, '')
-    return hash || '/georeference'
+    return canonicalRoute(hash || '/georeference')
   }
 
   let currentRoute = $state(routeFromHash())
@@ -76,7 +79,13 @@
       return FloorPlanExportRoute
     }
 
+    if (route === '/sync' || route.startsWith('/sync/')) {
+      return SyncRoute
+    }
+
     switch (route) {
+      case '/project':
+        return ProjectRoute
       case '/georeference':
         return GeoreferenceRoute
       case '/gis-standard':
@@ -86,9 +95,6 @@
         return ImportRoute
       case '/export':
         return ExportRoute
-      case '/send':
-      case '/send/now':
-        return SendRoute
       default:
         return GeoreferenceRoute
     }

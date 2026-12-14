@@ -52,6 +52,57 @@ public sealed class GeoProjectInfoStorage : IGeoProjectInfoStore
         handle.Document.ProjectInformation.SetEntity(entity);
     }
 
+    /// <summary>
+    /// Gives the stored record a <see cref="GeoProjectInfo.ModelId"/> when it has none and returns the id.
+    /// Changes nothing else in the stored payload. Needs an open transaction.
+    /// </summary>
+    public string EnsureModelIdInPayload(IDocumentHandle document)
+    {
+        string modelId = string.Empty;
+        PatchPayload(document, payload => GeoProjectInfoPayload.EnsureModelId(payload, Guid.NewGuid, out modelId));
+        return modelId;
+    }
+
+    /// <summary>
+    /// Writes <paramref name="verification"/> into the stored record. Every other value in the payload,
+    /// including values this version does not know, stays as stored. Needs an open transaction.
+    /// </summary>
+    public void SaveHeightDatumVerification(IDocumentHandle document, HeightDatumVerification verification)
+    {
+        if (verification is null)
+        {
+            throw new ArgumentNullException(nameof(verification));
+        }
+
+        PatchPayload(document, payload => GeoProjectInfoPayload.WithHeightDatumVerification(payload, verification));
+    }
+
+    private void PatchPayload(IDocumentHandle document, Func<string, string> patch)
+    {
+        RevitDocumentHandle handle = RequireRevitDocumentHandle(document);
+        RevitExtensibleStorageGuard.EnsureWriteAllowed(handle.Document);
+        if (!handle.Document.IsModifiable)
+        {
+            throw new InvalidOperationException("Changing stored geo project info requires an active Revit transaction.");
+        }
+
+        Schema? schema = Schema.Lookup(SchemaGuid);
+        Entity? entity = schema is null || handle.Document.ProjectInformation is null
+            ? null
+            : handle.Document.ProjectInformation.GetEntity(schema);
+        if (schema is null || entity is null || !entity.IsValid())
+        {
+            throw new InvalidOperationException("The model has no stored georeference.");
+        }
+
+        string payload = patch(entity.Get<string>(schema.GetField(PayloadJsonFieldName)));
+        Entity updated = new Entity(schema);
+        updated.Set(schema.GetField(SchemaVersionFieldName), entity.Get<int>(schema.GetField(SchemaVersionFieldName)));
+        updated.Set(schema.GetField(PayloadTypeFieldName), entity.Get<string>(schema.GetField(PayloadTypeFieldName)));
+        updated.Set(schema.GetField(PayloadJsonFieldName), payload);
+        handle.Document.ProjectInformation!.SetEntity(updated);
+    }
+
     public GeoProjectInfo? Load(IDocumentHandle document)
     {
         RevitDocumentHandle handle = RequireRevitDocumentHandle(document);

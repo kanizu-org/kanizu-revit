@@ -1,17 +1,16 @@
 using System;
 using System.Globalization;
 using System.Linq;
-using System.Text.RegularExpressions;
 using Autodesk.Revit.DB;
 using RevitGeoSuite.FloorPlanExport.Core.Coordinates;
 using RevitGeoSuite.FloorPlanExport.Core.Models;
+using RevitGeoSuite.RevitInterop;
+using RevitGeoSuite.RevitInterop.Storage;
 
 namespace RevitGeoSuite.FloorPlanExport.Core;
 
 public sealed class ModelCoordinateInfoReader
 {
-    private static readonly Regex WktAuthorityRegex = new(@"(?:AUTHORITY\[""EPSG"",""(\d+)""\]|ID\[""EPSG"",\s*(\d+)\s*\])", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-
     public ModelCoordinateInfo Read(Document document)
     {
         if (document is null)
@@ -24,7 +23,11 @@ public sealed class ModelCoordinateInfoReader
         SiteLocation? siteLocation = document.SiteLocation;
         string siteCoordinateSystemId = siteLocation?.GeoCoordinateSystemId?.Trim() ?? string.Empty;
         string siteCoordinateSystemDefinition = siteLocation?.GeoCoordinateSystemDefinition?.Trim() ?? string.Empty;
-        int? resolvedSourceEpsg = TryResolveSourceEpsg(siteCoordinateSystemId, siteCoordinateSystemDefinition);
+        ExportSourceCrs sourceCrs = ExportSourceCrs.Resolve(
+            SiteCrsEpsg.TryResolve(siteCoordinateSystemId, siteCoordinateSystemDefinition),
+            siteCoordinateSystemId.Length > 0 || siteCoordinateSystemDefinition.Length > 0,
+            TryReadSavedProjectEpsg(document));
+        int? resolvedSourceEpsg = sourceCrs.Epsg;
 
         return new ModelCoordinateInfo
         {
@@ -34,7 +37,10 @@ public sealed class ModelCoordinateInfoReader
             SiteCoordinateSystemId = siteCoordinateSystemId,
             SiteCoordinateSystemDefinition = siteCoordinateSystemDefinition,
             ResolvedSourceEpsg = resolvedSourceEpsg,
-            ResolvedSourceLabel = BuildResolvedSourceLabel(siteCoordinateSystemId, resolvedSourceEpsg),
+            SourceCrs = sourceCrs,
+            ResolvedSourceLabel = sourceCrs.Origin == ExportSourceCrsOrigin.SavedProject
+                ? BuildResolvedSourceLabel(siteCoordinateSystemId, resolvedSourceEpsg) + " (saved project CRS)"
+                : BuildResolvedSourceLabel(siteCoordinateSystemId, resolvedSourceEpsg),
             SurveyPointSharedCoordinates = ReadSurveyPointSharedCoordinates(document, location),
         };
     }
@@ -77,23 +83,21 @@ public sealed class ModelCoordinateInfoReader
             angleDegrees);
     }
 
-    private static int? TryResolveSourceEpsg(string siteCoordinateSystemId, string siteCoordinateSystemDefinition)
+    /// <summary>
+    /// The project CRS Kanizu's georeference placement saved in the model. Placement writes shared
+    /// coordinates as this CRS's easting and northing, so it names their CRS when Revit's site does not.
+    /// </summary>
+    private static int? TryReadSavedProjectEpsg(Document document)
     {
-        if (JapanPlaneRectangular.TryResolveEpsg(siteCoordinateSystemId, out int idEpsg))
+        try
         {
-            return idEpsg;
+            int? epsg = new GeoProjectInfoStorage().Load(new RevitDocumentHandle(document))?.ProjectCrs?.EpsgCode;
+            return epsg is > 0 ? epsg : null;
         }
-
-        Match authorityMatch = WktAuthorityRegex.Match(siteCoordinateSystemDefinition ?? string.Empty);
-        for (int i = 1; i < authorityMatch.Groups.Count; i++)
+        catch (Exception)
         {
-            if (authorityMatch.Groups[i].Success && int.TryParse(authorityMatch.Groups[i].Value, out int wktEpsg))
-            {
-                return wktEpsg;
-            }
+            return null;
         }
-
-        return null;
     }
 
     private static string BuildResolvedSourceLabel(string siteCoordinateSystemId, int? resolvedSourceEpsg)

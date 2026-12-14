@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.DB.Architecture;
 using NetTopologySuite.Geometries;
@@ -59,7 +60,30 @@ public sealed class FloorExportDataPreparer
         IReadOnlyList<ViewPlan> selectedViews,
         ExportFeatureType featureTypes,
         IExportMetadataProvider metadataProvider,
-        FloorExportPreparationOptions? options = null)
+        FloorExportPreparationOptions? options = null,
+        CancellationToken cancellationToken = default)
+    {
+        FloorExportViewBatchPreparer batch = BeginPrepareViews(
+            selectedViews,
+            featureTypes,
+            metadataProvider,
+            options,
+            cancellationToken);
+        while (batch.HasMoreViews)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            batch.PrepareNextView(cancellationToken);
+        }
+
+        return batch.Finish(cancellationToken);
+    }
+
+    internal FloorExportViewBatchPreparer BeginPrepareViews(
+        IReadOnlyList<ViewPlan> selectedViews,
+        ExportFeatureType featureTypes,
+        IExportMetadataProvider metadataProvider,
+        FloorExportPreparationOptions? options = null,
+        CancellationToken cancellationToken = default)
     {
         if (selectedViews is null)
         {
@@ -75,6 +99,8 @@ public sealed class FloorExportDataPreparer
         {
             throw new ArgumentException("At least one feature type must be selected.", nameof(featureTypes));
         }
+
+        cancellationToken.ThrowIfCancellationRequested();
 
         ShowcaseExportGuard.ThrowIfAuthoringExportBlocked(
             GisStandardStateReader.ReadModelRoleText(_document),
@@ -117,7 +143,8 @@ public sealed class FloorExportDataPreparer
                 _zoneCatalog,
                 familyCategoryOverrides,
                 acceptedOpeningFamilies,
-                options?.LinkExportOptions);
+                options?.LinkExportOptions,
+                cancellationToken: cancellationToken);
         if (contexts.Count == 0)
         {
             throw new InvalidOperationException("Selected views did not contain any exportable level context.");
@@ -187,8 +214,10 @@ public sealed class FloorExportDataPreparer
         LevelBoundaryBuilder levelBoundaryBuilder = new();
 
         List<PreparedViewExportData> preparedViews = new(contexts.Count);
-        foreach (ViewExportContext context in contexts)
+
+        void PrepareSingleView(ViewExportContext context, CancellationToken viewCancellationToken)
         {
+            viewCancellationToken.ThrowIfCancellationRequested();
             unitExtractor.SetGeometryViewContext(context.GeometryView, context.GetOrCreateVerticalFallbackGeometryView);
             detailExtractor.SetGeometryViewContext(context.GeometryView, context.GetOrCreateVerticalFallbackGeometryView);
             List<string> viewWarnings = new();
@@ -200,7 +229,7 @@ public sealed class FloorExportDataPreparer
                 viewWarnings.Add(
                     $"View '{context.View.Name}' level '{context.Level.Name}' is missing level_id. Skipping view.");
                 warnings.AddRange(viewWarnings);
-                continue;
+                return;
             }
 
             List<ExportPolygon> unitFeatures = new();
@@ -335,6 +364,7 @@ public sealed class FloorExportDataPreparer
 
                 foreach (LinkedViewSourceContext linkedSource in context.LinkedSources)
                 {
+                    viewCancellationToken.ThrowIfCancellationRequested();
                     long linkId = linkedSource.LinkInstance.Id.Value;
                     if (!linkedExtractorsByLinkId.TryGetValue(linkId, out UnitExtractor? linkedUnitExtractor))
                     {
@@ -638,17 +668,68 @@ public sealed class FloorExportDataPreparer
                     viewWarnings.ToList()));
         }
 
-        IReadOnlyList<VerticalHandoverShaftInput> handoverShafts = BuildHandoverShafts(
-            preparedViews,
-            referenceLevels,
-            metadataProvider,
-            warnings);
-        return new FloorExportPreparationResult(
-            preparedViews,
-            warnings,
-            handoverStairsByKey.Values.ToList(),
-            handoverEscalatorsByKey.Values.ToList(),
-            handoverShafts);
+        FloorExportPreparationResult Finish(CancellationToken finishCancellationToken)
+        {
+            finishCancellationToken.ThrowIfCancellationRequested();
+            IReadOnlyList<VerticalHandoverShaftInput> handoverShafts = BuildHandoverShafts(
+                preparedViews,
+                referenceLevels,
+                metadataProvider,
+                warnings);
+            return new FloorExportPreparationResult(
+                preparedViews,
+                warnings,
+                handoverStairsByKey.Values.ToList(),
+                handoverEscalatorsByKey.Values.ToList(),
+                handoverShafts);
+        }
+
+        return new FloorExportViewBatchPreparer(contexts, PrepareSingleView, Finish);
+    }
+
+    internal sealed class FloorExportViewBatchPreparer
+    {
+        private readonly IReadOnlyList<ViewExportContext> _contexts;
+        private readonly string[] _viewNames;
+        private readonly Action<ViewExportContext, CancellationToken> _prepareOne;
+        private readonly Func<CancellationToken, FloorExportPreparationResult> _finish;
+        private int _nextIndex;
+
+        public FloorExportViewBatchPreparer(
+            IReadOnlyList<ViewExportContext> contexts,
+            Action<ViewExportContext, CancellationToken> prepareOne,
+            Func<CancellationToken, FloorExportPreparationResult> finish)
+        {
+            _contexts = contexts;
+            _viewNames = contexts.Select(context => context.View.Name ?? string.Empty).ToArray();
+            _prepareOne = prepareOne;
+            _finish = finish;
+        }
+
+        public int TotalCount => _contexts.Count;
+
+        public int CompletedCount => _nextIndex;
+
+        public bool HasMoreViews => _nextIndex < _contexts.Count;
+
+        public string? CurrentViewName => HasMoreViews ? _viewNames[_nextIndex] : null;
+
+        public void PrepareNextView(CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!HasMoreViews)
+            {
+                return;
+            }
+
+            ViewExportContext context = _contexts[_nextIndex++];
+            _prepareOne(context, cancellationToken);
+        }
+
+        public FloorExportPreparationResult Finish(CancellationToken cancellationToken = default)
+        {
+            return _finish(cancellationToken);
+        }
     }
 
     public PreparedViewExportData PrepareView(

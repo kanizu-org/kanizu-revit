@@ -182,12 +182,16 @@ public static class RoundTrip
         }
 
         bool applied = drift.AppliedVersion.Length > 0;
-        if (applied && !AppliedExists(station, drift.AppliedVersion))
+        bool sameVersion = applied && string.Equals(drift.AppliedVersion, newest.RelativePath, StringComparison.Ordinal);
+
+        // An older base is what the next apply compares the new export with, so it must still have
+        // its GeoPackages; the newest export, already listed, only needs to be there.
+        if (applied && !BaseUsable(station, drift.AppliedVersion, requireGis: !sameVersion))
         {
             return RoundTripState.Blocked;
         }
 
-        bool revit = !applied || !string.Equals(drift.AppliedVersion, newest.RelativePath, StringComparison.Ordinal);
+        bool revit = !applied || !sameVersion;
         bool gdb = drift.Rows.Count > 0 || drift.Shapes.Count > 0;
         return (revit, gdb) switch
         {
@@ -198,20 +202,75 @@ public static class RoundTrip
         };
     }
 
-    private static bool AppliedExists(string station, string applied)
+    /// <summary>
+    /// Whether the export <paramref name="applied"/> names is still a base the next apply can use,
+    /// as Kanizu's <c>round_trip::open_base</c> decides: a version folder inside the station with a
+    /// manifest this reader takes, and, when <paramref name="requireGis"/>, at least one GeoPackage
+    /// in its <c>gis</c> section with every one of them on disk.
+    /// </summary>
+    private static bool BaseUsable(string station, string applied, bool requireGis)
     {
-        if (Path.IsPathRooted(applied))
+        if (!TrySafeRelative(applied, out string relative))
         {
-            return Directory.Exists(applied);
+            return false;
         }
 
-        string path = station;
-        foreach (string part in applied.Split(new[] { '/', '\\' }, StringSplitOptions.RemoveEmptyEntries))
+        string directory = Path.Combine(station, relative);
+        if (!Directory.Exists(directory))
         {
-            path = Path.Combine(path, part);
+            return false;
         }
 
-        return Directory.Exists(path);
+        CesiumPackageManifest? manifest = ReadManifest(Path.Combine(directory, ManifestName), out _);
+        if (manifest is null)
+        {
+            return false;
+        }
+
+        if (!requireGis)
+        {
+            return true;
+        }
+
+        int geoPackages = 0;
+        foreach (CesiumPackageGisArtifact artifact in manifest.Gis?.Artifacts ?? new List<CesiumPackageGisArtifact>())
+        {
+            string path = artifact?.Path ?? string.Empty;
+            if (!path.EndsWith(".gpkg", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (!TrySafeRelative(path, out string artifactPath) || !File.Exists(Path.Combine(directory, artifactPath)))
+            {
+                return false;
+            }
+
+            geoPackages++;
+        }
+
+        return geoPackages > 0;
+    }
+
+    /// <summary>
+    /// A station- or version-relative path split on either slash, refused when a part is <c>.</c>,
+    /// <c>..</c> or holds a drive colon, or when nothing is left: the same rule as Kanizu's <c>safe_relative</c>.
+    /// </summary>
+    private static bool TrySafeRelative(string text, out string relative)
+    {
+        relative = string.Empty;
+        foreach (string part in text.Split(new[] { '/', '\\' }, StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (part == "." || part == ".." || part.IndexOf(':') >= 0)
+            {
+                relative = string.Empty;
+                return false;
+            }
+
+            relative = relative.Length == 0 ? part : Path.Combine(relative, part);
+        }
+
+        return relative.Length > 0;
     }
 
     private static bool TryListVersions(string stationFolder, out List<ListedVersion> versions, out bool blocked)
@@ -308,7 +367,39 @@ public static class RoundTrip
 
     private static ListedVersion? ReadVersion(string directory, string manifestPath)
     {
-        string json;
+        CesiumPackageManifest? manifest = ReadManifest(manifestPath, out string json);
+        if (manifest is null)
+        {
+            return null;
+        }
+
+        string? modelId = manifest.Source?.ModelId;
+        if (string.IsNullOrWhiteSpace(modelId))
+        {
+            modelId = null;
+        }
+        else
+        {
+            modelId = modelId!.ToLowerInvariant();
+        }
+
+        string? parent = Path.GetDirectoryName(directory);
+        return new ListedVersion(
+            Path.GetFileName(parent ?? string.Empty),
+            Path.GetFileName(directory),
+            directory,
+            SortableTime(CreatedUtcText(json)),
+            modelId,
+            manifest.Source?.DocumentKey ?? string.Empty);
+    }
+
+    /// <summary>
+    /// The manifest at <paramref name="manifestPath"/> when this reader takes it as an authoring
+    /// export; null when it is missing, unreadable, of another schema or version, or a showcase's.
+    /// </summary>
+    private static CesiumPackageManifest? ReadManifest(string manifestPath, out string json)
+    {
+        json = string.Empty;
         try
         {
             using StreamReader reader = new(manifestPath, new UTF8Encoding(false), detectEncodingFromByteOrderMarks: true);
@@ -341,24 +432,7 @@ public static class RoundTrip
             return null;
         }
 
-        string? modelId = manifest.Source?.ModelId;
-        if (string.IsNullOrWhiteSpace(modelId))
-        {
-            modelId = null;
-        }
-        else
-        {
-            modelId = modelId!.ToLowerInvariant();
-        }
-
-        string? parent = Path.GetDirectoryName(directory);
-        return new ListedVersion(
-            Path.GetFileName(parent ?? string.Empty),
-            Path.GetFileName(directory),
-            directory,
-            SortableTime(CreatedUtcText(json)),
-            modelId,
-            manifest.Source?.DocumentKey ?? string.Empty);
+        return manifest;
     }
 
     private static string CreatedUtcText(string json)

@@ -1797,6 +1797,7 @@ public sealed class KanizuBootstrapSafetyGuardsTests : IDisposable
             surveyPointEastWestMeters: 100.0d,
             surveyPointNorthSouthMeters: 200.0d,
             surveyPointElevationMeters: 10.8d,
+            surveyPointInternalElevationMeters: 0.0d,
             trueNorthAngleRadians: 0.0d,
             out SampledSharedCoordinateTransformSnapshot? nullSiteSnapshot,
             out string? nullSiteError);
@@ -1817,6 +1818,7 @@ public sealed class KanizuBootstrapSafetyGuardsTests : IDisposable
             surveyPointEastWestMeters: 100.0d,
             surveyPointNorthSouthMeters: 200.0d,
             surveyPointElevationMeters: 10.8d,
+            surveyPointInternalElevationMeters: 0.0d,
             trueNorthAngleRadians: 0.0d,
             out SampledSharedCoordinateTransformSnapshot? nanSnapshot,
             out string? nanError);

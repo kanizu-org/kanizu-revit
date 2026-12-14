@@ -27,6 +27,9 @@ public sealed class ExecutionProgressPayload
     public bool IsCancelling { get; set; }
 
     public string StartedAtUtc { get; set; } = string.Empty;
+
+    /// <summary>The export job this progress belongs to, so a client ignores another job's progress.</summary>
+    public string? JobId { get; set; }
 }
 
 [TsExport]
@@ -38,6 +41,13 @@ public sealed class ExecutionActionResponse
 }
 
 [TsExport]
+public sealed class ExecutionOpenOutputFolderRequest
+{
+    /// <summary>The job whose folder to open; empty opens the latest export's folder.</summary>
+    public string? JobId { get; set; }
+}
+
+[TsExport]
 public sealed class ExportResultInitialStateRequest
 {
 }
@@ -45,6 +55,9 @@ public sealed class ExportResultInitialStateRequest
 [TsExport]
 public sealed class ExportResultInitialStateResponse
 {
+    /// <summary>The export job this result describes.</summary>
+    public string? JobId { get; set; }
+
     public string Language { get; set; } = "english";
 
     public string Title { get; set; } = string.Empty;

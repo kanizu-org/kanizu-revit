@@ -1,5 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount, tick } from 'svelte'
+  import { get } from 'svelte/store'
+  import { projectSnapshot } from '$lib/project/snapshot'
   import { request, on } from '$lib/bridge/rpc'
   import { startJob } from '$lib/bridge/jobs'
   import { i18n, t } from '$lib/i18n'
@@ -16,6 +18,7 @@
     ExporterRunResponse,
     ExporterSettingsPayload,
     ExportResultInitialStateResponse,
+    HostJobSummaryPayload,
     PreviewCategoryAssignmentRowPayload,
     PreviewFeaturePayload,
     PreviewInitialStateResponse,
@@ -127,6 +130,20 @@
   let exportStatus: ExportStatus = 'idle'
   let exportResult: ExportResultInitialStateResponse | null = null
   let exportError = ''
+  let exportPartialOutput = false
+  let exportPartialOutputDirectory = ''
+  // The job this page started and still waits for, and the job whose outcome it shows.
+  let runningJobId = ''
+  let displayedJobId = ''
+  let latestJobSummary: HostJobSummaryPayload | null = null
+  let hasSessionJob = false
+  let knownDocumentId = ''
+  // Outcomes, replies and runs belong to the live Revit document they started on. A switch to another
+  // document, or to none, starts a new epoch; anything from an earlier epoch may no longer paint.
+  let liveDocumentId: string | null = get(projectSnapshot).documentId ?? null
+  let documentEpoch = 0
+  let settingsEpoch = -1
+  let currentLoadPending = false
   let showExportWarnings = false
   let progress: ExecutionProgressPayload = {
     statusText: 'Preparing export...',
@@ -138,6 +155,7 @@
   let now = Date.now()
 
   onMount(() => {
+    const unsubscribeDocument = projectSnapshot.subscribe((snapshot) => onLiveDocument(snapshot.documentId ?? null))
     const unsubscribe = on('floorplan.execution.progress.updated', applyProgress)
     const timer = window.setInterval(() => {
       now = Date.now()
@@ -147,6 +165,7 @@
     void loadWaitingGdbEdits()
 
     return () => {
+      unsubscribeDocument()
       unsubscribe()
       window.clearInterval(timer)
     }
@@ -160,18 +179,95 @@
     }
   }
 
+  function onLiveDocument(documentId: string | null) {
+    if (documentId === liveDocumentId) return
+    // The first export state and the first project snapshot load independently.
+    // Even the first known document can differ from the one behind the request.
+    liveDocumentId = documentId
+    documentEpoch += 1
+    clearDocumentOutcomes()
+    waitingGdbEdits = 0
+    if (documentId) {
+      void load()
+      void loadWaitingGdbEdits()
+    }
+  }
+
+  function clearDocumentOutcomes() {
+    invalidatePendingExportFlow()
+    hasSessionJob = false
+    latestJobSummary = null
+    knownDocumentId = ''
+    if (state) state = { ...state, latestJobSummary: null }
+    previewState = null
+    previewView = null
+    selectedFeature = null
+    sendToCesiumViewer = false
+    cesiumPushStatus = ''
+    // A run still in flight keeps its progress and Cancel; its outcome is dropped when it ends.
+    if (isExportRunning()) return
+    state = null
+    displayedJobId = ''
+    exportResult = null
+    exportError = ''
+    exportPartialOutput = false
+    exportPartialOutputDirectory = ''
+    showExportWarnings = false
+    exportStatus = 'idle'
+    if (step !== 'views') goToStep('views')
+  }
+
+  function settleBusy(epoch: number) {
+    if (epoch === documentEpoch || !currentLoadPending) busy = false
+  }
+
+  function applyLoadedState(next: ExporterInitialStateResponse) {
+    settingsEpoch = documentEpoch
+    if (next.latestJobSummary?.documentId) {
+      knownDocumentId = next.latestJobSummary.documentId
+    }
+    if (!hasSessionJob) {
+      latestJobSummary = next.latestJobSummary ?? null
+    } else if (
+      next.latestJobSummary &&
+      latestJobSummary &&
+      next.latestJobSummary.jobId === latestJobSummary.jobId
+    ) {
+      latestJobSummary = next.latestJobSummary
+    }
+    state = {
+      ...next,
+      latestJobSummary
+    }
+  }
+
+  function setSessionLatestJobSummary(summary: HostJobSummaryPayload | null) {
+    hasSessionJob = true
+    latestJobSummary = summary
+    if (state) {
+      state = {
+        ...state,
+        latestJobSummary: summary
+      }
+    }
+  }
+
   async function load() {
+    const epoch = documentEpoch
     busy = true
+    currentLoadPending = true
     error = ''
     try {
       const next = await request<ExporterInitialStateResponse>('floorplan.getInitialState', {})
-      state = next
+      if (epoch !== documentEpoch) return
+      applyLoadedState(next)
       settings = cloneSettings(next.settings)
       profileValue = settings.selectedProfileName ? findProfileValue(settings.selectedProfileName) : ''
     } catch (err) {
-      error = err instanceof Error ? err.message : String(err)
+      if (epoch === documentEpoch) error = err instanceof Error ? err.message : String(err)
     } finally {
-      busy = false
+      if (epoch === documentEpoch) currentLoadPending = false
+      settleBusy(epoch)
     }
   }
 
@@ -180,10 +276,12 @@
   let waitingGdbEdits = 0
 
   async function loadWaitingGdbEdits() {
+    const epoch = documentEpoch
     try {
-      waitingGdbEdits = (await request<GisDriftWaitingResponse>('gisDrift.waiting', {})).count
+      const response = await request<GisDriftWaitingResponse>('gisDrift.waiting', {})
+      if (epoch === documentEpoch) waitingGdbEdits = response.count
     } catch {
-      waitingGdbEdits = 0
+      if (epoch === documentEpoch) waitingGdbEdits = 0
     }
   }
 
@@ -272,6 +370,7 @@
   }
 
   async function saveProfile(name: string) {
+    const epoch = documentEpoch
     busy = true
     try {
       const next = await request<ExporterInitialStateResponse>('floorplan.saveProfile', {
@@ -279,13 +378,14 @@
         name,
         settings
       })
-      state = next
+      if (epoch !== documentEpoch) return
+      applyLoadedState(next)
       settings = cloneSettings(next.settings)
       profileValue = findProfileValue(name)
     } catch (err) {
-      error = err instanceof Error ? err.message : String(err)
+      if (epoch === documentEpoch) error = err instanceof Error ? err.message : String(err)
     } finally {
-      busy = false
+      settleBusy(epoch)
     }
   }
 
@@ -296,16 +396,18 @@
     const scope = profileValue.slice(0, separator)
     const name = profileValue.slice(separator + 1)
 
+    const epoch = documentEpoch
     busy = true
     try {
       const next = await request<ExporterInitialStateResponse>('floorplan.deleteProfile', { scope, name })
-      state = next
+      if (epoch !== documentEpoch) return
+      applyLoadedState(next)
       settings = cloneSettings(next.settings)
       profileValue = ''
     } catch (err) {
-      error = err instanceof Error ? err.message : String(err)
+      if (epoch === documentEpoch) error = err instanceof Error ? err.message : String(err)
     } finally {
-      busy = false
+      settleBusy(epoch)
     }
   }
 
@@ -588,41 +690,122 @@
   let auditOpen = false
   let auditErrors: GisAuditFindingItem[] = []
   let auditAccepted = false
+  let auditPending = false
+  let auditStartedStep: WizardStep | null = null
+  let exportFlowSeq = 0
+  let activeAuditFlowSeq = 0
+  let observedStep: WizardStep = step
+  let destroyed = false
+
+  function isExportRunning(): boolean {
+    return exportStatus === 'running' || Boolean(runningJobId)
+  }
+
+  function invalidatePendingExportFlow() {
+    exportFlowSeq += 1
+    auditPending = false
+    auditStartedStep = null
+    auditOpen = false
+    auditAccepted = false
+    activeAuditFlowSeq = 0
+  }
+
+  function cancelAuditDialog() {
+    invalidatePendingExportFlow()
+  }
+
+  function goToStep(nextStep: WizardStep) {
+    if (step !== nextStep && (auditPending || auditOpen)) {
+      invalidatePendingExportFlow()
+    }
+    step = nextStep
+    observedStep = nextStep
+  }
 
   async function startExport() {
+    if (destroyed || busy || isExportRunning()) return
+    if ((auditPending || auditOpen) && auditStartedStep !== null && step !== auditStartedStep) {
+      invalidatePendingExportFlow()
+    }
+    if (auditPending || auditOpen) return
     if (!validate()) return
+
+    const flowSeq = ++exportFlowSeq
+    const startedStep = step
+    observedStep = startedStep
+    auditStartedStep = startedStep
+    auditPending = true
     let errors: GisAuditFindingItem[] = []
     try {
       const inspect = await request<GisStandardInspectResponse>('gisStandard.inspect', { stationFolder: '' })
-      errors = inspect.findings.filter((finding) => finding.severity === 'error')
+      errors = (inspect?.findings ?? []).filter((finding) => finding.severity === 'error')
     } catch {
       errors = []
     }
+
+    if (destroyed || flowSeq !== exportFlowSeq || step !== startedStep || isExportRunning()) {
+      if (flowSeq === exportFlowSeq) {
+        auditPending = false
+        auditStartedStep = null
+      }
+      return
+    }
+
+    auditPending = false
     if (errors.length > 0) {
       auditErrors = errors
       auditAccepted = false
+      activeAuditFlowSeq = flowSeq
       auditOpen = true
       return
     }
-    await runExport(false)
+    auditStartedStep = null
+    await runExport(false, flowSeq)
   }
 
   function openGisStandard() {
-    auditOpen = false
+    invalidatePendingExportFlow()
     window.location.hash = '#/gis-standard'
   }
 
   async function exportAnyway() {
+    if (destroyed || busy || !auditOpen || !auditAccepted || auditPending || isExportRunning()) return
+    const flowSeq = activeAuditFlowSeq
+    if (!flowSeq || flowSeq !== exportFlowSeq || (auditStartedStep !== null && step !== auditStartedStep)) {
+      invalidatePendingExportFlow()
+      return
+    }
     auditOpen = false
-    await runExport(true)
+    auditAccepted = false
+    activeAuditFlowSeq = 0
+    auditStartedStep = null
+    await runExport(true, flowSeq)
   }
 
-  async function runExport(auditErrorsAccepted: boolean) {
+  function newJobId(): string {
+    const random = globalThis.crypto?.randomUUID?.()
+    return random ? random.replace(/-/g, '') : `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`
+  }
+
+  async function runExport(auditErrorsAccepted: boolean, flowSeq: number) {
+    if (destroyed || flowSeq !== exportFlowSeq || isExportRunning()) return
+    const jobId = newJobId()
+    const epoch = documentEpoch
+    const documentId = liveDocumentId || knownDocumentId
+    // The Cesium push the user asked for belongs to this job and the folder it writes to.
+    const pushRequested = sendToCesiumViewer
+    runningJobId = jobId
+    displayedJobId = ''
     step = 'export'
+    observedStep = 'export'
     exportStatus = 'running'
     exportError = ''
+    exportPartialOutput = false
+    exportPartialOutputDirectory = ''
     exportResult = null
     showExportWarnings = false
+    cesiumPushStatus = ''
+    setSessionLatestJobSummary(null)
     progress = {
       statusText: $t('Execution.Preparing', 'Preparing export...'),
       completedSteps: 0,
@@ -630,32 +813,140 @@
       isCancelling: false,
       startedAtUtc: new Date().toISOString()
     }
-    await letBrowserPaint()
+    // Reserve the job before yielding control to the Cancel button.
+    let response: ExporterRunResponse
     try {
-      const response = await request<ExporterRunResponse>('floorplan.run', { ...settings, auditErrorsAccepted })
-      if (!response.success || !response.result) {
-        exportStatus = 'failed'
-        exportError = response.error ?? 'Export failed.'
+      response = await request<ExporterRunResponse>('floorplan.run', { ...settings, auditErrorsAccepted, jobId })
+    } catch (err) {
+      if (destroyed || runningJobId !== jobId) return
+      runningJobId = ''
+      if (epoch !== documentEpoch) {
+        releaseRunFromEarlierDocument(documentId)
         return
       }
-
-      exportResult = response.result
-      showExportWarnings = false
-      exportStatus = 'done'
-      await i18n.setLanguage(response.result.language)
-      if (sendToCesiumViewer && settings.outputDirectory) {
-        await pushToCesiumViewer(settings.outputDirectory)
-      }
-    } catch (err) {
+      displayedJobId = jobId
+      exportResult = null
+      exportPartialOutput = false
+      exportPartialOutputDirectory = ''
       exportStatus = 'failed'
       exportError = err instanceof Error ? err.message : String(err)
+      setSessionLatestJobSummary({
+        jobId,
+        jobType: 'floorplan.export',
+        documentId,
+        outcome: 'failed',
+        completedAtUtc: new Date().toISOString(),
+        warningCount: 0,
+        outputPath: null,
+        hasPartialOutput: false,
+        message: exportError || 'Export failed.'
+      })
+      return
+    }
+
+    if (destroyed || runningJobId !== jobId) return
+    runningJobId = ''
+    const completedJobId = response.jobId || response.result?.jobId || jobId
+    const succeeded = Boolean(response.success && response.result)
+    if (epoch !== documentEpoch) {
+      releaseRunFromEarlierDocument(documentId)
+      return
+    }
+    displayedJobId = completedJobId
+    if (succeeded && response.result) {
+      // The host supplies the final output path. Dispatch before localization
+      // or closing the result can change the selected folder.
+      const outputPath = (response.result.outputDirectory || response.outputDirectory || '').trim() || null
+      if (pushRequested && outputPath) void pushToCesiumViewer(outputPath, completedJobId, epoch)
+      const warningCount = Math.max(
+        response.result.summary?.warningCount ?? 0,
+        response.result.warnings?.length ?? 0
+      )
+      exportResult = response.result
+      exportPartialOutput = false
+      exportPartialOutputDirectory = ''
+      exportError = ''
+      showExportWarnings = false
+      exportStatus = 'done'
+      setSessionLatestJobSummary({
+        jobId: completedJobId,
+        jobType: 'floorplan.export',
+        documentId,
+        outcome: 'succeeded',
+        completedAtUtc: new Date().toISOString(),
+        warningCount,
+        outputPath,
+        hasPartialOutput: false,
+        message: response.result.message?.trim() || response.result.title?.trim() || null
+      })
+      await i18n.setLanguage(response.result.language)
+      return
+    }
+
+    const hasPartialOutput = Boolean(response.partialOutput)
+    const partialDirectory = hasPartialOutput ? (response.outputDirectory?.trim() ?? '') : ''
+    const outcome = response.cancelled ? 'cancelled' : 'failed'
+    const fallbackMessage = response.cancelled
+      ? $t('Export.Error.Stopped', 'The export stopped before it finished.')
+      : 'Export failed.'
+    exportResult = null
+    exportPartialOutput = hasPartialOutput
+    exportPartialOutputDirectory = partialDirectory
+    exportError = response.error?.trim() || fallbackMessage
+    exportStatus = outcome
+    setSessionLatestJobSummary({
+      jobId: completedJobId,
+      jobType: 'floorplan.export',
+      documentId,
+      outcome,
+      completedAtUtc: new Date().toISOString(),
+      warningCount: 0,
+      outputPath: partialDirectory || null,
+      hasPartialOutput,
+      message: exportError
+    })
+  }
+
+  // A run that ends after the live document changed: its outcome is the earlier document's, kept by the host.
+  function releaseRunFromEarlierDocument(documentId: string) {
+    exportStatus = 'idle'
+    if (step === 'export') goToStep('views')
+    // Keep the old setup only while its job needs the progress and cancel controls.
+    if (!liveDocumentId || settingsEpoch !== documentEpoch) state = null
+    if (liveDocumentId && (!documentId || documentId === liveDocumentId)) {
+      // On A → B → A, the reload can predate the host's final summary.
+      // Invalidate that reply and read the completed job once.
+      documentEpoch += 1
+      clearDocumentOutcomes()
+      void load()
+      void loadWaitingGdbEdits()
+    }
+  }
+
+  async function cancelExport() {
+    if (exportStatus !== 'running' || progress.isCancelling || !runningJobId) return
+    const jobId = runningJobId
+    progress = {
+      ...progress,
+      isCancelling: true,
+      statusText: $t('Execution.Cancelling', 'Cancelling export...')
+    }
+    try {
+      await request('floorplan.cancel', { jobId })
+    } catch {
+      // Best-effort cancel request; floorplan.run reports the final outcome honestly.
     }
   }
 
   function applyProgress(next: ExecutionProgressPayload) {
+    // Progress belongs to one job; a late update from an earlier job must not repaint this one.
+    if (exportStatus !== 'running' || !runningJobId || (next.jobId && next.jobId !== runningJobId)) return
     progress = {
       ...next,
-      statusText: next.statusText || 'Exporting...',
+      isCancelling: Boolean(next.isCancelling || progress.isCancelling),
+      statusText: next.isCancelling || progress.isCancelling
+        ? $t('Execution.Cancelling', 'Cancelling export...')
+        : (next.statusText || 'Exporting...'),
       totalSteps: Math.max(1, next.totalSteps),
       completedSteps: Math.max(0, Math.min(next.completedSteps, Math.max(1, next.totalSteps))),
       startedAtUtc: next.startedAtUtc || progress.startedAtUtc || new Date().toISOString()
@@ -669,22 +960,24 @@
   let sendToCesiumViewer = false
   let cesiumPushStatus = ''
 
-  async function pushToCesiumViewer(folder: string) {
-    cesiumPushStatus = $t('Exporter.CesiumPushing', 'Sending to Cesium viewer…')
+  async function pushToCesiumViewer(folder: string, exportJobId: string, epoch: number) {
+    // Only the export on screen, in the document it ran on, may show this push's status.
+    const shown = () => !destroyed && epoch === documentEpoch && displayedJobId === exportJobId
+    if (shown()) cesiumPushStatus = $t('Exporter.CesiumPushing', 'Sending to Cesium viewer…')
+    let status: string
     try {
-      const job = startJob<{ pushed: boolean; message: string }>('cesium.push', { folder }, {})
-      const result = await job.result
-      cesiumPushStatus = result.message
+      status = (await startJob<{ pushed: boolean; message: string }>('cesium.push', { folder, exportJobId }, {}).result).message
     } catch (err) {
-      cesiumPushStatus = err instanceof Error ? err.message : String(err)
+      status = err instanceof Error ? err.message : String(err)
     }
+    if (shown()) cesiumPushStatus = status
   }
 
-  async function openOutputFolder() {
+  async function openOutputFolder(jobId: string | null | undefined) {
     error = ''
     exportError = ''
     try {
-      const result = await request<ExecutionActionResponse>('floorplan.execution.result.openOutputFolder', {})
+      const result = await request<ExecutionActionResponse>('floorplan.execution.result.openOutputFolder', { jobId: jobId || null })
       if (!result.success) {
         exportError = result.error ?? 'Unable to open the output folder.'
       }
@@ -694,7 +987,8 @@
   }
 
   async function closeWindow() {
-    await request('floorplan.cancel', {})
+    invalidatePendingExportFlow()
+    await request('floorplan.preview.discardOnClose', {})
     window.location.hash = '/export'
   }
 
@@ -836,7 +1130,14 @@
     const target = flowSteps.findIndex((s) => s.id === id)
     if (target < 0 || target >= stepIndex) return
     if (id === 'preview' && !previewState) return
-    step = id as WizardStep
+    goToStep(id as WizardStep)
+  }
+
+  $: if (step !== observedStep) {
+    observedStep = step
+    if ((auditPending || auditOpen) && auditStartedStep !== null && step !== auditStartedStep) {
+      invalidatePendingExportFlow()
+    }
   }
 
   $: workflow.set(
@@ -844,7 +1145,11 @@
       ? { route: '/export/geopackage', steps: flowSteps, current: step, completed: flowCompleted, onStep: openStep }
       : null
   )
-  onDestroy(() => workflow.set(null))
+  onDestroy(() => {
+    destroyed = true
+    invalidatePendingExportFlow()
+    workflow.set(null)
+  })
 
   $: levelNames = new Map((state?.views ?? []).map((view) => [view.id, view.levelName]))
   $: selectedViewCount = settings.selectedViewIds.length
@@ -866,7 +1171,7 @@
     >
       {#snippet actions()}
         {#if step === 'preview' && previewState && previewView}
-          <Button size="sm" onclick={openAssignments} disabled={busy}>
+          <Button size="sm" onclick={openAssignments} disabled={busy || auditPending}>
             {$t('Preview.CategoryAssignments', 'Category assignments')}
             {#if assignmentSummary}<span class="font-mono tabular-nums text-muted-foreground">{formatNumber(assignmentSummary.floorTypeCount)}</span>{/if}
           </Button>
@@ -880,6 +1185,28 @@
           {$t('Exporter.GdbEdits.Body', "Review them first. An export now writes the model's values, not the GDB's.")}
           {#snippet actions()}
             <Button size="sm" icon="refresh-cw" onclick={openGdbEdits}>{$t('Exporter.GdbEdits.Open', 'Review GDB edits')}</Button>
+          {/snippet}
+        </Banner>
+      </div>
+    {/if}
+
+    {#if latestJobSummary && step === 'views'}
+      <div class="shrink-0 px-5 pb-3">
+        <Banner
+          tone={latestJobSummary.outcome === 'failed' ? 'danger' : latestJobSummary.outcome === 'cancelled' || latestJobSummary.warningCount > 0 ? 'warning' : 'info'}
+          title={$t('Execution.LastExportTitle', 'Latest job for this model')}
+        >
+          <span>{latestJobSummary.message || latestJobSummary.outcome}</span>
+          {#if latestJobSummary.warningCount > 0}
+            <span> · {format($t('Execution.WarningCount', '{0} warning(s)'), formatNumber(latestJobSummary.warningCount))}</span>
+          {/if}
+          {#if latestJobSummary.outputPath}
+            <div class="mt-0.5 break-all font-mono text-small">{latestJobSummary.outputPath}</div>
+          {/if}
+          {#snippet actions()}
+            {#if latestJobSummary?.outputPath}
+              <Button size="sm" icon="folder-open" onclick={() => openOutputFolder(latestJobSummary?.jobId)}>{$t('Execution.OpenFolder', 'Open folder')}</Button>
+            {/if}
           {/snippet}
         </Banner>
       </div>
@@ -1002,8 +1329,8 @@
             {previewView}
           />
         </div>
-        <ContinueBar onback={() => (step = 'views')} backLabel={$t('Common.Back', 'Back')} context={exportSummary}>
-          <Button variant="primary" icon="download" onclick={startExport} disabled={busy}>
+        <ContinueBar onback={() => goToStep('views')} backLabel={$t('Common.Back', 'Back')} context={exportSummary}>
+          <Button variant="primary" icon="download" onclick={startExport} disabled={busy || auditPending || exportStatus === 'running'}>
             {selectedViewCount === 1 ? $t('Exporter.ExportOneView', 'Export 1 view') : format($t('Exporter.ExportViews', 'Export {0} views'), selectedViewCount)}
           </Button>
         </ContinueBar>
@@ -1015,15 +1342,18 @@
     {:else if step === 'export'}
       <div class="min-h-0 flex-1 overflow-auto px-5 pb-5">
         <ExportStep
+          {cancelExport}
           {cesiumPushStatus}
           {closeWindow}
           {elapsedSeconds}
           {exportError}
+          {exportPartialOutput}
+          {exportPartialOutputDirectory}
           {exportResult}
           {exportStatus}
           {formatDuration}
           {formatNumber}
-          {openOutputFolder}
+          openOutputFolder={() => openOutputFolder(displayedJobId)}
           {percent}
           {progress}
           {remainingSeconds}
@@ -1051,6 +1381,7 @@
   title={format($t('Exporter.Audit.Title', 'The GIS audit found {0} error(s)'), auditErrors.length)}
   description={$t('Exporter.Audit.Hint', 'These make the export come out wrong. Fix them on the GIS standard page, or export anyway.')}
   closeLabel={$t('Common.Close', 'Close')}
+  onclose={cancelAuditDialog}
 >
   <ul class="m-0 flex max-h-[240px] list-disc flex-col gap-1 overflow-auto pl-5 text-body" data-testid="export-audit-errors">
     {#each auditErrors as finding}
@@ -1060,6 +1391,6 @@
   <Checkbox class="mt-3" bind:checked={auditAccepted} label={$t('Exporter.Audit.Accept', 'Export anyway; the report records the accepted errors')} />
   {#snippet footer()}
     <Button icon="list-checks" onclick={openGisStandard}>{$t('Exporter.Audit.Open', 'Open GIS standard')}</Button>
-    <Button variant="primary" icon="download" onclick={exportAnyway} disabled={!auditAccepted}>{$t('Exporter.Audit.ExportAnyway', 'Export anyway')}</Button>
+    <Button variant="primary" icon="download" onclick={exportAnyway} disabled={!auditAccepted || busy || auditPending || exportStatus === 'running' || Boolean(runningJobId)}>{$t('Exporter.Audit.ExportAnyway', 'Export anyway')}</Button>
   {/snippet}
 </Dialog>

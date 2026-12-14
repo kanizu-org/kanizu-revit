@@ -167,6 +167,7 @@ export interface CesiumExportStateResponse {
 }
 
 export interface CesiumPushRequest {
+  exportJobId?: string | null
   folder: string
 }
 
@@ -258,6 +259,10 @@ export interface ExecutionActionResponse {
   success: boolean
 }
 
+export interface ExecutionOpenOutputFolderRequest {
+  jobId?: string | null
+}
+
 export interface ExecutionProgressInitialStateRequest {
 }
 
@@ -269,6 +274,7 @@ export interface ExecutionProgressInitialStateResponse {
 export interface ExecutionProgressPayload {
   completedSteps: number
   isCancelling: boolean
+  jobId?: string | null
   startedAtUtc: string
   statusText: string
   totalSteps: number
@@ -300,6 +306,7 @@ export interface ExporterInitialStateResponse {
   coordinateStatus: string
   crsPresetGroups: ExporterCrsPresetGroup[]
   documentName: string
+  latestJobSummary?: HostJobSummaryPayload | null
   links: ExporterLinkOption[]
   profiles: ExporterProfileOption[]
   schemaProfiles: ExporterNamedOption[]
@@ -328,7 +335,11 @@ export interface ExporterProfileOption {
 }
 
 export interface ExporterRunResponse {
+  cancelled: boolean
   error?: string | null
+  jobId?: string | null
+  outputDirectory?: string | null
+  partialOutput: boolean
   result?: ExportResultInitialStateResponse | null
   success: boolean
 }
@@ -352,6 +363,7 @@ export interface ExporterSettingsPayload {
   includeLinkedModels: boolean
   includePackageLegend: boolean
   incrementalExportMode: string
+  jobId?: string | null
   keep3DTempViewsForDebug: boolean
   launchQgis: boolean
   level: boolean
@@ -405,6 +417,7 @@ export interface ExportResultInitialStateResponse {
   canOpenOutputDirectory: boolean
   changes: string[]
   files: ExportResultFilePayload[]
+  jobId?: string | null
   language: string
   message: string
   outputDirectory: string
@@ -430,6 +443,10 @@ export interface ExportResultTimingPayload {
   durationMilliseconds: number
   durationText: string
   phaseName: string
+}
+
+export interface FloorPlanCancelRequest {
+  jobId?: string | null
 }
 
 export interface GeoreferenceApplyRequest {
@@ -901,7 +918,20 @@ export interface HelpTopicOption {
   topic: string
 }
 
+export interface HostJobSummaryPayload {
+  completedAtUtc: string
+  documentId: string
+  hasPartialOutput: boolean
+  jobId: string
+  jobType: string
+  message?: string | null
+  outcome: string
+  outputPath?: string | null
+  warningCount: number
+}
+
 export interface JobCancelRequest {
+  documentId?: string | null
   jobId: string
 }
 
@@ -1375,6 +1405,13 @@ export interface ProjectChangedEvent {
   revision: number
 }
 
+export interface ProjectConfirmHeightDatumRequest {
+  answer: string
+  documentId: string
+  heightDatumFrame: string
+  revision: number
+}
+
 export interface ProjectOutcome {
   detail?: string | null
   finishedAtUtc?: string | null
@@ -1389,6 +1426,9 @@ export interface ProjectSnapshotRequest {
 export interface ProjectSnapshotResponse {
   crsEpsg?: number | null
   documentId?: string | null
+  heightDatumAnswer?: string | null
+  heightDatumFrame?: string | null
+  heightDatumStale?: boolean | null
   lastOutcome?: ProjectOutcome | null
   modelId?: string | null
   revision: number
@@ -1631,6 +1671,7 @@ export interface StationSendLayerChange {
 export interface StationSendRunRequest {
   confirmNewFolder: boolean
   documentKey: string
+  linkStamp?: string | null
   stationFolder: string
 }
 
@@ -1656,6 +1697,7 @@ export interface StationSendStateResponse {
   documentKey: string
   folderKind: string
   lastSentFromAnotherFile: boolean
+  linkStamp?: string | null
   profileName: string
   stationFolder: string
 }
@@ -1957,16 +1999,17 @@ export interface RpcMethods {
   'citygml.export.prepare': { request: CityGmlExportPrepareRequest; response: CityGmlExportPrepareResponse }
   'dialog.openFile': { request: DialogOpenFileRequest; response: DialogOpenFileResponse }
   'dialog.openFolder': { request: DialogOpenFolderRequest; response: DialogOpenFolderResponse }
-  'floorplan.cancel': { request: ExporterEmptyRequest; response: void }
+  'floorplan.cancel': { request: FloorPlanCancelRequest; response: void }
   'floorplan.deleteProfile': { request: ExporterDeleteProfileRequest; response: ExporterInitialStateResponse }
   'floorplan.execution.progress.getInitialState': { request: ExecutionProgressInitialStateRequest; response: ExecutionProgressInitialStateResponse }
   'floorplan.execution.result.getInitialState': { request: ExportResultInitialStateRequest; response: ExportResultInitialStateResponse }
-  'floorplan.execution.result.openOutputFolder': { request: ExporterEmptyRequest; response: ExecutionActionResponse }
+  'floorplan.execution.result.openOutputFolder': { request: ExecutionOpenOutputFolderRequest; response: ExecutionActionResponse }
   'floorplan.getInitialState': { request: ExporterInitialStateRequest; response: ExporterInitialStateResponse }
   'floorplan.preparePreview': { request: ExporterSettingsPayload; response: PreviewInitialStateResponse }
   'floorplan.preview.assignCategory': { request: PreviewAssignmentRequest; response: PreviewViewPayload }
   'floorplan.preview.clearAssignment': { request: PreviewClearAssignmentRequest; response: PreviewViewPayload }
   'floorplan.preview.discardAssignments': { request: ExporterEmptyRequest; response: PreviewViewPayload }
+  'floorplan.preview.discardOnClose': { request: ExporterEmptyRequest; response: void }
   'floorplan.preview.getInitialState': { request: PreviewInitialStateRequest; response: PreviewInitialStateResponse }
   'floorplan.preview.loadView': { request: PreviewLoadViewRequest; response: PreviewViewPayload }
   'floorplan.preview.saveAssignments': { request: ExporterEmptyRequest; response: PreviewViewPayload }
@@ -2021,6 +2064,7 @@ export interface RpcMethods {
   'plateau.onlineGrids': { request: PlateauOnlineGridsRequest; response: JobStarted }
   'plateau.onlineImport': { request: PlateauOnlineImportRequest; response: JobStarted }
   'plateau.scanFolder': { request: PlateauScanRequest; response: JobStarted }
+  'project.confirmHeightDatum': { request: ProjectConfirmHeightDatumRequest; response: ProjectSnapshotResponse }
   'project.getSnapshot': { request: ProjectSnapshotRequest; response: ProjectSnapshotResponse }
   'readiness.getStatus': { request: ReadinessStatusRequest; response: ReadinessStatusResponse }
   'shellImport.apply': { request: ShellImportPlanRequest; response: ShellImportApplyResponse }

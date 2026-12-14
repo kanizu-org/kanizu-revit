@@ -42,6 +42,7 @@ const NO_TIMEOUT_METHODS = new Set<string>([
   'georeference.revert',
   'floorplan.run',
   'bootstrapSync.run',
+  'project.confirmHeightDatum',
   'floorplan.preparePreview',
   'floorplan.saveProfile',
   'floorplan.deleteProfile',

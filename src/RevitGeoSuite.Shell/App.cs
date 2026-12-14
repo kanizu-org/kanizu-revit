@@ -32,6 +32,7 @@ public sealed class App : IExternalApplication
         // Create the shared ExternalEvent marshaller while we're in a valid Revit API context.
         RevitContext.Initialize();
         ProjectObserver.Instance.Attach();
+        HostJobLifetime.Instance.Attach(application);
 
         EnsureRibbonTab(application);
         PushButton? standardButton = AddWebShellButtons(application);
@@ -59,6 +60,8 @@ public sealed class App : IExternalApplication
         GisStandardNotifier.Instance.Detach(application);
         ProjectObserver.Instance.Detach();
         SelfUpdater.Instance.Detach(application);
+        WebShellWindowManager.Instance.Shutdown();
+        HostJobLifetime.Instance.Shutdown(application);
         return Result.Succeeded;
     }
 

@@ -38,6 +38,9 @@ public sealed class ExporterInitialStateResponse
     public List<ExporterCrsPresetGroup> CrsPresetGroups { get; set; } = new();
 
     public List<string> UnitCategoryOptions { get; set; } = new();
+
+    /// <summary>Most recent terminal export/job summary for the same live document, if any.</summary>
+    public HostJobSummaryPayload? LatestJobSummary { get; set; }
 }
 
 [TsExport]
@@ -106,6 +109,12 @@ public sealed class ExporterSettingsPayload
     /// settings, so every export asks again.
     /// </summary>
     public bool AuditErrorsAccepted { get; set; }
+
+    /// <summary>
+    /// Run only: the id the page gives this export job. The host reserves the job under it before
+    /// any Revit work, so a Cancel sent at once still finds it. Never saved with the settings.
+    /// </summary>
+    public string? JobId { get; set; }
 
     public int TargetEpsg { get; set; } = 4326;
 
@@ -203,9 +212,23 @@ public sealed class ExporterSubmitResponse
 }
 
 [TsExport]
+public sealed class FloorPlanCancelRequest
+{
+    public string? JobId { get; set; }
+}
+
+[TsExport]
 public sealed class ExporterRunResponse
 {
     public bool Success { get; set; }
+
+    public bool Cancelled { get; set; }
+
+    public bool PartialOutput { get; set; }
+
+    public string? OutputDirectory { get; set; }
+
+    public string? JobId { get; set; }
 
     public string? Error { get; set; }
 

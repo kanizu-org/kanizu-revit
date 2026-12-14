@@ -44,7 +44,7 @@ public static class GisNetworkSource
         new FilteredElementCollector(document)
             .OfClass(typeof(Level))
             .Cast<Level>()
-            .Select(level => (Key: level.LookupParameter(SharedParameterManager.ImdfLevelIdParameterName)?.AsString() ?? string.Empty, Level: level))
+            .Select(level => (Key: SharedParameterManager.ReadLevelId(level) ?? string.Empty, Level: level))
             .Where(pair => pair.Key.Length > 0)
             .GroupBy(pair => pair.Key, StringComparer.Ordinal)
             .Where(group => group.Count() == 1)

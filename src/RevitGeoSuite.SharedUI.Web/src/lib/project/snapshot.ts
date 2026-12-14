@@ -32,6 +32,17 @@ export async function refreshProjectSnapshot(): Promise<ProjectSnapshot> {
   return get(projectSnapshot)
 }
 
+/**
+ * Shows a snapshot that a change to the model returned. Refused, with false, when another project is
+ * shown or a newer revision already is, so a late reply never replaces newer state.
+ */
+export function adoptProjectSnapshot(next: ProjectSnapshot): boolean {
+  const shown = get(projectSnapshot)
+  if (next.state !== 'active' || !next.documentId || next.documentId !== shown.documentId || next.revision < shown.revision) return false
+  projectSnapshot.set(next)
+  return true
+}
+
 /** Forgets the shown project at once, so nothing reads it while the next snapshot loads. */
 function clearProject(): void {
   generation++

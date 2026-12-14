@@ -1,3 +1,3 @@
 export type WizardStep = 'views' | 'preview' | 'export'
-export type ExportStatus = 'idle' | 'running' | 'done' | 'failed'
+export type ExportStatus = 'idle' | 'running' | 'done' | 'cancelled' | 'failed'
 export type ProfileValue = '' | `${string}:${string}`
