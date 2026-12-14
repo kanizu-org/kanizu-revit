@@ -765,12 +765,24 @@ internal static class KanizuHandoverV2Executor
                 return (null, "Skipped", $"Host wall '{opening.HostWallKey}' for opening '{opening.SyncKey}' was not found in the active document.");
             }
 
-            FamilySymbol? symbol = doorSymbols.FirstOrDefault(s =>
+            string? familyName = (doorSymbols.FirstOrDefault(s =>
                     string.Equals(s.FamilyName, opening.Family, StringComparison.OrdinalIgnoreCase))
-                ?? doorSymbols.FirstOrDefault();
-            if (symbol is null)
+                ?? doorSymbols.FirstOrDefault())?.FamilyName;
+            if (familyName is null)
             {
                 return (null, "Skipped", $"No OST_Doors family is loaded for hosted opening '{opening.SyncKey}' (requested '{opening.Family}').");
+            }
+
+            List<FamilySymbol> familyTypes = doorSymbols
+                .Where(s => string.Equals(s.FamilyName, familyName, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            OpeningTypeChoice choice = ProjectedHandoverV2OpeningTypes.Choose(
+                familyTypes.Select(s => new OpeningTypeDimensions(s.Name, ReadOpeningWidthFeet(s), ReadOpeningHeightFeet(s))).ToList(),
+                opening.WidthMeters,
+                opening.HeightMeters);
+            if (choice.Error is not null)
+            {
+                return (null, "Skipped", $"Hosted opening '{opening.SyncKey}' ({familyName}): {choice.Error}");
             }
 
             using SubTransaction sub = new(doc);
@@ -781,6 +793,20 @@ internal static class KanizuHandoverV2Executor
 
             try
             {
+                FamilySymbol symbol;
+                if (choice.ReuseIndex is int reuse)
+                {
+                    symbol = familyTypes[reuse];
+                }
+                else
+                {
+                    // A new type only this opening's size uses, so no other element changes.
+                    symbol = familyTypes[choice.DuplicateFromIndex!.Value].Duplicate(choice.DuplicateName) as FamilySymbol
+                        ?? throw new InvalidOperationException($"Could not create door type '{choice.DuplicateName}'.");
+                    TrySetDoubleParam(symbol, widthFeet, BuiltInParameter.DOOR_WIDTH, BuiltInParameter.FAMILY_WIDTH_PARAM, WidthParameterNames);
+                    TrySetDoubleParam(symbol, heightFeet, BuiltInParameter.DOOR_HEIGHT, BuiltInParameter.FAMILY_HEIGHT_PARAM, HeightParameterNames);
+                }
+
                 if (!symbol.IsActive)
                 {
                     symbol.Activate();
@@ -807,11 +833,27 @@ internal static class KanizuHandoverV2Executor
                 TrySetDoubleParam(inst, widthFeet, BuiltInParameter.DOOR_WIDTH, BuiltInParameter.FAMILY_WIDTH_PARAM, WidthParameterNames);
                 TrySetDoubleParam(inst, heightFeet, BuiltInParameter.DOOR_HEIGHT, BuiltInParameter.FAMILY_HEIGHT_PARAM, HeightParameterNames);
                 TrySetDoubleParam(inst, sillFeet, BuiltInParameter.INSTANCE_SILL_HEIGHT_PARAM, null, SillHeightParameterNames);
+                doc.Regenerate();
+
+                double? builtWidthFeet = ReadOpeningWidthFeet(inst) ?? ReadOpeningWidthFeet(symbol);
+                double? builtHeightFeet = ReadOpeningHeightFeet(inst) ?? ReadOpeningHeightFeet(symbol);
+                if (!ProjectedHandoverV2OpeningTypes.SizeMatches(builtWidthFeet, builtHeightFeet, opening.WidthMeters, opening.HeightMeters))
+                {
+                    sub.RollBack();
+                    return (null, "Skipped",
+                        $"Hosted opening '{opening.SyncKey}' requested {opening.WidthMeters:0.###} x {opening.HeightMeters:0.###} m, " +
+                        $"but door type '{symbol.Name}' ({familyName}) builds {FormatFeetAsMeters(builtWidthFeet)} x {FormatFeetAsMeters(builtHeightFeet)} m.");
+                }
 
                 StampSyncMetadata(inst, ownerAppId, opening.SyncKey, opening.Id);
                 if (sub.Commit() != TransactionStatus.Committed)
                 {
                     return (null, "Skipped", $"SubTransaction commit failed for hosted opening '{opening.SyncKey}'.");
+                }
+
+                if (choice.DuplicateName is not null)
+                {
+                    doorSymbols.Add(symbol);
                 }
 
                 return (inst, "HostedDoorFamily", string.Empty);
@@ -2088,6 +2130,33 @@ internal static class KanizuHandoverV2Executor
         Parameter? p = symbol.LookupParameter(parameterName);
         return p is not null && p.HasValue && p.StorageType == StorageType.Double ? p.AsDouble() : null;
     }
+
+    private static double? ReadOpeningWidthFeet(Element elem) =>
+        ReadDoubleParam(elem, BuiltInParameter.DOOR_WIDTH, BuiltInParameter.FAMILY_WIDTH_PARAM, WidthParameterNames);
+
+    private static double? ReadOpeningHeightFeet(Element elem) =>
+        ReadDoubleParam(elem, BuiltInParameter.DOOR_HEIGHT, BuiltInParameter.FAMILY_HEIGHT_PARAM, HeightParameterNames);
+
+    private static double? ReadDoubleParam(Element elem, BuiltInParameter primary, BuiltInParameter secondary, string[] fallbackNames)
+    {
+        Parameter? p = elem.get_Parameter(primary) ?? elem.get_Parameter(secondary);
+        if (p is null)
+        {
+            foreach (string name in fallbackNames)
+            {
+                p = elem.LookupParameter(name);
+                if (p is not null)
+                {
+                    break;
+                }
+            }
+        }
+
+        return p is not null && p.HasValue && p.StorageType == StorageType.Double ? p.AsDouble() : null;
+    }
+
+    private static string FormatFeetAsMeters(double? feet) =>
+        feet.HasValue ? (feet.Value / MetersToFeet).ToString("0.###", CultureInfo.InvariantCulture) : "unknown";
 
     private static void TrySetDoubleParam(
         Element elem,
