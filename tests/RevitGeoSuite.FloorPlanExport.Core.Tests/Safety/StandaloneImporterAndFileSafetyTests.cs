@@ -680,7 +680,7 @@ public sealed class StandaloneImporterAndFileSafetyTests : IDisposable
         List<PlannedUnitFloor> failedUnits = new();
         UnitFloorRingPreparation ringPrep = UnitFloorPlanner.PrepareCreationRings(planned);
         Assert.False(ringPrep.IsComplete);
-        Assert.Single(ringPrep.SurvivingPolygons);
+        Assert.Single(ringPrep.EmittedPolygons);
         Assert.Single(ringPrep.DroppedPolygons);
 
         if (!ringPrep.IsComplete)
@@ -840,6 +840,91 @@ public sealed class StandaloneImporterAndFileSafetyTests : IDisposable
         HostFloorCoverage result = Assert.Single(evaluated);
         Assert.Equal(0.6d, result.CoveredShare, 6);
         Assert.False(result.Replaceable);
+    }
+
+    [Fact]
+    public void R3_DeletionEligibility_UsesTheAreaOfTheEmittedRingsNotTheSourcePolygon()
+    {
+        // The source covers 95.02 % of the host, but its (0.9502, 0) corner lies 1.5 mm from the
+        // previous one, so the floor sketch drops it and covers only 94.945 %.
+        HostFloorOutline host = new("host-uid-r3", 501, 1, "Concourse", Box(0, 0, 1, 10));
+        Polygon unit = Factory.CreatePolygon(new[]
+        {
+            new Coordinate(0, 0), new Coordinate(0.9487, 0), new Coordinate(0.9502, 0),
+            new Coordinate(0.9502, 10), new Coordinate(0, 10), new Coordinate(0, 0),
+        });
+
+        UnitFloorPlan plan = UnitFloorPlanner.Plan(new[] { new UnitFloorSource("u-r3", unit) }, new[] { host });
+        PlannedUnitFloor planned = Assert.Single(plan.Units);
+        UnitFloorRingPreparation prepared = UnitFloorPlanner.PrepareCreationRings(planned);
+        Assert.True(prepared.IsComplete);
+        Assert.Equal(4, Assert.Single(prepared.Rings).Count);
+
+        HostFloorCoverage preview = Assert.Single(plan.Hosts);
+        HostFloorCoverage evaluated = Assert.Single(UnitFloorPlanner.EvaluateDeletionEligibility(
+            plan, new[] { planned }, Array.Empty<PlannedUnitFloor>()));
+
+        Assert.Equal(0.94945d, evaluated.CoveredShare, 5);
+        Assert.False(evaluated.Replaceable);
+        Assert.Equal(0.94945d, preview.CoveredShare, 5);
+        Assert.False(preview.Replaceable);
+    }
+
+    [Fact]
+    public void R3_PrepareCreationRings_TreatsADroppedHoleAsIncomplete()
+    {
+        // A 1 mm hole cannot become a sketch loop. Filling it would change the floor's topology.
+        Polygon withTinyHole = Factory.CreatePolygon(
+            Factory.CreateLinearRing(Box(0, 0, 10, 10).Shell.Coordinates),
+            new[]
+            {
+                Factory.CreateLinearRing(new[]
+                {
+                    new Coordinate(5, 5), new Coordinate(5.001, 5), new Coordinate(5.001, 5.001), new Coordinate(5, 5),
+                }),
+            });
+        HostFloorOutline host = new("host-uid-hole", 502, 1, "Concourse", Box(0, 0, 10, 10));
+
+        UnitFloorPlan plan = UnitFloorPlanner.Plan(new[] { new UnitFloorSource("u-hole", withTinyHole) }, new[] { host });
+        PlannedUnitFloor planned = Assert.Single(plan.Units);
+        UnitFloorRingPreparation prepared = UnitFloorPlanner.PrepareCreationRings(planned);
+
+        Assert.False(prepared.IsComplete);
+        Assert.Empty(prepared.EmittedPolygons);
+        HostFloorCoverage evaluated = Assert.Single(UnitFloorPlanner.EvaluateDeletionEligibility(
+            plan, new[] { planned }, Array.Empty<PlannedUnitFloor>()));
+        Assert.False(evaluated.Replaceable);
+    }
+
+    [Fact]
+    public void R3_PrepareCreationRings_TreatsAnInvalidSimplifiedSketchAsIncomplete()
+    {
+        // Dropping the corner 1.8 mm after (10, 5) moves the sloped edge 0.5 mm down at x = 5,
+        // past the hole corner at (5, 7.5003), so the emitted shell would cut through the hole.
+        Polygon source = Factory.CreatePolygon(
+            Factory.CreateLinearRing(new[]
+            {
+                new Coordinate(0, 0), new Coordinate(10, 0), new Coordinate(10, 5),
+                new Coordinate(9.999, 5.0015), new Coordinate(0, 10), new Coordinate(0, 0),
+            }),
+            new[]
+            {
+                Factory.CreateLinearRing(new[]
+                {
+                    new Coordinate(4, 7), new Coordinate(6, 7), new Coordinate(5, 7.5003), new Coordinate(4, 7),
+                }),
+            });
+        Assert.True(source.IsValid);
+        HostFloorOutline host = new("host-uid-topology", 503, 1, "Concourse", source.Shell.Factory.CreatePolygon(source.Shell));
+
+        UnitFloorPlan plan = UnitFloorPlanner.Plan(new[] { new UnitFloorSource("u-topology", source) }, new[] { host });
+        PlannedUnitFloor planned = Assert.Single(plan.Units);
+        UnitFloorRingPreparation prepared = UnitFloorPlanner.PrepareCreationRings(planned);
+
+        Assert.False(prepared.IsComplete);
+        Assert.Single(prepared.DroppedPolygons);
+        Assert.False(Assert.Single(UnitFloorPlanner.EvaluateDeletionEligibility(
+            plan, new[] { planned }, Array.Empty<PlannedUnitFloor>())).Replaceable);
     }
 
     // -------------------------------------------------------------------------

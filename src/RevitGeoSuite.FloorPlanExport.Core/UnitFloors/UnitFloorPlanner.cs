@@ -131,21 +131,21 @@ public sealed class UnitFloorRingPreparation
 {
     public UnitFloorRingPreparation(
         IReadOnlyList<IReadOnlyList<(double X, double Y)>> rings,
-        IReadOnlyList<Polygon> survivingPolygons,
+        IReadOnlyList<Polygon> emittedPolygons,
         IReadOnlyList<Polygon> droppedPolygons)
     {
         Rings = rings ?? throw new ArgumentNullException(nameof(rings));
-        SurvivingPolygons = survivingPolygons ?? throw new ArgumentNullException(nameof(survivingPolygons));
+        EmittedPolygons = emittedPolygons ?? throw new ArgumentNullException(nameof(emittedPolygons));
         DroppedPolygons = droppedPolygons ?? throw new ArgumentNullException(nameof(droppedPolygons));
     }
 
     public IReadOnlyList<IReadOnlyList<(double X, double Y)>> Rings { get; }
 
-    public IReadOnlyList<Polygon> SurvivingPolygons { get; }
+    public IReadOnlyList<Polygon> EmittedPolygons { get; }
 
     public IReadOnlyList<Polygon> DroppedPolygons { get; }
 
-    public bool IsComplete => SurvivingPolygons.Count > 0 && DroppedPolygons.Count == 0;
+    public bool IsComplete => EmittedPolygons.Count > 0 && DroppedPolygons.Count == 0;
 }
 
 public sealed class UnitFloorPlan
@@ -243,23 +243,22 @@ public static class UnitFloorPlanner
                 : new PlannedUnitFloor(unit, UnitFloorStatus.NoHost, polygons, null, bestShare));
         }
 
-        List<Polygon> plannedPolygons = planned.Where(unit => unit.WillCreate).SelectMany(unit => unit.Polygons).ToList();
-        List<HostFloorCoverage> coverage = new(cleanHosts.Count);
-        foreach ((HostFloorOutline host, NtsGeometry outline) in cleanHosts)
-        {
-            int unitCount = planned.Count(unit => ReferenceEquals(unit.Host, host));
-            double share = ComputeCoveredShare(outline, plannedPolygons);
-            coverage.Add(new HostFloorCoverage(host, unitCount, share, share >= options.ReplaceCoverage));
-        }
+        IReadOnlyList<HostFloorCoverage> coverage = EvaluateHosts(
+            cleanHosts,
+            planned.Where(unit => unit.WillCreate).ToList(),
+            Array.Empty<PlannedUnitFloor>(),
+            options);
 
         return new UnitFloorPlan(planned, coverage);
     }
 
     /// <summary>
     /// Converts every polygon part of <paramref name="unit"/> to Revit floor rings via
-    /// <see cref="UnitFloorRings.FromPolygon"/>, tracking which polygon parts survived and which
-    /// collapsed so callers can reject incomplete multipart geometry instead of counting dropped
-    /// parts toward host-floor replacement coverage (P0-3).
+    /// <see cref="UnitFloorRings.FromPolygon"/>. Each part's emitted polygon is rebuilt from the
+    /// rings the floor sketch will actually get, so coverage is measured on what Revit receives.
+    /// A part is dropped when its shell collapses, when it loses a hole, or when the simplified
+    /// rings no longer form a valid polygon; callers treat any dropped part as an incomplete unit
+    /// (P0-3).
     /// </summary>
     public static UnitFloorRingPreparation PrepareCreationRings(
         PlannedUnitFloor unit,
@@ -271,7 +270,7 @@ public static class UnitFloorPlanner
         }
 
         List<IReadOnlyList<(double X, double Y)>> allRings = new();
-        List<Polygon> survivingPolygons = new();
+        List<Polygon> emittedPolygons = new();
         List<Polygon> droppedPolygons = new();
 
         foreach (Polygon polygon in unit.Polygons)
@@ -282,17 +281,31 @@ public static class UnitFloorPlanner
             }
 
             IReadOnlyList<IReadOnlyList<(double X, double Y)>> rings = UnitFloorRings.FromPolygon(polygon, minSegmentMetres);
-            if (rings.Count == 0)
+            Polygon? emitted = rings.Count == 1 + polygon.NumInteriorRings ? EmittedPolygon(polygon.Factory, rings) : null;
+            if (emitted is null)
             {
                 droppedPolygons.Add(polygon);
                 continue;
             }
 
             allRings.AddRange(rings);
-            survivingPolygons.Add(polygon);
+            emittedPolygons.Add(emitted);
         }
 
-        return new UnitFloorRingPreparation(allRings, survivingPolygons, droppedPolygons);
+        return new UnitFloorRingPreparation(allRings, emittedPolygons, droppedPolygons);
+    }
+
+    /// <summary>The polygon the sketch rings describe, or null when they do not form a valid one.</summary>
+    private static Polygon? EmittedPolygon(GeometryFactory factory, IReadOnlyList<IReadOnlyList<(double X, double Y)>> rings)
+    {
+        LinearRing[] closed = rings
+            .Select(ring => factory.CreateLinearRing(ring
+                .Append(ring[0])
+                .Select(point => new Coordinate(point.X, point.Y))
+                .ToArray()))
+            .ToArray();
+        Polygon emitted = factory.CreatePolygon(closed[0], closed.Skip(1).ToArray());
+        return emitted.IsValid ? emitted : null;
     }
 
     /// <summary>
@@ -322,8 +335,23 @@ public static class UnitFloorPlanner
             throw new ArgumentNullException(nameof(failedUnits));
         }
 
-        options ??= new UnitFloorPlanOptions();
+        return EvaluateHosts(
+            plan.Hosts.Select(coverage => (coverage.Host, Clean(coverage.Host.Outline))).ToList(),
+            createdUnits,
+            failedUnits,
+            options ?? new UnitFloorPlanOptions());
+    }
 
+    /// <summary>
+    /// Host coverage from the emitted sketch polygons of <paramref name="createdUnits"/>. A host is
+    /// never replaceable while a failed or incomplete unit lies on it.
+    /// </summary>
+    private static IReadOnlyList<HostFloorCoverage> EvaluateHosts(
+        IReadOnlyList<(HostFloorOutline Host, NtsGeometry Outline)> hosts,
+        IReadOnlyCollection<PlannedUnitFloor> createdUnits,
+        IReadOnlyCollection<PlannedUnitFloor> failedUnits,
+        UnitFloorPlanOptions options)
+    {
         List<Polygon> createdPolygons = new();
         List<PlannedUnitFloor> incompleteCreatedUnits = new();
         foreach (PlannedUnitFloor unit in createdUnits)
@@ -334,18 +362,16 @@ public static class UnitFloorPlanner
             }
 
             UnitFloorRingPreparation ringPrep = PrepareCreationRings(unit);
-            createdPolygons.AddRange(ringPrep.SurvivingPolygons);
+            createdPolygons.AddRange(ringPrep.EmittedPolygons);
             if (!ringPrep.IsComplete)
             {
                 incompleteCreatedUnits.Add(unit);
             }
         }
 
-        List<HostFloorCoverage> evaluated = new(plan.Hosts.Count);
-        foreach (HostFloorCoverage hostCoverage in plan.Hosts)
+        List<HostFloorCoverage> evaluated = new(hosts.Count);
+        foreach ((HostFloorOutline host, NtsGeometry outline) in hosts)
         {
-            HostFloorOutline host = hostCoverage.Host;
-            NtsGeometry outline = Clean(host.Outline);
             int createdUnitCount = createdUnits.Count(unit =>
                 unit is not null && IsSameHost(unit.Host, host));
 

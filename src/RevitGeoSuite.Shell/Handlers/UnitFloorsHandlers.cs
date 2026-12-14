@@ -338,12 +338,14 @@ internal static class UnitFloorsWork
                         continue;
                     }
 
-                    doc.Delete(liveHost.Id);
+                    // Deleting the floor invalidates liveHost, so its id is read first.
+                    ElementId liveHostId = liveHost.Id;
+                    doc.Delete(liveHostId);
                     deleted++;
                     link.ReplacedFloors.Add(new UnitFloorLinkReplaced
                     {
                         UniqueId = host.Host.UniqueId,
-                        ElementId = liveHost.Id.Value,
+                        ElementId = liveHostId.Value,
                         TypeName = host.Host.TypeName,
                         CoveredShare = Math.Round(host.CoveredShare, 4),
                     });
