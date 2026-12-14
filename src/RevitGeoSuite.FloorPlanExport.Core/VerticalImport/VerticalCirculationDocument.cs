@@ -580,6 +580,7 @@ public static class VerticalCirculationParser
         foreach (JToken token in ReadArray(root, "flights", label))
         {
             VerticalCirculationFlight flight = ParseFlight(AsObject(token, $"{label}.flights[]"), label);
+            RejectReservedCanonicalId(flight.Id, $"{label}.flights[]");
             if (allCanonicalIds.TryGetValue(flight.Id, out string? existingKind))
             {
                 throw new InvalidDataException(
@@ -596,6 +597,7 @@ public static class VerticalCirculationParser
         foreach (JToken token in ReadArray(root, "shafts", label))
         {
             VerticalCirculationShaft shaft = ParseShaft(AsObject(token, $"{label}.shafts[]"), label);
+            RejectReservedCanonicalId(shaft.Id, $"{label}.shafts[]");
             if (allCanonicalIds.TryGetValue(shaft.Id, out string? existingKind))
             {
                 throw new InvalidDataException(
@@ -612,6 +614,7 @@ public static class VerticalCirculationParser
         foreach (JToken token in ReadArray(root, "voided_openings", label))
         {
             VerticalCirculationVoid voidOpening = ParseVoid(AsObject(token, $"{label}.voided_openings[]"), label);
+            RejectReservedCanonicalId(voidOpening.Id, $"{label}.voided_openings[]");
             if (allCanonicalIds.TryGetValue(voidOpening.Id, out string? existingKind))
             {
                 throw new InvalidDataException(
@@ -636,6 +639,20 @@ public static class VerticalCirculationParser
             Array.AsReadOnly(flights.ToArray()),
             Array.AsReadOnly(shafts.ToArray()),
             Array.AsReadOnly(voids.ToArray()));
+    }
+
+    /// <summary>
+    /// F10: Source canonical IDs must never contain <see cref="VerticalImportLinkFile.VoidAdditionalHostSeparator"/>,
+    /// which is reserved for generated secondary host-opening linkage keys (<c>&lt;voidId&gt;::host:&lt;floorId&gt;</c>).
+    /// Without this, a source void named <c>v::host:501</c> collides with the key generated for void <c>v</c>.
+    /// </summary>
+    private static void RejectReservedCanonicalId(string id, string context)
+    {
+        if (id.IndexOf(VerticalImportLinkFile.VoidAdditionalHostSeparator, StringComparison.Ordinal) >= 0)
+        {
+            throw new InvalidDataException(
+                $"{context}: canonical id '{id}' contains the reserved separator '{VerticalImportLinkFile.VoidAdditionalHostSeparator}', which is reserved for generated secondary host-opening linkage keys.");
+        }
     }
 
     private static VerticalCirculationFlight ParseFlight(JObject obj, string label)

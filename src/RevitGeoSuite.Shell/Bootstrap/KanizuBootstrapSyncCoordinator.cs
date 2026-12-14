@@ -658,115 +658,110 @@ public static class KanizuBootstrapSyncCoordinator
                     throw new InvalidOperationException("Revit failed to start the outer Kanizu Bootstrap Sync transaction group.");
                 }
 
-                try
-                {
-                    // Step 1 summary
-                    result.Steps.Add(new KanizuBootstrapStepSummary(
-                        KanizuBootstrapSyncPlanner.StepTemplate,
-                        "Template",
-                        "ok",
-                        createdFromTemplate
-                            ? $"Created from '{Path.GetFileName(resolvedTemplatePath ?? "template.rte")}' via Kanizu StarterKit bootstrapper."
-                            : $"Re-syncing open document '{doc.Title}'."));
-
-                    // Step 2: Shared coordinates & geodetic metadata (skipped when unchanged already-adopted frame)
-                    string resolvedModelId = ApplySharedCoordinatesAndMetadata(
-                        doc,
-                        loaded,
-                        plan.CoordinatePlan,
-                        createdFromTemplate,
-                        expectedCreatedModelId,
-                        result);
-                    result.ModelId = resolvedModelId;
-
-                    // Step 3: Create / match levels and FloorPlan views (strict required metadata writes)
-                    Dictionary<string, (Level Level, ViewPlan FloorPlan)> levelsByKey =
-                        SyncLevelsAndFloorPlans(doc, plan.Levels, step1CreatedLevelIds, result, out List<PersistedBootstrapLevelBinding> levelBindings);
-
-                    // Step 4: Site Map DXF (ImportPlacement.Shared, ThisViewOnly = false)
-                    ExecuteDxfLinkStep(
-                        doc,
-                        KanizuBootstrapSyncPlanner.StepSiteMapDxf,
-                        "Site Map DXF",
-                        plan.SiteMapDxfPlan,
-                        stagedDxfPlansByPath,
-                        levelsByKey,
-                        result);
-
-                    // Step 5: Per-floor 2D GDB Reference DXFs (ImportPlacement.Shared, ThisViewOnly = true)
-                    ExecuteFloorGdbDxfSteps(doc, plan.FloorGdbDxfPlans, stagedDxfPlansByPath, levelsByKey, result);
-
-                    // Step 6: Lightweight 3D Surrounding PLATEAU Buildings (KNZ_Ref_ContextBuildings_3D)
-                    ExecuteContextBuildingsStep(doc, plan.ContextBuildingsPlan, plan.CoordinatePlan, result);
-
-                    // Step 7: Native 3D ShellImport (inside outer group, zero sidecars in B, fail-fast, live SkipExisting verification)
-                    ShellImportLinkFile? updatedShellLink = ExecuteShellImportStep(
-                        doc,
-                        plan.ShellImportPlan,
-                        preflightHandovers,
-                        resolvedShellLink.LinkFile,
-                        result);
-
-                    // Step 8: Native 3D VerticalImport (inside outer group, StairsEditScope outside transactions, zero sidecars in B, fail-fast)
-                    VerticalImportLinkFile? updatedVerticalLink = ExecuteVerticalImportStep(
-                        doc,
-                        plan.VerticalImportPlan,
-                        preflightHandovers,
-                        resolvedVerticalLink.LinkFile,
-                        result);
-
-                    // Step 9: Persist bindings, station identity, preserved/updated adopted baseline, and in-model v1 handover linkage.
-                    PersistBootstrapSyncState(
-                        doc,
-                        loaded,
-                        plan.CoordinatePlan,
-                        resolvedModelId,
-                        levelBindings,
-                        existingSyncState,
-                        updatedShellLink,
-                        updatedVerticalLink);
-
-                    // Step 10: Final state verification (including bound level metadata readback!) BEFORE assimilation.
-                    VerifyFinalDocumentState(doc, plan, resolvedModelId, loaded.Paths.BootstrapDirectory);
-
-                    TransactionStatus assimilateStatus = outerGroup.Assimilate();
-                    if (assimilateStatus != TransactionStatus.Committed)
+                // F3: a failed or refused Revit rollback is raised as KanizuBootstrapRollbackFailedException together
+                // with the original failure, never hidden behind the original exception.
+                return KanizuBootstrapRevitRollback.Run(
+                    () =>
                     {
-                        throw new InvalidOperationException(
-                            $"Revit did not assimilate the Kanizu Bootstrap Sync transaction group (status: {assimilateStatus}).");
-                    }
+                        // Step 1 summary
+                        result.Steps.Add(new KanizuBootstrapStepSummary(
+                            KanizuBootstrapSyncPlanner.StepTemplate,
+                            "Template",
+                            "ok",
+                            createdFromTemplate
+                                ? $"Created from '{Path.GetFileName(resolvedTemplatePath ?? "template.rte")}' via Kanizu StarterKit bootstrapper."
+                                : $"Re-syncing open document '{doc.Title}'."));
 
-                    // Finding 9: Retain external DXF backups through post-assimilate persistence (SaveAs for new projects),
-                    // deleting backups ONLY after SaveAs succeeds and restoring backups cleanly if SaveAs fails.
-                    dxfStage.CommitAfter(afterAssimilateBeforeDxfCommit is null
-                        ? null
-                        : () => afterAssimilateBeforeDxfCommit(doc, result));
+                        // Step 2: Shared coordinates & geodetic metadata (skipped when unchanged already-adopted frame)
+                        string resolvedModelId = ApplySharedCoordinatesAndMetadata(
+                            doc,
+                            loaded,
+                            plan.CoordinatePlan,
+                            createdFromTemplate,
+                            expectedCreatedModelId,
+                            result);
+                        result.ModelId = resolvedModelId;
 
-                    if (result.LegacyFilesForCleanup.Count > 0)
-                    {
-                        result.Warnings.Add(
-                            $"Migrated {result.LegacyFilesForCleanup.Count} legacy CAD link(s) to '{plan.DxfOutputDirectory}'. Legacy file(s) under '{Path.Combine(loaded.Paths.BootstrapDirectory, KanizuBootstrapDxfPathResolver.LegacyBundleDxfSubdirectoryName)}' were left untouched for explicit cleanup.");
-                    }
+                        // Step 3: Create / match levels and FloorPlan views (strict required metadata writes)
+                        Dictionary<string, (Level Level, ViewPlan FloorPlan)> levelsByKey =
+                            SyncLevelsAndFloorPlans(doc, plan.Levels, step1CreatedLevelIds, result, out List<PersistedBootstrapLevelBinding> levelBindings);
 
-                    result.Succeeded = true;
-                    return result;
-                }
-                catch
-                {
-                    if (outerGroup.GetStatus() == TransactionStatus.Started)
-                    {
-                        try
+                        // Step 4: Site Map DXF (ImportPlacement.Shared, ThisViewOnly = false)
+                        ExecuteDxfLinkStep(
+                            doc,
+                            KanizuBootstrapSyncPlanner.StepSiteMapDxf,
+                            "Site Map DXF",
+                            plan.SiteMapDxfPlan,
+                            stagedDxfPlansByPath,
+                            levelsByKey,
+                            result);
+
+                        // Step 5: Per-floor 2D GDB Reference DXFs (ImportPlacement.Shared, ThisViewOnly = true)
+                        ExecuteFloorGdbDxfSteps(doc, plan.FloorGdbDxfPlans, stagedDxfPlansByPath, levelsByKey, result);
+
+                        // Step 6: Lightweight 3D Surrounding PLATEAU Buildings (KNZ_Ref_ContextBuildings_3D)
+                        ExecuteContextBuildingsStep(doc, plan.ContextBuildingsPlan, plan.CoordinatePlan, result);
+
+                        // Step 7: Native 3D ShellImport (inside outer group, zero sidecars in B, fail-fast, live SkipExisting verification)
+                        ShellImportLinkFile? updatedShellLink = ExecuteShellImportStep(
+                            doc,
+                            plan.ShellImportPlan,
+                            preflightHandovers,
+                            resolvedShellLink.LinkFile,
+                            result);
+
+                        // Step 8: Native 3D VerticalImport (inside outer group, StairsEditScope outside transactions, zero sidecars in B, fail-fast)
+                        VerticalImportLinkFile? updatedVerticalLink = ExecuteVerticalImportStep(
+                            doc,
+                            plan.VerticalImportPlan,
+                            preflightHandovers,
+                            resolvedVerticalLink.LinkFile,
+                            result);
+
+                        // Step 9: Persist bindings, station identity, preserved/updated adopted baseline, and in-model v1 handover linkage.
+                        PersistBootstrapSyncState(
+                            doc,
+                            loaded,
+                            plan.CoordinatePlan,
+                            resolvedModelId,
+                            levelBindings,
+                            existingSyncState,
+                            updatedShellLink,
+                            updatedVerticalLink);
+
+                        // Step 10: Final state verification (including bound level metadata readback!) BEFORE assimilation.
+                        VerifyFinalDocumentState(doc, plan, resolvedModelId, loaded.Paths.BootstrapDirectory);
+
+                        TransactionStatus assimilateStatus = outerGroup.Assimilate();
+                        if (assimilateStatus != TransactionStatus.Committed)
                         {
-                            outerGroup.RollBack();
+                            throw new InvalidOperationException(
+                                $"Revit did not assimilate the Kanizu Bootstrap Sync transaction group (status: {assimilateStatus}).");
                         }
-                        catch (Exception)
-                        {
-                            // Best-effort rollback of outer group if Revit already aborted it.
-                        }
-                    }
 
-                    throw;
-                }
+                        // Finding 9: Retain external DXF backups through post-assimilate persistence (SaveAs for new projects),
+                        // deleting backups ONLY after SaveAs succeeds and restoring backups cleanly if SaveAs fails.
+                        dxfStage.CommitAfter(afterAssimilateBeforeDxfCommit is null
+                            ? null
+                            : () => afterAssimilateBeforeDxfCommit(doc, result));
+
+                        if (result.LegacyFilesForCleanup.Count > 0)
+                        {
+                            result.Warnings.Add(
+                                $"Migrated {result.LegacyFilesForCleanup.Count} legacy CAD link(s) to '{plan.DxfOutputDirectory}'. Legacy file(s) under '{Path.Combine(loaded.Paths.BootstrapDirectory, KanizuBootstrapDxfPathResolver.LegacyBundleDxfSubdirectoryName)}' were left untouched for explicit cleanup.");
+                        }
+
+                        result.Succeeded = true;
+                        return result;
+                    },
+                    groupNeedsRollback: () => outerGroup.GetStatus() == TransactionStatus.Started,
+                    rollBack: () =>
+                    {
+                        TransactionStatus rollbackStatus = outerGroup.RollBack();
+                        return rollbackStatus == TransactionStatus.RolledBack
+                            ? null
+                            : $"TransactionGroup.RollBack() returned {rollbackStatus} instead of RolledBack for the Kanizu Bootstrap Sync transaction group.";
+                    });
             },
             onFailure: (failureMessage, preservedBackupDir, rollbackErrors) =>
             {
@@ -2346,6 +2341,7 @@ public static class KanizuBootstrapSyncCoordinator
 
         string? gisId = ReadSharedString(elem, GisSharedParameters.Id, fallbackName: "gis_id");
         string? gisRevitKey = ReadSharedString(elem, GisSharedParameters.GisKey, fallbackName: "gis_revit_key");
+        KanizuElementOwnershipStorage.TryRead(elem, out string? ownerApplicationId, out string? ownerLinkKey);
 
         return new LiveRevitElementDescriptor(
             elem.UniqueId ?? string.Empty,
@@ -2354,7 +2350,9 @@ public static class KanizuBootstrapSyncCoordinator
             dsAppId,
             dsAppDataId,
             gisId,
-            gisRevitKey);
+            gisRevitKey,
+            ownerApplicationId,
+            ownerLinkKey);
     }
 
     private static string? ReadSharedString(Element element, string parameterName, string? fallbackName = null)

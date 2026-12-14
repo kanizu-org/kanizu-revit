@@ -24,7 +24,9 @@ public sealed class LiveRevitElementDescriptor
         string? directShapeApplicationId = null,
         string? directShapeApplicationDataId = null,
         string? gisId = null,
-        string? gisRevitKey = null)
+        string? gisRevitKey = null,
+        string? kanizuOwnerApplicationId = null,
+        string? kanizuOwnerLinkKey = null)
     {
         UniqueId = uniqueId ?? string.Empty;
         ElementClass = elementClass ?? string.Empty;
@@ -33,6 +35,8 @@ public sealed class LiveRevitElementDescriptor
         DirectShapeApplicationDataId = string.IsNullOrWhiteSpace(directShapeApplicationDataId) ? null : directShapeApplicationDataId!.Trim();
         GisId = string.IsNullOrWhiteSpace(gisId) ? null : gisId!.Trim();
         GisRevitKey = string.IsNullOrWhiteSpace(gisRevitKey) ? null : gisRevitKey!.Trim();
+        KanizuOwnerApplicationId = string.IsNullOrWhiteSpace(kanizuOwnerApplicationId) ? null : kanizuOwnerApplicationId!.Trim();
+        KanizuOwnerLinkKey = string.IsNullOrWhiteSpace(kanizuOwnerLinkKey) ? null : kanizuOwnerLinkKey!.Trim();
     }
 
     public string UniqueId { get; }
@@ -54,6 +58,15 @@ public sealed class LiveRevitElementDescriptor
 
     /// <summary>Optional Kanizu shared parameter <c>gis_key</c> / <c>gis_revit_key</c> stamped on the live Revit element.</summary>
     public string? GisRevitKey { get; }
+
+    /// <summary>
+    /// Owner application of the Kanizu element-ownership stamp written when Kanizu created the element
+    /// (<c>Kanizu.ShellImport</c> or <c>Kanizu.VerticalImport</c>), or null when the element carries no stamp.
+    /// </summary>
+    public string? KanizuOwnerApplicationId { get; }
+
+    /// <summary>Exact link key recorded in the Kanizu element-ownership stamp (for example <c>void-1::host:501</c>).</summary>
+    public string? KanizuOwnerLinkKey { get; }
 }
 
 /// <summary>Outcome of resolving model-owned or read-only migrated legacy v1 handover linkage.</summary>
@@ -295,7 +308,8 @@ public static class KanizuBootstrapLegacySidecarMigrator
             }
         }
 
-        return ValidateStampedKanizuMetadata(entry.CanonicalId, entry.GisId, entry.GisRevitKey, element, out mismatchReason);
+        string shellKey = (entry.CanonicalId ?? string.Empty).Trim();
+        return ValidateKanizuOwnership(ShellDirectShapeApplicationId, shellKey, shellKey, entry.GisId, entry.GisRevitKey, element, out mismatchReason);
     }
 
     /// <summary>
@@ -459,72 +473,113 @@ public static class KanizuBootstrapLegacySidecarMigrator
             }
         }
 
-        return ValidateStampedKanizuMetadata(baseCanonicalId, entry.GisId, entry.GisRevitKey, element, out mismatchReason);
+        return ValidateKanizuOwnership(
+            VerticalDirectShapeApplicationId,
+            (entry.CanonicalId ?? string.Empty).Trim(),
+            baseCanonicalId,
+            entry.GisId,
+            entry.GisRevitKey,
+            element,
+            out mismatchReason);
     }
 
-    private static bool ValidateStampedKanizuMetadata(
-        string? canonicalId,
+    /// <summary>
+    /// F12: Requires affirmative Kanizu ownership evidence and rejects every contradiction. Evidence is one of:
+    /// the Kanizu element-ownership stamp naming <paramref name="ownerApplicationId"/> and exactly
+    /// <paramref name="linkKey"/>; a stamped GIS <c>id</c> or <c>gis_key</c> equal to the link's value; or a
+    /// Kanizu <c>DirectShape</c> whose <c>ApplicationDataId</c> equals <paramref name="directShapeDataIdKey"/>.
+    /// A live identifier that the link omits or contradicts is always rejected, and an element with no
+    /// evidence at all (an unstamped wall, an unrelated floor opening) is never adopted or deleted.
+    /// </summary>
+    private static bool ValidateKanizuOwnership(
+        string ownerApplicationId,
+        string linkKey,
+        string directShapeDataIdKey,
         string? expectedGisId,
         string? expectedGisRevitKey,
         LiveRevitElementDescriptor element,
         out string? mismatchReason)
     {
-        string trimmedCanonical = (canonicalId ?? string.Empty).Trim();
-        string trimmedExpectedGisId = (expectedGisId ?? string.Empty).Trim();
-        string trimmedExpectedRevitKey = (expectedGisRevitKey ?? string.Empty).Trim();
+        string linkGisId = (expectedGisId ?? string.Empty).Trim();
+        string linkGisRevitKey = (expectedGisRevitKey ?? string.Empty).Trim();
+        bool hasEvidence = false;
 
-        if (!string.IsNullOrWhiteSpace(element.GisId) && trimmedExpectedGisId.Length > 0)
+        if (element.KanizuOwnerApplicationId is not null || element.KanizuOwnerLinkKey is not null)
         {
-            bool matchesGisId = string.Equals(element.GisId, trimmedExpectedGisId, StringComparison.OrdinalIgnoreCase)
-                || (trimmedCanonical.Length > 0 && string.Equals(element.GisId, trimmedCanonical, StringComparison.OrdinalIgnoreCase));
-            if (!matchesGisId)
+            if (!string.Equals(element.KanizuOwnerApplicationId, ownerApplicationId, StringComparison.Ordinal))
             {
-                mismatchReason = $"live element Kanizu id '{element.GisId}' does not match sidecar gisId '{trimmedExpectedGisId}'";
+                mismatchReason = $"live element is stamped as owned by '{element.KanizuOwnerApplicationId ?? "(none)"}', not '{ownerApplicationId}'";
                 return false;
+            }
+
+            if (!string.Equals(element.KanizuOwnerLinkKey, linkKey, StringComparison.Ordinal))
+            {
+                mismatchReason = $"live element is stamped for link key '{element.KanizuOwnerLinkKey ?? "(none)"}', not '{linkKey}'";
+                return false;
+            }
+
+            hasEvidence = true;
+        }
+
+        if (element.GisId is not null)
+        {
+            if (linkGisId.Length == 0)
+            {
+                mismatchReason = $"live element carries Kanizu id '{element.GisId}' but the link omits gisId";
+                return false;
+            }
+
+            if (!string.Equals(element.GisId, linkGisId, StringComparison.Ordinal))
+            {
+                mismatchReason = $"live element Kanizu id '{element.GisId}' does not match link gisId '{linkGisId}'";
+                return false;
+            }
+
+            hasEvidence = true;
+        }
+
+        if (element.GisRevitKey is not null)
+        {
+            if (linkGisRevitKey.Length == 0)
+            {
+                mismatchReason = $"live element carries Kanizu gis_key '{element.GisRevitKey}' but the link omits gisRevitKey";
+                return false;
+            }
+
+            if (!string.Equals(element.GisRevitKey, linkGisRevitKey, StringComparison.Ordinal))
+            {
+                mismatchReason = $"live element Kanizu gis_key '{element.GisRevitKey}' does not match link gisRevitKey '{linkGisRevitKey}'";
+                return false;
+            }
+
+            hasEvidence = true;
+        }
+
+        if (string.Equals(element.ElementClass, "DirectShape", StringComparison.OrdinalIgnoreCase)
+            && element.DirectShapeApplicationDataId is not null)
+        {
+            if (!string.Equals(element.DirectShapeApplicationDataId, directShapeDataIdKey, StringComparison.Ordinal))
+            {
+                mismatchReason = $"DirectShape ApplicationDataId '{element.DirectShapeApplicationDataId}' does not match '{directShapeDataIdKey}'";
+                return false;
+            }
+
+            if (string.Equals(element.DirectShapeApplicationId, ownerApplicationId, StringComparison.Ordinal))
+            {
+                hasEvidence = true;
             }
         }
 
-        if (!string.IsNullOrWhiteSpace(element.GisRevitKey) && trimmedExpectedRevitKey.Length > 0)
+        if (!hasEvidence)
         {
-            bool matchesRevitKey = string.Equals(element.GisRevitKey, trimmedExpectedRevitKey, StringComparison.OrdinalIgnoreCase)
-                || (trimmedCanonical.Length > 0 && string.Equals(element.GisRevitKey, trimmedCanonical, StringComparison.OrdinalIgnoreCase));
-            if (!matchesRevitKey)
-            {
-                mismatchReason = $"live element Kanizu gis_key '{element.GisRevitKey}' does not match sidecar gisRevitKey '{trimmedExpectedRevitKey}'";
-                return false;
-            }
+            mismatchReason =
+                $"live {element.ElementClass} '{element.UniqueId}' carries no Kanizu ownership evidence " +
+                "(no Kanizu ownership stamp, GIS id, GIS key, or Kanizu DirectShape ApplicationDataId); refusing to treat it as Kanizu-owned";
+            return false;
         }
 
         mismatchReason = null;
         return true;
-    }
-
-    /// <summary>
-    /// Resolves shell-import linkage strictly from model-owned <paramref name="modelOwnedLinkJson"/> when present,
-    /// or (for existing projects without model-owned linkage yet) reads and validates a legacy
-    /// <c>*.shell-import.json</c> sidecar read-only against live Revit <c>UniqueId</c>s in the open document.
-    /// Rejects corrupt, empty, ambiguous, station-mismatched, or completely unmatched sidecars cleanly instead of
-    /// silently falling back to null and duplicating elements.
-    /// </summary>
-    public static HandoverLinkResolutionResult<ShellImportLinkFile> ResolveShellLink(
-        string? modelOwnedLinkJson,
-        string? handoverFilePath,
-        KanizuBootstrapManifest manifest,
-        bool isExistingProjectSync,
-        Func<string, bool> elementExistsByUniqueId)
-    {
-        if (elementExistsByUniqueId is null)
-        {
-            throw new ArgumentNullException(nameof(elementExistsByUniqueId));
-        }
-
-        return ResolveShellLinkCore(
-            modelOwnedLinkJson,
-            handoverFilePath,
-            manifest,
-            isExistingProjectSync,
-            elementExistsByUniqueId,
-            resolveLiveElement: null);
     }
 
     /// <summary>
@@ -550,7 +605,6 @@ public static class KanizuBootstrapLegacySidecarMigrator
             handoverFilePath,
             manifest,
             isExistingProjectSync,
-            elementExistsByUniqueId: null,
             resolveLiveElement);
     }
 
@@ -559,8 +613,7 @@ public static class KanizuBootstrapLegacySidecarMigrator
         string? handoverFilePath,
         KanizuBootstrapManifest manifest,
         bool isExistingProjectSync,
-        Func<string, bool>? elementExistsByUniqueId,
-        Func<string, LiveRevitElementDescriptor?>? resolveLiveElement)
+        Func<string, LiveRevitElementDescriptor?> resolveLiveElement)
     {
         if (manifest is null)
         {
@@ -626,9 +679,9 @@ public static class KanizuBootstrapLegacySidecarMigrator
             e => e.Kind,
             ValidShellKinds,
             e => e.ElementUniqueId,
-            elementExistsByUniqueId,
             resolveLiveElement,
             ValidateLiveElementForShellLink,
+            out int liveCount,
             out int missingCount);
 
         ShellImportLinkFile migrated = new()
@@ -644,46 +697,20 @@ public static class KanizuBootstrapLegacySidecarMigrator
 
         List<string> warnings = new()
         {
-            $"Migrated {liveElements.Count} validated station-shell linkage mapping(s) from read-only legacy sidecar '{legacyPath}' into model-owned ModuleStateStorage (legacy sidecar left untouched).",
+            $"Migrated {liveElements.Count} station-shell linkage mapping(s) ({liveCount} verified live) from read-only legacy sidecar '{legacyPath}' into model-owned ModuleStateStorage (legacy sidecar left untouched).",
         };
         if (missingCount > 0)
         {
             warnings.Add(
-                $"Legacy station-shell sidecar '{legacyPath}' contained {missingCount} element(s) whose Revit UniqueId no longer exists in the open document; those element(s) will be recreated.");
+                $"Legacy station-shell sidecar '{legacyPath}' contained {missingCount} element(s) whose Revit UniqueId no longer exists in the open document; their linkage is kept so the planner recreates or replaces them exactly as it would from the sidecar.");
         }
 
         return new HandoverLinkResolutionResult<ShellImportLinkFile>(
             migrated,
             legacyPath,
-            liveElements.Count,
+            liveCount,
             missingCount,
             Array.AsReadOnly(warnings.ToArray()));
-    }
-
-    /// <summary>
-    /// Resolves vertical-import linkage strictly from model-owned <paramref name="modelOwnedLinkJson"/> when present,
-    /// or (for existing projects without model-owned linkage yet) reads and validates a legacy
-    /// <c>*.vertical-import.json</c> sidecar read-only against live Revit <c>UniqueId</c>s in the open document.
-    /// </summary>
-    public static HandoverLinkResolutionResult<VerticalImportLinkFile> ResolveVerticalLink(
-        string? modelOwnedLinkJson,
-        string? handoverFilePath,
-        KanizuBootstrapManifest manifest,
-        bool isExistingProjectSync,
-        Func<string, bool> elementExistsByUniqueId)
-    {
-        if (elementExistsByUniqueId is null)
-        {
-            throw new ArgumentNullException(nameof(elementExistsByUniqueId));
-        }
-
-        return ResolveVerticalLinkCore(
-            modelOwnedLinkJson,
-            handoverFilePath,
-            manifest,
-            isExistingProjectSync,
-            elementExistsByUniqueId,
-            resolveLiveElement: null);
     }
 
     /// <summary>
@@ -709,7 +736,6 @@ public static class KanizuBootstrapLegacySidecarMigrator
             handoverFilePath,
             manifest,
             isExistingProjectSync,
-            elementExistsByUniqueId: null,
             resolveLiveElement);
     }
 
@@ -718,8 +744,7 @@ public static class KanizuBootstrapLegacySidecarMigrator
         string? handoverFilePath,
         KanizuBootstrapManifest manifest,
         bool isExistingProjectSync,
-        Func<string, bool>? elementExistsByUniqueId,
-        Func<string, LiveRevitElementDescriptor?>? resolveLiveElement)
+        Func<string, LiveRevitElementDescriptor?> resolveLiveElement)
     {
         if (manifest is null)
         {
@@ -785,9 +810,9 @@ public static class KanizuBootstrapLegacySidecarMigrator
             e => e.Kind,
             ValidVerticalKinds,
             e => e.ElementUniqueId,
-            elementExistsByUniqueId,
             resolveLiveElement,
             ValidateLiveElementForVerticalLink,
+            out int liveCount,
             out int missingCount);
 
         VerticalImportLinkFile migrated = new()
@@ -803,18 +828,18 @@ public static class KanizuBootstrapLegacySidecarMigrator
 
         List<string> warnings = new()
         {
-            $"Migrated {liveElements.Count} validated vertical-circulation linkage mapping(s) from read-only legacy sidecar '{legacyPath}' into model-owned ModuleStateStorage (legacy sidecar left untouched).",
+            $"Migrated {liveElements.Count} vertical-circulation linkage mapping(s) ({liveCount} verified live) from read-only legacy sidecar '{legacyPath}' into model-owned ModuleStateStorage (legacy sidecar left untouched).",
         };
         if (missingCount > 0)
         {
             warnings.Add(
-                $"Legacy vertical-circulation sidecar '{legacyPath}' contained {missingCount} element(s) whose Revit UniqueId no longer exists in the open document; those element(s) will be recreated.");
+                $"Legacy vertical-circulation sidecar '{legacyPath}' contained {missingCount} element(s) whose Revit UniqueId no longer exists in the open document; their linkage is kept so the planner recreates or replaces them exactly as it would from the sidecar.");
         }
 
         return new HandoverLinkResolutionResult<VerticalImportLinkFile>(
             migrated,
             legacyPath,
-            liveElements.Count,
+            liveCount,
             missingCount,
             Array.AsReadOnly(warnings.ToArray()));
     }
@@ -999,13 +1024,14 @@ public static class KanizuBootstrapLegacySidecarMigrator
         Func<TElement, string?> getKind,
         HashSet<string> validKinds,
         Func<TElement, string?> getUniqueId,
-        Func<string, bool>? elementExistsByUniqueId,
-        Func<string, LiveRevitElementDescriptor?>? resolveLiveElement,
+        Func<string, LiveRevitElementDescriptor?> resolveLiveElement,
         LiveElementValidator<TElement> validateLiveElement,
+        out int liveCount,
         out int missingCount)
         where TElement : class
     {
         missingCount = 0;
+        liveCount = 0;
         if (elements is null)
         {
             throw new KanizuBootstrapPreflightException(
@@ -1025,7 +1051,11 @@ public static class KanizuBootstrapLegacySidecarMigrator
 
         HashSet<string> seenCanonicalIds = new(StringComparer.Ordinal);
         Dictionary<string, string> canonicalByUniqueId = new(StringComparer.Ordinal);
-        List<TElement> live = new();
+
+        // F11: Every validated entry is retained, including entries whose element no longer exists. A missing
+        // secondary ::host: opening is evidence the planner needs to schedule Update for its live primary;
+        // dropping it would turn the same linkage into a stale SkipExisting after migration.
+        List<TElement> retained = new();
 
         for (int i = 0; i < elements.Count; i++)
         {
@@ -1070,36 +1100,27 @@ public static class KanizuBootstrapLegacySidecarMigrator
 
             canonicalByUniqueId[uniqueId] = canonicalId;
 
-            if (resolveLiveElement is not null)
-            {
-                LiveRevitElementDescriptor? liveDescriptor = resolveLiveElement(uniqueId);
-                if (liveDescriptor is null)
-                {
-                    missingCount++;
-                    continue;
-                }
-
-                if (!validateLiveElement(entry, liveDescriptor, out string? mismatchReason))
-                {
-                    throw new KanizuBootstrapPreflightException(
-                        "BS-LINK-LEGACY-MISMATCH",
-                        $"Legacy {handoverKind} sidecar '{sidecarPath}' maps '{canonicalId}' (kind='{kind}') to live Revit element '{uniqueId}' that does not match ({mismatchReason}). " +
-                        "Refusing to adopt corrupt linkage that could modify or delete an unrelated Revit element.");
-                }
-
-                live.Add(entry);
-            }
-            else if (elementExistsByUniqueId is not null && elementExistsByUniqueId(uniqueId))
-            {
-                live.Add(entry);
-            }
-            else
+            LiveRevitElementDescriptor? liveDescriptor = resolveLiveElement(uniqueId);
+            if (liveDescriptor is null)
             {
                 missingCount++;
+                retained.Add(entry);
+                continue;
             }
+
+            if (!validateLiveElement(entry, liveDescriptor, out string? mismatchReason))
+            {
+                throw new KanizuBootstrapPreflightException(
+                    "BS-LINK-LEGACY-MISMATCH",
+                    $"Legacy {handoverKind} sidecar '{sidecarPath}' maps '{canonicalId}' (kind='{kind}') to live Revit element '{uniqueId}' that does not match ({mismatchReason}). " +
+                    "Refusing to adopt corrupt linkage that could modify or delete an unrelated Revit element.");
+            }
+
+            liveCount++;
+            retained.Add(entry);
         }
 
-        if (live.Count == 0)
+        if (liveCount == 0)
         {
             throw new KanizuBootstrapPreflightException(
                 "BS-LINK-LEGACY-UNMATCHED",
@@ -1107,6 +1128,6 @@ public static class KanizuBootstrapLegacySidecarMigrator
                 "Refusing to adopt an unrelated/stale legacy sidecar or silently duplicate elements.");
         }
 
-        return live;
+        return retained;
     }
 }

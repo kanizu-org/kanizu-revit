@@ -549,7 +549,7 @@ internal static class ShellImportWork
 
                     foreach (ShellImportLinkElement prev in orderedDeletes)
                     {
-                        TryDeleteLinkedElement(doc, prev);
+                        DeleteLinkedElement(doc, prev);
                     }
                 });
             }
@@ -1650,6 +1650,7 @@ internal static class ShellImportWork
 
     private static void StampWallSharedParameters(Wall wall, WallPlan plan)
     {
+        KanizuElementOwnershipStorage.Stamp(wall, DirectShapeApplicationId, plan.Id);
         TrySetSharedText(wall, GisSharedParameters.Id, plan.Metadata.GisId, fallbackName: "gis_id");
         TrySetSharedText(wall, GisSharedParameters.GisKey, plan.Metadata.GisRevitKey, fallbackName: "gis_revit_key");
         TrySetSharedText(wall, GisSharedParameters.LevelId, plan.Metadata.LevelId, fallbackName: "gis_level_id");
@@ -1662,6 +1663,7 @@ internal static class ShellImportWork
 
     private static void StampOpeningSharedParameters(FamilyInstance instance, OpeningPlan plan)
     {
+        KanizuElementOwnershipStorage.Stamp(instance, DirectShapeApplicationId, plan.Id);
         TrySetSharedText(instance, GisSharedParameters.Id, plan.Metadata.GisId, fallbackName: "gis_id");
         TrySetSharedText(instance, GisSharedParameters.GisKey, plan.Metadata.GisRevitKey, fallbackName: "gis_revit_key");
         TrySetSharedText(instance, GisSharedParameters.LevelId, plan.Metadata.LevelId, fallbackName: "gis_level_id");
@@ -1673,6 +1675,7 @@ internal static class ShellImportWork
 
     private static void StampTicketGateSharedParameters(Element element, TicketGatePlan plan)
     {
+        KanizuElementOwnershipStorage.Stamp(element, DirectShapeApplicationId, plan.Id);
         TrySetSharedText(element, GisSharedParameters.Id, plan.Metadata.GisId, fallbackName: "gis_id");
         TrySetSharedText(element, GisSharedParameters.GisKey, plan.Metadata.GisRevitKey, fallbackName: "gis_revit_key");
         TrySetSharedText(element, GisSharedParameters.LevelId, plan.Metadata.LevelId, fallbackName: "gis_level_id");
@@ -1802,36 +1805,24 @@ internal static class ShellImportWork
         return loop;
     }
 
+    /// <summary>
+    /// F12: Resolves the linked wall by its link's ElementUniqueId only, and only when it is a Kanizu-owned wall for
+    /// this link. A numeric ElementId is never used, so a UniqueId that resolves to the wrong class or owner yields null.
+    /// </summary>
     private static Wall? ResolveExistingWall(
         Document doc,
         WallPlan wall,
         Dictionary<string, ShellImportLinkElement> previousById)
     {
-        if (!string.IsNullOrWhiteSpace(wall.ExistingElementUniqueId) &&
-            doc.GetElement(wall.ExistingElementUniqueId!) is Wall directWall &&
-            directWall.IsValidObject)
+        if (!previousById.TryGetValue(wall.Id, out ShellImportLinkElement? prev))
         {
-            return directWall;
+            return null;
         }
 
-        if (previousById.TryGetValue(wall.Id, out ShellImportLinkElement? prev))
-        {
-            if (!string.IsNullOrWhiteSpace(prev.ElementUniqueId) &&
-                doc.GetElement(prev.ElementUniqueId) is Wall byUniqueId &&
-                byUniqueId.IsValidObject)
-            {
-                return byUniqueId;
-            }
-
-            if (prev.ElementId > 0 &&
-                doc.GetElement(new ElementId(prev.ElementId)) is Wall byId &&
-                byId.IsValidObject)
-            {
-                return byId;
-            }
-        }
-
-        return null;
+        return KanizuLinkedElementGuard.ResolveOwnedShellElement(
+            prev,
+            uid => doc.GetElement(uid) is { IsValidObject: true } element ? element : null,
+            KanizuBootstrapSyncCoordinator.DescribeLiveElement) as Wall;
     }
 
     private static HashSet<string> CollectIdsToDeleteBeforeCreate(
@@ -1890,34 +1881,19 @@ internal static class ShellImportWork
             _ => 3,
         };
 
-    private static void TryDeleteLinkedElement(Document doc, ShellImportLinkElement entry)
+    /// <summary>
+    /// F11/F12: Deletes a previously linked element and proves it is gone. Lookup is by ElementUniqueId only, the
+    /// element must be Kanizu-owned for this link, and any refusal or failed delete throws so the import rolls back
+    /// instead of leaving an old element behind as an orphan. An element already removed (for example by a cascading
+    /// host-wall delete) counts as deleted.
+    /// </summary>
+    private static void DeleteLinkedElement(Document doc, ShellImportLinkElement entry)
     {
-        try
-        {
-            // F12: Never fall back to an arbitrary numeric ElementId when ElementUniqueId is populated
-            // (a missing UniqueId means the original element was already deleted), and always verify
-            // live Revit element class/category + Kanizu ownership metadata before deleting.
-            Element? elem = !string.IsNullOrWhiteSpace(entry.ElementUniqueId)
-                ? doc.GetElement(entry.ElementUniqueId)
-                : (entry.ElementId > 0 ? doc.GetElement(new ElementId(entry.ElementId)) : null);
-
-            if (elem is null || !elem.IsValidObject)
-            {
-                return;
-            }
-
-            LiveRevitElementDescriptor descriptor = KanizuBootstrapSyncCoordinator.DescribeLiveElement(elem);
-            if (!KanizuBootstrapLegacySidecarMigrator.ValidateLiveElementForShellLink(entry, descriptor, out _))
-            {
-                return;
-            }
-
-            doc.Delete(elem.Id);
-        }
-        catch
-        {
-            // Element may already have been deleted by the user or by a cascading host-wall delete; continue safely.
-        }
+        KanizuLinkedElementGuard.DeleteOwnedShellElement(
+            entry,
+            uid => doc.GetElement(uid) is { IsValidObject: true } element ? element : null,
+            KanizuBootstrapSyncCoordinator.DescribeLiveElement,
+            element => doc.Delete(element.Id));
     }
 
     private static void CarryOverOrRecordSkip(

@@ -112,9 +112,9 @@ public static class KanizuBootstrapHandoverPreflight
 
     /// <summary>
     /// Validates an individual handover apply response against the P0-2 fail-fast contract AND
-    /// verifies live Revit element existence for every <c>SkipExisting</c> item when
-    /// <paramref name="elementExistsByUniqueId"/> is supplied so manually deleted elements are never
-    /// silently accepted as unchanged skips.
+    /// verifies live Revit element existence for every <c>SkipExisting</c>, <c>Created</c>, and <c>Updated</c>
+    /// item when <paramref name="elementExistsByUniqueId"/> is supplied, so deleted or never-created elements
+    /// are never silently accepted.
     /// </summary>
     public static void ValidateApplyOutcome(
         string handoverKind,
@@ -132,9 +132,10 @@ public static class KanizuBootstrapHandoverPreflight
 
     /// <summary>
     /// Validates an individual handover apply response against the P0-2 fail-fast contract AND
-    /// verifies live Revit element existence for EVERY linked Revit UID of every <c>SkipExisting</c>
-    /// item (including multi-host void <c>::host:</c> openings via <paramref name="linkedUniqueIdsByItemId"/>)
-    /// so a deleted secondary opening can never survive as a stale <c>SkipExisting</c> mapping (F11).
+    /// verifies live Revit element existence for EVERY linked Revit UID of every <c>SkipExisting</c>,
+    /// <c>Created</c>, and <c>Updated</c> item (including multi-host void <c>::host:</c> openings via
+    /// <paramref name="linkedUniqueIdsByItemId"/>), so a missing or partially replaced secondary opening
+    /// always fails the sync (F11).
     /// </summary>
     public static void ValidateApplyOutcome(
         string handoverKind,
@@ -166,48 +167,15 @@ public static class KanizuBootstrapHandoverPreflight
                     }
                     else if (elementExistsByUniqueId is not null)
                     {
-                        List<string> uidsToVerify = new();
-                        if (!string.IsNullOrWhiteSpace(uniqueId))
-                        {
-                            uidsToVerify.Add(uniqueId!.Trim());
-                        }
-
-                        if (linkedUniqueIdsByItemId is not null
-                            && linkedUniqueIdsByItemId.TryGetValue(id, out IReadOnlyList<string>? extraUids)
-                            && extraUids is not null)
-                        {
-                            foreach (string extraUid in extraUids)
-                            {
-                                string trimmed = (extraUid ?? string.Empty).Trim();
-                                if (trimmed.Length == 0)
-                                {
-                                    errors.Add(
-                                        $"{kind} '{id}' reported SkipExisting but a linked Revit opening has a blank UniqueId");
-                                }
-                                else if (!uidsToVerify.Contains(trimmed, StringComparer.Ordinal))
-                                {
-                                    uidsToVerify.Add(trimmed);
-                                }
-                            }
-                        }
-
-                        if (uidsToVerify.Count == 0)
-                        {
-                            errors.Add(
-                                $"{kind} '{id}' reported SkipExisting but linked Revit element '(none)' does not exist in the document");
-                        }
-                        else
-                        {
-                            foreach (string uid in uidsToVerify)
-                            {
-                                if (!elementExistsByUniqueId(uid))
-                                {
-                                    errors.Add(
-                                        $"{kind} '{id}' reported SkipExisting but linked Revit element '{uid}' does not exist in the document");
-                                }
-                            }
-                        }
+                        VerifyLinkedElementsExist(kind, id, "SkipExisting", uniqueId, linkedUniqueIdsByItemId, elementExistsByUniqueId, errors);
                     }
+                }
+                else if ((string.Equals(status, "Created", StringComparison.OrdinalIgnoreCase)
+                          || string.Equals(status, "Updated", StringComparison.OrdinalIgnoreCase))
+                         && elementExistsByUniqueId is not null)
+                {
+                    // F11: A Created/Updated item (including every ::host: opening of a multi-host void) must exist now.
+                    VerifyLinkedElementsExist(kind, id, status, uniqueId, linkedUniqueIdsByItemId, elementExistsByUniqueId, errors);
                 }
             }
         }
@@ -223,6 +191,54 @@ public static class KanizuBootstrapHandoverPreflight
             throw new KanizuBootstrapPreflightException(
                 "BS-HO-APPLY",
                 $"Handover '{handoverKind}' apply failed strict verification: {summary}.");
+        }
+    }
+
+    private static void VerifyLinkedElementsExist(
+        string kind,
+        string id,
+        string reportedAs,
+        string? uniqueId,
+        IReadOnlyDictionary<string, IReadOnlyList<string>>? linkedUniqueIdsByItemId,
+        Func<string, bool> elementExistsByUniqueId,
+        List<string> errors)
+    {
+        List<string> uidsToVerify = new();
+        if (!string.IsNullOrWhiteSpace(uniqueId))
+        {
+            uidsToVerify.Add(uniqueId!.Trim());
+        }
+
+        if (linkedUniqueIdsByItemId is not null
+            && linkedUniqueIdsByItemId.TryGetValue(id, out IReadOnlyList<string>? extraUids)
+            && extraUids is not null)
+        {
+            foreach (string extraUid in extraUids)
+            {
+                string trimmed = (extraUid ?? string.Empty).Trim();
+                if (trimmed.Length == 0)
+                {
+                    errors.Add($"{kind} '{id}' reported {reportedAs} but a linked Revit element has a blank UniqueId");
+                }
+                else if (!uidsToVerify.Contains(trimmed, StringComparer.Ordinal))
+                {
+                    uidsToVerify.Add(trimmed);
+                }
+            }
+        }
+
+        if (uidsToVerify.Count == 0)
+        {
+            errors.Add($"{kind} '{id}' reported {reportedAs} but linked Revit element '(none)' does not exist in the document");
+            return;
+        }
+
+        foreach (string uid in uidsToVerify)
+        {
+            if (!elementExistsByUniqueId(uid))
+            {
+                errors.Add($"{kind} '{id}' reported {reportedAs} but linked Revit element '{uid}' does not exist in the document");
+            }
         }
     }
 

@@ -505,7 +505,7 @@ internal static class VerticalImportWork
                     {
                         if (ShouldDeletePreviousEntry(prev.CanonicalId, updateCanonicalIds))
                         {
-                            TryDeleteLinkedElement(doc, prev);
+                            DeleteLinkedElement(doc, prev);
                         }
                     }
                 });
@@ -979,7 +979,7 @@ internal static class VerticalImportWork
             if (TryBuildNativeStraightStairs(doc, stair, baseLevel, topLevel, selectedStairType, swallower, out Stairs? nativeStairs, out string? nativeError))
             {
                 RunTransaction(doc, "Stamp stair metadata", swallower, () =>
-                    StampSharedParameters(nativeStairs!, stair.Metadata, stair.BaseLevelMatch?.KanizuLevel.LevelId));
+                    StampSharedParameters(nativeStairs!, stair.Id, stair.Metadata, stair.BaseLevelMatch?.KanizuLevel.LevelId));
                 return new StairExecutionOutcome
                 {
                     Element = nativeStairs,
@@ -1005,7 +1005,7 @@ internal static class VerticalImportWork
             if (TryBuildSketchedRunStairs(doc, stair, baseLevel, topLevel, selectedStairType, swallower, out Stairs? sketchedStairs, out _))
             {
                 RunTransaction(doc, "Stamp sketched stair metadata", swallower, () =>
-                    StampSharedParameters(sketchedStairs!, stair.Metadata, stair.BaseLevelMatch?.KanizuLevel.LevelId));
+                    StampSharedParameters(sketchedStairs!, stair.Id, stair.Metadata, stair.BaseLevelMatch?.KanizuLevel.LevelId));
                 return new StairExecutionOutcome
                 {
                     Element = sketchedStairs,
@@ -1023,7 +1023,7 @@ internal static class VerticalImportWork
             directShape = TryCreateSteppedStairDirectShape(doc, stair, out dsError);
             if (directShape is not null)
             {
-                StampSharedParameters(directShape, stair.Metadata, stair.BaseLevelMatch?.KanizuLevel.LevelId ?? stair.TopLevelMatch?.KanizuLevel.LevelId);
+                StampSharedParameters(directShape, stair.Id, stair.Metadata, stair.BaseLevelMatch?.KanizuLevel.LevelId ?? stair.TopLevelMatch?.KanizuLevel.LevelId);
             }
         });
 
@@ -1526,7 +1526,7 @@ internal static class VerticalImportWork
                 }
 
                 ApplyDimensionParameters(instance, plan.DimensionParametersMm);
-                StampSharedParameters(instance, plan.Metadata, stampedLevelId);
+                StampSharedParameters(instance, plan.Id, plan.Metadata, stampedLevelId);
 
                 return new ElementExecutionOutcome
                 {
@@ -1566,7 +1566,7 @@ internal static class VerticalImportWork
             out string? dsError);
         if (ds is not null)
         {
-            StampSharedParameters(ds, plan.Metadata, stampedLevelId);
+            StampSharedParameters(ds, plan.Id, plan.Metadata, stampedLevelId);
             return new ElementExecutionOutcome
             {
                 Element = ds,
@@ -1627,7 +1627,7 @@ internal static class VerticalImportWork
                 }
 
                 ApplyDimensionParameters(instance, plan.DimensionParametersMm);
-                StampSharedParameters(instance, plan.Metadata, plan.BaseLevelMatch?.KanizuLevel.LevelId);
+                StampSharedParameters(instance, plan.Id, plan.Metadata, plan.BaseLevelMatch?.KanizuLevel.LevelId);
 
                 return new ElementExecutionOutcome
                 {
@@ -1666,7 +1666,7 @@ internal static class VerticalImportWork
             out string? dsError);
         if (ds is not null)
         {
-            StampSharedParameters(ds, plan.Metadata, plan.BaseLevelMatch?.KanizuLevel.LevelId);
+            StampSharedParameters(ds, plan.Id, plan.Metadata, plan.BaseLevelMatch?.KanizuLevel.LevelId);
             return new ElementExecutionOutcome
             {
                 Element = ds,
@@ -1760,37 +1760,59 @@ internal static class VerticalImportWork
             return outcome;
         }
 
-        List<string> errors = new();
-        foreach (Floor hostFloor in hostFloors)
+        // F11: all-or-nothing. Every host opening is cut inside ONE sub-transaction, stamped with its exact link key,
+        // and verified to exist; if any host fails, every opening for this void is rolled back and the void is Failed.
+        Dictionary<long, Floor> hostsById = hostFloors.ToDictionary(f => f.Id.Value);
+        List<long> hostIds = hostFloors.Select(f => f.Id.Value).ToList();
+        using SubTransaction sub = new(doc);
+        if (sub.Start() != TransactionStatus.Started)
         {
-            using SubTransaction sub = new(doc);
-            sub.Start();
-            try
-            {
-                Opening opening = doc.Create.NewOpening(hostFloor, curveArray, true);
-                sub.Commit();
-                outcome.Openings.Add((opening, hostFloor.Id.Value));
-            }
-            catch (Exception ex)
-            {
-                sub.RollBack();
-                errors.Add($"Floor {hostFloor.Id.Value}: {ex.Message}");
-            }
+            outcome.Message = $"Revit failed to start the sub-transaction for void '{voidPlan.Id}'.";
+            return outcome;
         }
 
-        if (outcome.Openings.Count == 0 && errors.Count > 0)
+        VoidHostCutResult<Opening> cutResult = VoidHostCutPolicy.CutAllOrNothing(
+            hostIds,
+            hostId =>
+            {
+                Opening opening = doc.Create.NewOpening(hostsById[hostId], curveArray, true);
+                string linkKey = hostId == hostIds[0]
+                    ? voidPlan.Id
+                    : $"{voidPlan.Id}{VoidAdditionalHostSeparator}{hostId}";
+                KanizuElementOwnershipStorage.Stamp(opening, DirectShapeApplicationId, linkKey);
+                return opening;
+            },
+            opening => opening.IsValidObject && doc.GetElement(opening.UniqueId) is Opening,
+            () =>
+            {
+                TransactionStatus status = sub.Commit();
+                return status == TransactionStatus.Committed
+                    ? null
+                    : $"Revit did not commit the openings for void '{voidPlan.Id}' (status: {status}).";
+            },
+            () =>
+            {
+                if (sub.GetStatus() == TransactionStatus.Started)
+                {
+                    sub.RollBack();
+                }
+            });
+
+        if (!cutResult.Succeeded)
         {
-            outcome.Message = string.Join("; ", errors);
+            outcome.Message = string.Join("; ", cutResult.Errors);
             warnings.Add(new VerticalImportWarning(
                 "VI-VOID-011",
                 "verticalImport.warn.voidCutFailed",
                 voidPlan.Id,
                 VerticalImportWarningSeverity.Warning,
-                $"Could not cut stairwell opening '{voidPlan.Id}': {outcome.Message}"));
+                $"Could not cut stairwell opening '{voidPlan.Id}' through every host floor: {outcome.Message}"));
+            return outcome;
         }
-        else if (errors.Count > 0)
+
+        foreach ((Opening opening, long hostId) in cutResult.Openings)
         {
-            outcome.Message = $"Cut {outcome.Openings.Count} host floor(s); {errors.Count} failed ({string.Join("; ", errors)}).";
+            outcome.Openings.Add((opening, hostId));
         }
 
         return outcome;
@@ -2064,33 +2086,18 @@ internal static class VerticalImportWork
         return false;
     }
 
-    private static void TryDeleteLinkedElement(Document doc, VerticalImportLinkElement entry)
+    /// <summary>
+    /// F11/F12: Deletes a previously linked element and proves it is gone. Lookup is by ElementUniqueId only, the
+    /// element must be Kanizu-owned for this exact link key, and any refusal or failed delete throws so the import
+    /// rolls back instead of leaving an old opening or element behind as an orphan.
+    /// </summary>
+    private static void DeleteLinkedElement(Document doc, VerticalImportLinkElement entry)
     {
-        try
-        {
-            // F12: Never fall back to an arbitrary numeric ElementId when ElementUniqueId is populated,
-            // and always verify live Revit element class/category + Kanizu ownership metadata before deleting.
-            Element? elem = !string.IsNullOrWhiteSpace(entry.ElementUniqueId)
-                ? doc.GetElement(entry.ElementUniqueId)
-                : (entry.ElementId > 0 ? doc.GetElement(new ElementId(entry.ElementId)) : null);
-
-            if (elem is null || !elem.IsValidObject)
-            {
-                return;
-            }
-
-            LiveRevitElementDescriptor descriptor = KanizuBootstrapSyncCoordinator.DescribeLiveElement(elem);
-            if (!KanizuBootstrapLegacySidecarMigrator.ValidateLiveElementForVerticalLink(entry, descriptor, out _))
-            {
-                return;
-            }
-
-            doc.Delete(elem.Id);
-        }
-        catch
-        {
-            // Element may already have been deleted by the user or a host floor edit; continue safely.
-        }
+        KanizuLinkedElementGuard.DeleteOwnedVerticalElement(
+            entry,
+            uid => doc.GetElement(uid) is { IsValidObject: true } element ? element : null,
+            KanizuBootstrapSyncCoordinator.DescribeLiveElement,
+            element => doc.Delete(element.Id));
     }
 
     private static void ApplyDimensionParameters(FamilyInstance instance, IReadOnlyDictionary<string, double> dimensionParametersMm)
@@ -2119,8 +2126,9 @@ internal static class VerticalImportWork
         }
     }
 
-    private static void StampSharedParameters(Element element, VerticalImportMetadata metadata, string? levelId)
+    private static void StampSharedParameters(Element element, string linkKey, VerticalImportMetadata metadata, string? levelId)
     {
+        KanizuElementOwnershipStorage.Stamp(element, DirectShapeApplicationId, linkKey);
         TrySetSharedText(element, GisSharedParameters.Id, metadata.GisId, fallbackName: "gis_id");
         TrySetSharedText(element, GisSharedParameters.GisKey, metadata.GisRevitKey, fallbackName: "gis_revit_key");
         TrySetSharedText(element, GisSharedParameters.Name, metadata.Name);
