@@ -1,0 +1,164 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using RevitGeoSuite.Core.Plateau.Tiles3D;
+using Xunit;
+
+namespace RevitGeoSuite.Core.Plateau.Tests.Tiles3D;
+
+public sealed class NativeDracoMeshDecoderTests
+{
+    // Synthetic 1-triangle Draco bitstream encoded with Google Draco 1.5.9 (lossless POSITION):
+    //   POSITION (unique_id = 0): (0, 0, 0), (3, 0, 0), (0, 4, 0)
+    //   _BATCHID (unique_id = 1): [7, 7, 7]
+    //   Face: (0, 1, 2)
+    private static readonly byte[] SampleDracoTriangle =
+    {
+        0x44, 0x52, 0x41, 0x43, 0x4F, 0x02, 0x02, 0x01, 0x01, 0x00, 0x00, 0x00, 0x03, 0x01, 0x01, 0x01,
+        0x00, 0x00, 0x01, 0x07, 0xFF, 0x01, 0x11, 0x01, 0x01, 0x00, 0x02, 0xFF, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x01, 0x00, 0x09, 0x03, 0x00, 0x00, 0x00, 0x01, 0x04, 0x06, 0x01, 0x00, 0x01, 0x01, 0x00,
+        0x00, 0x40, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x80, 0x40, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x40, 0x01, 0x00, 0x07, 0x00, 0x00,
+        0x00, 0x07, 0x00, 0x00, 0x00,
+    };
+
+    [Fact]
+    public void GetCandidateLibraryPaths_prefers_assembly_directory_over_host_base_directory()
+    {
+        string root = Path.GetTempPath();
+        string addinDir = Path.Combine(root, "KanizuRevitAddin");
+        string assemblyLocation = Path.Combine(addinDir, "RevitGeoSuite.Core.Plateau.dll");
+        string hostDir = Path.Combine(root, "AutodeskRevitHost");
+
+        IReadOnlyList<string> candidates = NativeDracoMeshDecoder.GetCandidateLibraryPaths(
+            assemblyLocation,
+            assemblyCodeBase: null,
+            baseDirectory: hostDir,
+            isWindows: true,
+            isMacOs: false);
+
+        Assert.Equal(2, candidates.Count);
+        Assert.Equal(Path.Combine(addinDir, "draco_dec.dll"), candidates[0]);
+        Assert.Equal(Path.Combine(hostDir, "draco_dec.dll"), candidates[1]);
+    }
+
+    [Fact]
+    public void GetCandidateLibraryPaths_uses_platform_library_name_and_deduplicates()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "DracoDedupeDir");
+        string assemblyLocation = Path.Combine(dir, "RevitGeoSuite.Core.Plateau.dll");
+        string codeBaseUri = new Uri(assemblyLocation).AbsoluteUri;
+
+        IReadOnlyList<string> linuxCandidates = NativeDracoMeshDecoder.GetCandidateLibraryPaths(
+            assemblyLocation,
+            codeBaseUri,
+            dir,
+            isWindows: false,
+            isMacOs: false);
+
+        Assert.Single(linuxCandidates);
+        Assert.Equal(Path.Combine(dir, "draco_dec.so"), linuxCandidates[0]);
+
+        IReadOnlyList<string> macCandidates = NativeDracoMeshDecoder.GetCandidateLibraryPaths(
+            assemblyLocation,
+            assemblyCodeBase: null,
+            baseDirectory: null,
+            isWindows: false,
+            isMacOs: true);
+
+        Assert.Single(macCandidates);
+        Assert.Equal(Path.Combine(dir, "draco_dec.dylib"), macCandidates[0]);
+    }
+
+    [Fact]
+    public void GetCandidateLibraryPaths_falls_back_to_codebase_when_assembly_location_is_empty()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "DracoCodeBaseDir");
+        string assemblyPath = Path.Combine(dir, "RevitGeoSuite.Core.Plateau.dll");
+        string codeBaseUri = new Uri(assemblyPath).AbsoluteUri;
+
+        IReadOnlyList<string> candidates = NativeDracoMeshDecoder.GetCandidateLibraryPaths(
+            assemblyLocation: string.Empty,
+            assemblyCodeBase: codeBaseUri,
+            baseDirectory: null,
+            isWindows: true,
+            isMacOs: false);
+
+        Assert.Single(candidates);
+        Assert.Equal(Path.Combine(dir, "draco_dec.dll"), candidates[0]);
+    }
+
+    [Fact]
+    public void Decode_rejects_empty_buffer()
+    {
+        NativeDracoMeshDecoder decoder = new NativeDracoMeshDecoder();
+
+        Assert.Throws<InvalidDataException>(() =>
+            decoder.Decode(ReadOnlySpan<byte>.Empty, new DracoMeshAttributes(0, -1, -1)));
+    }
+
+    [Fact]
+    public void Native_draco_library_loads_reports_version_1_and_decodes_real_mesh_when_present_or_required()
+    {
+        bool requireNative = string.Equals(
+            Environment.GetEnvironmentVariable("KANIZU_REQUIRE_DRACO_TESTS"),
+            "1",
+            StringComparison.Ordinal);
+
+        string previousCwd = Environment.CurrentDirectory;
+        try
+        {
+            // Simulate Revit.exe running from a directory other than the add-in deploy folder.
+            Environment.CurrentDirectory = Path.GetTempPath();
+
+            if (!requireNative && !NativeDracoMeshDecoder.IsAvailable())
+            {
+                return;
+            }
+
+            Assert.True(NativeDracoMeshDecoder.IsAvailable(), "Expected native draco_dec library to be available.");
+            Assert.True(NativeDracoMeshDecoder.TryGetApiVersion(out int version), "Expected draco_dec_version() to succeed.");
+            Assert.Equal(1, version);
+
+            NativeDracoMeshDecoder decoder = new NativeDracoMeshDecoder();
+            DracoDecodedMesh mesh = decoder.Decode(SampleDracoTriangle, new DracoMeshAttributes(0, 1, -1));
+
+            Assert.Equal(3, mesh.VertexCount);
+            Assert.Equal(1, mesh.TriangleCount);
+            Assert.Equal(9, mesh.Positions.Length);
+            Assert.Equal(3, mesh.Indices.Length);
+            Assert.NotNull(mesh.BatchIds);
+            Assert.Equal(3, mesh.BatchIds!.Length);
+            Assert.All(mesh.BatchIds!, batchId => Assert.Equal(7u, batchId));
+
+            Assert.True(ContainsVertex(mesh.Positions, 0f, 0f, 0f), "Expected vertex (0, 0, 0).");
+            Assert.True(ContainsVertex(mesh.Positions, 3f, 0f, 0f), "Expected vertex (3, 0, 0).");
+            Assert.True(ContainsVertex(mesh.Positions, 0f, 4f, 0f), "Expected vertex (0, 4, 0).");
+
+            // Corrupt buffers must surface as InvalidDataException rather than crashing the host process.
+            byte[] corrupt = { 0x00, 0x01, 0x02, 0x03, 0x04 };
+            Assert.Throws<InvalidDataException>(() =>
+                decoder.Decode(corrupt, new DracoMeshAttributes(0, -1, -1)));
+        }
+        finally
+        {
+            Environment.CurrentDirectory = previousCwd;
+        }
+    }
+
+    private static bool ContainsVertex(float[] positions, float expectedX, float expectedY, float expectedZ)
+    {
+        for (int i = 0; i + 2 < positions.Length; i += 3)
+        {
+            if (Math.Abs(positions[i] - expectedX) < 1e-5f &&
+                Math.Abs(positions[i + 1] - expectedY) < 1e-5f &&
+                Math.Abs(positions[i + 2] - expectedZ) < 1e-5f)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+}

@@ -3,7 +3,20 @@
     <RootNamespace>RevitGeoSuite.Core.Plateau</RootNamespace>
     <AssemblyName>RevitGeoSuite.Core.Plateau</AssemblyName>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <DracoDllPath Condition="'$(DracoDllPath)' == ''">$(RepositoryRoot)native\build\Release\draco_dec.dll</DracoDllPath>
   </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="RevitGeoSuite.Core.Plateau.Tests" />
+  </ItemGroup>
+
+  <ItemGroup Condition="Exists('$(DracoDllPath)')">
+    <None Include="$(DracoDllPath)">
+      <Link>draco_dec.dll</Link>
+      <TargetPath>draco_dec.dll</TargetPath>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+  </ItemGroup>
 
   <ItemGroup Condition="'$(TargetFrameworkIdentifier)' == '.NETFramework'">
     <Reference Include="System.Net.Http" />

@@ -11,6 +11,7 @@ Build the payload for the same year you install: `dotnet build -c Release -p:Rev
 
 Prerequisites:
 - A built Kanizu Revit payload in `bin/Deploy/<year>/` or another output folder
+- Native `draco_dec.dll` built with `pwsh ./native/build-draco.ps1` (required for PLATEAU 3D Tiles online import; pass `-RequireDraco` to fail if missing, as CI and release workflows do)
 - Inno Setup 6 (`ISCC.exe`)
 
 Command:

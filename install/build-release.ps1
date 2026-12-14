@@ -7,7 +7,8 @@
 #>
 param(
     [string]$RevitYear = "2024",
-    [string]$SourceDirectory = ""
+    [string]$SourceDirectory = "",
+    [switch]$RequireDraco
 )
 
 Set-StrictMode -Version Latest
@@ -86,6 +87,14 @@ if (Test-Path -LiteralPath $distDir) {
 New-Item -ItemType Directory -Path $distDir -Force | Out-Null
 
 $copiedCount = Copy-PayloadFiles -SourceRoot $sourceDirectoryFull -DestinationRoot $distDir
+$dracoDllPath = Join-Path $distDir "draco_dec.dll"
+if (-not (Test-Path -LiteralPath $dracoDllPath) -or (Get-Item -LiteralPath $dracoDllPath).Length -le 0) {
+    if ($RequireDraco) {
+        throw "Required native library 'draco_dec.dll' was not found in '$sourceDirectoryFull'. Build it with ./native/build-draco.ps1 before staging a release."
+    }
+
+    Write-Warning "draco_dec.dll was not found in '$sourceDirectoryFull'. PLATEAU 3D Tiles online import will be unavailable until draco_dec.dll is built (see native/README.md)."
+}
 Set-Content -LiteralPath $generatedAddinManifest -Value (Get-AddinManifestContents -TemplatePath $addinTemplate -RevitYear $RevitYear) -Encoding UTF8
 $yearMarkerPath = Write-RevitYearStamp -Directory $distDir -RevitYear $RevitYear
 

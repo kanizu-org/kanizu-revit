@@ -13,7 +13,8 @@ param(
     [string]$IsccPath = "",
     [string]$RevitYear = "2024",
     [string]$SourceDirectory = "",
-    [switch]$SkipBuild
+    [switch]$SkipBuild,
+    [switch]$RequireDraco
 )
 
 Set-StrictMode -Version Latest
@@ -94,10 +95,22 @@ if (-not $SkipBuild) {
         $buildReleaseArgs.SourceDirectory = $SourceDirectory
     }
 
+    if ($RequireDraco) {
+        $buildReleaseArgs.RequireDraco = $true
+    }
+
     & $buildReleaseScript @buildReleaseArgs
 }
 
 Assert-RevitPayloadMatchesYear -SourceDirectory $distDir -RevitYear $RevitYear -RequireYearStamp
+$dracoDll = Join-Path $distDir "draco_dec.dll"
+if (-not (Test-Path -LiteralPath $dracoDll) -or (Get-Item -LiteralPath $dracoDll).Length -le 0) {
+    if ($RequireDraco) {
+        throw "Required native library 'draco_dec.dll' is missing from '$distDir'. Build it with ./native/build-draco.ps1 before compiling a release installer."
+    }
+
+    Write-Warning "draco_dec.dll is missing from '$distDir'. The installer will build without PLATEAU 3D Tiles Draco decoding support (see native/README.md)."
+}
 $payloadDll = Join-Path $distDir "RevitGeoSuite.Shell.dll"
 
 if ([string]::IsNullOrWhiteSpace($Version)) {
@@ -124,12 +137,18 @@ Write-Host "  Version: $safeVersion" -ForegroundColor DarkGray
 Write-Host "  Marker:  $versionMarkerPath" -ForegroundColor DarkGray
 Write-Host "  ISCC:    $iscc" -ForegroundColor DarkGray
 
-& $iscc `
-    "/DMyAppVersion=$safeVersion" `
-    "/DRevitYear=$RevitYear" `
-    "/DDistDir=$distDir" `
-    "/DOutputDir=$outputDir" `
-    $issFile
+$isccArgs = @(
+    "/DMyAppVersion=$safeVersion",
+    "/DRevitYear=$RevitYear",
+    "/DDistDir=$distDir",
+    "/DOutputDir=$outputDir"
+)
+if ($RequireDraco) {
+    $isccArgs += "/DRequireDraco=1"
+}
+$isccArgs += $issFile
+
+& $iscc @isccArgs
 if ($LASTEXITCODE -ne 0) {
     throw "Installer compilation failed with exit code $LASTEXITCODE."
 }

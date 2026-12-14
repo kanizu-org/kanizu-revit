@@ -60,6 +60,13 @@
   #error DistDir payload RevitYear.txt does not match RevitYear. Rebuild and run build-release.ps1 for the requested Revit year.
 #endif
 
+; CI and release installers pass /DRequireDraco=1 so an installer can never silently ship without draco_dec.dll.
+#ifdef RequireDraco
+  #if !FileExists(AddBackslash(DistDir) + "draco_dec.dll")
+    #error Missing draco_dec.dll in DistDir. Build native/draco_dec.dll with native/build-draco.ps1 and stage it first.
+  #endif
+#endif
+
 [Setup]
 AppId={#AppId}
 AppName={#AppName}

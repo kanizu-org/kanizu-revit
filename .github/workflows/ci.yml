@@ -4,12 +4,43 @@ on:
   workflow_dispatch:
 
 jobs:
+  build-draco:
+    runs-on: windows-latest
+
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+
+    - name: Build native draco_dec.dll (x64, static MSVC runtime)
+      shell: pwsh
+      run: |
+        & ./native/build-draco.ps1 `
+          -WorkDirectory (Join-Path $env:RUNNER_TEMP 'draco-src') `
+          -BuildDirectory (Join-Path $env:RUNNER_TEMP 'draco-build') `
+          -OutputPath 'native/build/Release/draco_dec.dll' `
+          -VerifyStaticRuntime
+
+    - name: Upload draco_dec.dll artifact
+      uses: actions/upload-artifact@v4
+      with:
+        name: draco-dec-${{ github.sha }}
+        path: native/build/Release/draco_dec.dll
+        if-no-files-found: error
+        retention-days: 1
+
   build-and-test:
+    needs: build-draco
     runs-on: windows-latest
     
     steps:
     - name: Checkout
       uses: actions/checkout@v4
+
+    - name: Download draco_dec.dll
+      uses: actions/download-artifact@v4
+      with:
+        name: draco-dec-${{ github.sha }}
+        path: native/build/Release
 
     - name: Setup .NET
       uses: actions/setup-dotnet@v4
@@ -49,7 +80,16 @@ jobs:
     - name: Build .NET solution
       run: dotnet build --no-restore --configuration Release
 
+    - name: Verify draco_dec.dll staged in Revit 2024 deploy output
+      shell: pwsh
+      run: |
+        if (-not (Test-Path -LiteralPath 'bin/Deploy/2024/draco_dec.dll')) {
+          throw 'draco_dec.dll was not copied into bin/Deploy/2024/'
+        }
+
     - name: Run .NET tests
+      env:
+        KANIZU_REQUIRE_DRACO_TESTS: '1'
       run: dotnet test --no-build --configuration Release --verbosity normal
 
     - name: Build and smoke-test KanizuReceiptVerifier CLI
@@ -76,11 +116,18 @@ jobs:
   # net10.0-windows. The UI test tools under tests/RevitUiTests drive Revit 2024 on the build PC
   # and stay out of this build (RevitGeoSuite.AddIn.slnf).
   build-and-test-revit2027:
+    needs: build-draco
     runs-on: windows-latest
 
     steps:
     - name: Checkout
       uses: actions/checkout@v4
+
+    - name: Download draco_dec.dll
+      uses: actions/download-artifact@v4
+      with:
+        name: draco-dec-${{ github.sha }}
+        path: native/build/Release
 
     - name: Setup .NET
       uses: actions/setup-dotnet@v4
@@ -129,7 +176,16 @@ jobs:
     - name: Build .NET add-in
       run: dotnet build RevitGeoSuite.AddIn.slnf --no-restore --configuration Release -p:RevitYear=2027
 
+    - name: Verify draco_dec.dll staged in Revit 2027 deploy output
+      shell: pwsh
+      run: |
+        if (-not (Test-Path -LiteralPath 'bin/Deploy/2027/draco_dec.dll')) {
+          throw 'draco_dec.dll was not copied into bin/Deploy/2027/'
+        }
+
     - name: Run .NET tests
+      env:
+        KANIZU_REQUIRE_DRACO_TESTS: '1'
       run: dotnet test RevitGeoSuite.AddIn.slnf --no-build --configuration Release -p:RevitYear=2027 --verbosity normal
 
     - name: Build and smoke-test KanizuReceiptVerifier CLI (.NET 10)

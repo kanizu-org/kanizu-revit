@@ -80,8 +80,48 @@ jobs:
             exit 1
           fi
 
-  build-installer-2024:
+  build-draco:
     needs: plan
+    runs-on: windows-latest
+    env:
+      SOURCE_COMMIT: ${{ needs.plan.outputs.source_commit }}
+
+    steps:
+      - name: Checkout the source commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.source_commit }}
+          persist-credentials: false
+
+      - name: Confirm the checked-out commit
+        shell: bash
+        run: |
+          if [[ "$(git rev-parse HEAD)" != "$SOURCE_COMMIT" ]]; then
+            echo "::error::Checked out $(git rev-parse HEAD), expected $SOURCE_COMMIT."
+            exit 1
+          fi
+
+      - name: Build native draco_dec.dll (x64, static MSVC runtime)
+        shell: pwsh
+        run: |
+          & ./native/build-draco.ps1 `
+            -WorkDirectory (Join-Path $env:RUNNER_TEMP 'draco-src') `
+            -BuildDirectory (Join-Path $env:RUNNER_TEMP 'draco-build') `
+            -OutputPath 'native/build/Release/draco_dec.dll' `
+            -VerifyStaticRuntime
+
+      - name: Upload draco_dec.dll artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: draco-dec-${{ env.SOURCE_COMMIT }}
+          path: native/build/Release/draco_dec.dll
+          if-no-files-found: error
+          retention-days: 1
+
+  build-installer-2024:
+    needs:
+      - plan
+      - build-draco
     runs-on: windows-latest
     env:
       KANIZU_VERSION: ${{ needs.plan.outputs.version }}
@@ -101,6 +141,12 @@ jobs:
             echo "::error::Checked out $(git rev-parse HEAD), expected $SOURCE_COMMIT."
             exit 1
           fi
+
+      - name: Download draco_dec.dll
+        uses: actions/download-artifact@v4
+        with:
+          name: draco-dec-${{ env.SOURCE_COMMIT }}
+          path: native/build/Release
 
       - name: Setup .NET 8
         uses: actions/setup-dotnet@v4
@@ -144,7 +190,16 @@ jobs:
       - name: Build .NET add-in (Revit 2024)
         run: dotnet build RevitGeoSuite.AddIn.slnf --no-restore --configuration Release -p:RevitYear=2024 "-p:KanizuVersion=$env:KANIZU_VERSION"
 
+      - name: Verify draco_dec.dll staged in Revit 2024 deploy output
+        shell: pwsh
+        run: |
+          if (-not (Test-Path -LiteralPath 'bin/Deploy/2024/draco_dec.dll')) {
+            throw 'draco_dec.dll was not copied into bin/Deploy/2024/'
+          }
+
       - name: Run .NET tests (Revit 2024)
+        env:
+          KANIZU_REQUIRE_DRACO_TESTS: '1'
         run: dotnet test RevitGeoSuite.AddIn.slnf --no-build --configuration Release -p:RevitYear=2024 "-p:KanizuVersion=$env:KANIZU_VERSION"
 
       - name: Ensure Inno Setup 6
@@ -160,7 +215,7 @@ jobs:
 
       - name: Build Revit 2024 installer EXE
         shell: pwsh
-        run: pwsh ./install/build-installer.ps1 -RevitYear 2024 -Version $env:KANIZU_VERSION
+        run: pwsh ./install/build-installer.ps1 -RevitYear 2024 -Version $env:KANIZU_VERSION -RequireDraco
 
       - name: Record the installer hash
         shell: pwsh
@@ -177,7 +232,9 @@ jobs:
           if-no-files-found: error
 
   build-installer-2027:
-    needs: plan
+    needs:
+      - plan
+      - build-draco
     runs-on: windows-latest
     env:
       KANIZU_VERSION: ${{ needs.plan.outputs.version }}
@@ -197,6 +254,12 @@ jobs:
             echo "::error::Checked out $(git rev-parse HEAD), expected $SOURCE_COMMIT."
             exit 1
           fi
+
+      - name: Download draco_dec.dll
+        uses: actions/download-artifact@v4
+        with:
+          name: draco-dec-${{ env.SOURCE_COMMIT }}
+          path: native/build/Release
 
       - name: Setup .NET 10
         uses: actions/setup-dotnet@v4
@@ -242,7 +305,16 @@ jobs:
       - name: Build .NET add-in (Revit 2027)
         run: dotnet build RevitGeoSuite.AddIn.slnf --no-restore --configuration Release -p:RevitYear=2027 "-p:KanizuVersion=$env:KANIZU_VERSION"
 
+      - name: Verify draco_dec.dll staged in Revit 2027 deploy output
+        shell: pwsh
+        run: |
+          if (-not (Test-Path -LiteralPath 'bin/Deploy/2027/draco_dec.dll')) {
+            throw 'draco_dec.dll was not copied into bin/Deploy/2027/'
+          }
+
       - name: Run .NET tests (Revit 2027)
+        env:
+          KANIZU_REQUIRE_DRACO_TESTS: '1'
         run: dotnet test RevitGeoSuite.AddIn.slnf --no-build --configuration Release -p:RevitYear=2027 "-p:KanizuVersion=$env:KANIZU_VERSION"
 
       - name: Ensure Inno Setup 6
@@ -258,7 +330,7 @@ jobs:
 
       - name: Build Revit 2027 installer EXE
         shell: pwsh
-        run: pwsh ./install/build-installer.ps1 -RevitYear 2027 -Version $env:KANIZU_VERSION
+        run: pwsh ./install/build-installer.ps1 -RevitYear 2027 -Version $env:KANIZU_VERSION -RequireDraco
 
       - name: Record the installer hash
         shell: pwsh
@@ -301,6 +373,7 @@ jobs:
       - name: Download installers
         uses: actions/download-artifact@v4
         with:
+          pattern: installer-*
           path: release-assets
           merge-multiple: true
 
