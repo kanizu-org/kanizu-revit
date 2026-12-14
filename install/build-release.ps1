@@ -88,12 +88,23 @@ New-Item -ItemType Directory -Path $distDir -Force | Out-Null
 
 $copiedCount = Copy-PayloadFiles -SourceRoot $sourceDirectoryFull -DestinationRoot $distDir
 $dracoDllPath = Join-Path $distDir "draco_dec.dll"
-if (-not (Test-Path -LiteralPath $dracoDllPath) -or (Get-Item -LiteralPath $dracoDllPath).Length -le 0) {
+$hasDracoDll = (Test-Path -LiteralPath $dracoDllPath) -and ((Get-Item -LiteralPath $dracoDllPath).Length -gt 0)
+if (-not $hasDracoDll) {
     if ($RequireDraco) {
         throw "Required native library 'draco_dec.dll' was not found in '$sourceDirectoryFull'. Build it with ./native/build-draco.ps1 before staging a release."
     }
 
     Write-Warning "draco_dec.dll was not found in '$sourceDirectoryFull'. PLATEAU 3D Tiles online import will be unavailable until draco_dec.dll is built (see native/README.md)."
+}
+
+$dracoLicenseSource = Join-Path (Join-Path $repoRoot "native") "DRACO-LICENSE.txt"
+$dracoLicenseDest = Join-Path $distDir "DRACO-LICENSE.txt"
+if ($hasDracoDll -or $RequireDraco) {
+    if (-not (Test-Path -LiteralPath $dracoLicenseSource) -or (Get-Item -LiteralPath $dracoLicenseSource).Length -le 0) {
+        throw "Required Google Draco Apache-2.0 license file was not found at '$dracoLicenseSource'."
+    }
+
+    Copy-Item -LiteralPath $dracoLicenseSource -Destination $dracoLicenseDest -Force
 }
 Set-Content -LiteralPath $generatedAddinManifest -Value (Get-AddinManifestContents -TemplatePath $addinTemplate -RevitYear $RevitYear) -Encoding UTF8
 $yearMarkerPath = Write-RevitYearStamp -Directory $distDir -RevitYear $RevitYear

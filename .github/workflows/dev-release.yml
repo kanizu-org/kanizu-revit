@@ -20,6 +20,7 @@ permissions:
 
 jobs:
   build-draco:
+    if: github.ref == 'refs/heads/main'
     runs-on: windows-latest
     concurrency:
       group: dev-release-build-draco
@@ -49,6 +50,7 @@ jobs:
           retention-days: 1
 
   build-dev-installer-2024:
+    if: github.ref == 'refs/heads/main'
     needs: build-draco
     runs-on: windows-latest
     concurrency:
@@ -157,6 +159,7 @@ jobs:
           if-no-files-found: error
 
   build-dev-installer-2027:
+    if: github.ref == 'refs/heads/main'
     needs: build-draco
     runs-on: windows-latest
     concurrency:

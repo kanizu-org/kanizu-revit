@@ -104,12 +104,17 @@ if (-not $SkipBuild) {
 
 Assert-RevitPayloadMatchesYear -SourceDirectory $distDir -RevitYear $RevitYear -RequireYearStamp
 $dracoDll = Join-Path $distDir "draco_dec.dll"
-if (-not (Test-Path -LiteralPath $dracoDll) -or (Get-Item -LiteralPath $dracoDll).Length -le 0) {
+$hasDracoDll = (Test-Path -LiteralPath $dracoDll) -and ((Get-Item -LiteralPath $dracoDll).Length -gt 0)
+if (-not $hasDracoDll) {
     if ($RequireDraco) {
         throw "Required native library 'draco_dec.dll' is missing from '$distDir'. Build it with ./native/build-draco.ps1 before compiling a release installer."
     }
 
     Write-Warning "draco_dec.dll is missing from '$distDir'. The installer will build without PLATEAU 3D Tiles Draco decoding support (see native/README.md)."
+}
+$dracoLicense = Join-Path $distDir "DRACO-LICENSE.txt"
+if (($RequireDraco -or $hasDracoDll) -and (-not (Test-Path -LiteralPath $dracoLicense) -or (Get-Item -LiteralPath $dracoLicense).Length -le 0)) {
+    throw "Required Google Draco Apache-2.0 license file 'DRACO-LICENSE.txt' is missing from '$distDir'. Run build-release.ps1 before compiling the installer."
 }
 $payloadDll = Join-Path $distDir "RevitGeoSuite.Shell.dll"
 

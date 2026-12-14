@@ -3,9 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
-#if NETFRAMEWORK
 using System.Threading;
-#endif
 
 namespace RevitGeoSuite.Core.Plateau.Tiles3D;
 
@@ -16,11 +14,11 @@ namespace RevitGeoSuite.Core.Plateau.Tiles3D;
 public sealed class NativeDracoMeshDecoder : IDracoMeshDecoder
 {
     private const string DllName = "draco_dec";
+    private static readonly object NativeLoadLock = new object();
+    private static IntPtr cachedLibraryHandle;
 
 #if NETFRAMEWORK
     private const uint LoadWithAlteredSearchPath = 0x00000008;
-    private static readonly object NativeLoadLock = new object();
-    private static IntPtr preloadedHandle;
 #else
     static NativeDracoMeshDecoder()
     {
@@ -138,7 +136,7 @@ public sealed class NativeDracoMeshDecoder : IDracoMeshDecoder
     private static void EnsureNativeLibraryLoaded()
     {
 #if NETFRAMEWORK
-        if (Volatile.Read(ref preloadedHandle) != IntPtr.Zero)
+        if (Volatile.Read(ref cachedLibraryHandle) != IntPtr.Zero)
         {
             return;
         }
@@ -150,7 +148,7 @@ public sealed class NativeDracoMeshDecoder : IDracoMeshDecoder
 
         lock (NativeLoadLock)
         {
-            if (Volatile.Read(ref preloadedHandle) != IntPtr.Zero)
+            if (Volatile.Read(ref cachedLibraryHandle) != IntPtr.Zero)
             {
                 return;
             }
@@ -171,7 +169,7 @@ public sealed class NativeDracoMeshDecoder : IDracoMeshDecoder
                 IntPtr handle = LoadLibraryEx(candidate, IntPtr.Zero, LoadWithAlteredSearchPath);
                 if (handle != IntPtr.Zero)
                 {
-                    Volatile.Write(ref preloadedHandle, handle);
+                    Volatile.Write(ref cachedLibraryHandle, handle);
                     return;
                 }
             }
@@ -187,24 +185,43 @@ public sealed class NativeDracoMeshDecoder : IDracoMeshDecoder
             return IntPtr.Zero;
         }
 
-        // Inside Revit 2025-2027 (.NET 8 / .NET 10), probe the add-in assembly directory first so
-        // draco_dec.dll resolves reliably regardless of Revit.exe's base directory or ALC deps.json.
-        IReadOnlyList<string> candidates = GetCurrentCandidateLibraryPaths();
-        for (int i = 0; i < candidates.Count; i++)
+        IntPtr cached = Volatile.Read(ref cachedLibraryHandle);
+        if (cached != IntPtr.Zero)
         {
-            string candidate = candidates[i];
-            if (File.Exists(candidate) && NativeLibrary.TryLoad(candidate, out IntPtr handle))
+            return cached;
+        }
+
+        lock (NativeLoadLock)
+        {
+            cached = Volatile.Read(ref cachedLibraryHandle);
+            if (cached != IntPtr.Zero)
             {
-                return handle;
+                return cached;
             }
-        }
 
-        if (NativeLibrary.TryLoad(libraryName, assembly, searchPath, out IntPtr fallbackHandle))
-        {
-            return fallbackHandle;
-        }
+            // Inside Revit 2025-2027 (.NET 8 / .NET 10), probe the add-in assembly directory first so
+            // draco_dec.dll resolves reliably regardless of Revit.exe's base directory or ALC deps.json.
+            // Cache the loaded handle so CoreCLR's per-entry-point resolver invocations never acquire
+            // duplicate native library references.
+            IReadOnlyList<string> candidates = GetCurrentCandidateLibraryPaths();
+            for (int i = 0; i < candidates.Count; i++)
+            {
+                string candidate = candidates[i];
+                if (File.Exists(candidate) && NativeLibrary.TryLoad(candidate, out IntPtr handle))
+                {
+                    Volatile.Write(ref cachedLibraryHandle, handle);
+                    return handle;
+                }
+            }
 
-        return IntPtr.Zero;
+            if (NativeLibrary.TryLoad(libraryName, assembly, searchPath, out IntPtr fallbackHandle))
+            {
+                Volatile.Write(ref cachedLibraryHandle, fallbackHandle);
+                return fallbackHandle;
+            }
+
+            return IntPtr.Zero;
+        }
     }
 #endif
 

@@ -90,6 +90,83 @@ public sealed class NativeDracoMeshDecoderTests
     }
 
     [Fact]
+    public void GetCandidateLibraryPaths_handles_spaces_and_japanese_characters_in_assembly_location_and_codebase()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "Kanizu Revit テスト フォルダ");
+        string assemblyPath = Path.Combine(dir, "RevitGeoSuite.Core.Plateau.dll");
+        string escapedCodeBaseUri = new Uri(assemblyPath).AbsoluteUri;
+        string unescapedCodeBaseUri = Uri.UnescapeDataString(escapedCodeBaseUri);
+        string expectedDllPath = Path.Combine(dir, "draco_dec.dll");
+
+        IReadOnlyList<string> fromLocation = NativeDracoMeshDecoder.GetCandidateLibraryPaths(
+            assemblyLocation: assemblyPath,
+            assemblyCodeBase: escapedCodeBaseUri,
+            baseDirectory: null,
+            isWindows: true,
+            isMacOs: false);
+
+        Assert.Single(fromLocation);
+        Assert.Equal(expectedDllPath, fromLocation[0]);
+
+        IReadOnlyList<string> fromEscapedCodeBase = NativeDracoMeshDecoder.GetCandidateLibraryPaths(
+            assemblyLocation: string.Empty,
+            assemblyCodeBase: escapedCodeBaseUri,
+            baseDirectory: null,
+            isWindows: true,
+            isMacOs: false);
+
+        Assert.Single(fromEscapedCodeBase);
+        Assert.Equal(expectedDllPath, fromEscapedCodeBase[0]);
+
+        IReadOnlyList<string> fromUnescapedCodeBase = NativeDracoMeshDecoder.GetCandidateLibraryPaths(
+            assemblyLocation: string.Empty,
+            assemblyCodeBase: unescapedCodeBaseUri,
+            baseDirectory: null,
+            isWindows: true,
+            isMacOs: false);
+
+        Assert.Single(fromUnescapedCodeBase);
+        Assert.Equal(expectedDllPath, fromUnescapedCodeBase[0]);
+    }
+
+    [Fact]
+    public void GetCandidateLibraryPaths_is_independent_of_current_working_directory()
+    {
+        string previousCwd = Environment.CurrentDirectory;
+        string isolatedCwd = Path.Combine(Path.GetTempPath(), "kanizu-revit-cwd-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(isolatedCwd);
+
+        try
+        {
+            Environment.CurrentDirectory = isolatedCwd;
+
+            string addinDir = Path.Combine(Path.GetTempPath(), "Autodesk Addins 2024", "Kanizu Revit");
+            string assemblyPath = Path.Combine(addinDir, "RevitGeoSuite.Core.Plateau.dll");
+            string hostDir = Path.Combine(Path.GetTempPath(), "Autodesk Revit Host");
+
+            IReadOnlyList<string> candidates = NativeDracoMeshDecoder.GetCandidateLibraryPaths(
+                assemblyLocation: assemblyPath,
+                assemblyCodeBase: new Uri(assemblyPath).AbsoluteUri,
+                baseDirectory: hostDir,
+                isWindows: true,
+                isMacOs: false);
+
+            Assert.Equal(2, candidates.Count);
+            Assert.Equal(Path.Combine(addinDir, "draco_dec.dll"), candidates[0]);
+            Assert.Equal(Path.Combine(hostDir, "draco_dec.dll"), candidates[1]);
+            Assert.DoesNotContain(candidates, path => path.StartsWith(isolatedCwd, StringComparison.OrdinalIgnoreCase));
+        }
+        finally
+        {
+            Environment.CurrentDirectory = previousCwd;
+            if (Directory.Exists(isolatedCwd))
+            {
+                Directory.Delete(isolatedCwd, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
     public void Decode_rejects_empty_buffer()
     {
         NativeDracoMeshDecoder decoder = new NativeDracoMeshDecoder();
@@ -107,10 +184,13 @@ public sealed class NativeDracoMeshDecoderTests
             StringComparison.Ordinal);
 
         string previousCwd = Environment.CurrentDirectory;
+        string isolatedCwd = Path.Combine(Path.GetTempPath(), "kanizu-revit-host-cwd-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(isolatedCwd);
         try
         {
-            // Simulate Revit.exe running from a directory other than the add-in deploy folder.
-            Environment.CurrentDirectory = Path.GetTempPath();
+            // Simulate Revit.exe running from an unrelated directory that contains no native DLLs.
+            Environment.CurrentDirectory = isolatedCwd;
+            Assert.False(File.Exists(Path.Combine(isolatedCwd, "draco_dec.dll")));
 
             if (!requireNative && !NativeDracoMeshDecoder.IsAvailable())
             {
@@ -136,6 +216,12 @@ public sealed class NativeDracoMeshDecoderTests
             Assert.True(ContainsVertex(mesh.Positions, 3f, 0f, 0f), "Expected vertex (3, 0, 0).");
             Assert.True(ContainsVertex(mesh.Positions, 0f, 4f, 0f), "Expected vertex (0, 4, 0).");
 
+            // Repeated calls exercise the cached native library handle cleanly.
+            Assert.True(NativeDracoMeshDecoder.TryGetApiVersion(out int secondVersion));
+            Assert.Equal(1, secondVersion);
+            DracoDecodedMesh secondMesh = decoder.Decode(SampleDracoTriangle, new DracoMeshAttributes(0, 1, -1));
+            Assert.Equal(3, secondMesh.VertexCount);
+
             // Corrupt buffers must surface as InvalidDataException rather than crashing the host process.
             byte[] corrupt = { 0x00, 0x01, 0x02, 0x03, 0x04 };
             Assert.Throws<InvalidDataException>(() =>
@@ -144,6 +230,10 @@ public sealed class NativeDracoMeshDecoderTests
         finally
         {
             Environment.CurrentDirectory = previousCwd;
+            if (Directory.Exists(isolatedCwd))
+            {
+                Directory.Delete(isolatedCwd, recursive: true);
+            }
         }
     }
 

@@ -92,6 +92,31 @@ jobs:
         KANIZU_REQUIRE_DRACO_TESTS: '1'
       run: dotnet test --no-build --configuration Release --verbosity normal
 
+    - name: Ensure Inno Setup 6
+      shell: pwsh
+      run: |
+        $candidates = @(
+          (Join-Path $env:ProgramFiles 'Inno Setup 6\ISCC.exe'),
+          (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe')
+        )
+        if (-not ($candidates | Where-Object { Test-Path -LiteralPath $_ })) {
+          choco install innosetup -y --no-progress
+        }
+
+    - name: Build Revit 2024 installer EXE (verify staging and Inno Setup)
+      shell: pwsh
+      run: |
+        $shortSha = $env:GITHUB_SHA.Substring(0, 7)
+        $ciVersion = "0.1.0-ci.$shortSha"
+        & ./install/build-installer.ps1 -RevitYear 2024 -Version $ciVersion -RequireDraco
+        $built = "install/output/KanizuRevit-Setup-2024-$ciVersion.exe"
+        if (-not (Test-Path -LiteralPath $built) -or (Get-Item -LiteralPath $built).Length -le 0) {
+          throw "Expected Revit 2024 installer was not created at $built"
+        }
+        if (-not (Test-Path -LiteralPath 'install/dist/draco_dec.dll') -or -not (Test-Path -LiteralPath 'install/dist/DRACO-LICENSE.txt')) {
+          throw 'Expected draco_dec.dll and DRACO-LICENSE.txt to be staged in install/dist/'
+        }
+
     - name: Build and smoke-test KanizuReceiptVerifier CLI
       run: |
         dotnet build tools/KanizuReceiptVerifier/KanizuReceiptVerifier.csproj --configuration Release
@@ -187,6 +212,31 @@ jobs:
       env:
         KANIZU_REQUIRE_DRACO_TESTS: '1'
       run: dotnet test RevitGeoSuite.AddIn.slnf --no-build --configuration Release -p:RevitYear=2027 --verbosity normal
+
+    - name: Ensure Inno Setup 6
+      shell: pwsh
+      run: |
+        $candidates = @(
+          (Join-Path $env:ProgramFiles 'Inno Setup 6\ISCC.exe'),
+          (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe')
+        )
+        if (-not ($candidates | Where-Object { Test-Path -LiteralPath $_ })) {
+          choco install innosetup -y --no-progress
+        }
+
+    - name: Build Revit 2027 installer EXE (verify staging and Inno Setup)
+      shell: pwsh
+      run: |
+        $shortSha = $env:GITHUB_SHA.Substring(0, 7)
+        $ciVersion = "0.1.0-ci.$shortSha"
+        & ./install/build-installer.ps1 -RevitYear 2027 -Version $ciVersion -RequireDraco
+        $built = "install/output/KanizuRevit-Setup-2027-$ciVersion.exe"
+        if (-not (Test-Path -LiteralPath $built) -or (Get-Item -LiteralPath $built).Length -le 0) {
+          throw "Expected Revit 2027 installer was not created at $built"
+        }
+        if (-not (Test-Path -LiteralPath 'install/dist/draco_dec.dll') -or -not (Test-Path -LiteralPath 'install/dist/DRACO-LICENSE.txt')) {
+          throw 'Expected draco_dec.dll and DRACO-LICENSE.txt to be staged in install/dist/'
+        }
 
     - name: Build and smoke-test KanizuReceiptVerifier CLI (.NET 10)
       run: |

@@ -185,20 +185,24 @@ if ([string]::IsNullOrWhiteSpace($DracoRoot)) {
         Write-Host "Verified Google Draco $DracoVersion SHA-256: $actualHash" -ForegroundColor Green
     }
 
-    $extractedDir = Join-Path $workDirFull "draco-$DracoVersion"
-    $extractedCmake = Join-Path $extractedDir "CMakeLists.txt"
-    if (-not (Test-Path -LiteralPath $extractedCmake)) {
-        Write-Host "Extracting Google Draco $DracoVersion to $workDirFull ..." -ForegroundColor Cyan
-        $previousProgress = $ProgressPreference
-        $ProgressPreference = "SilentlyContinue"
-        try {
-            Expand-Archive -LiteralPath $archivePath -DestinationPath $workDirFull -Force
-        }
-        finally {
-            $ProgressPreference = $previousProgress
-        }
+    $extractRoot = Join-Path $workDirFull "extracted"
+    if (Test-Path -LiteralPath $extractRoot) {
+        Remove-Item -LiteralPath $extractRoot -Recurse -Force
+    }
+    New-Item -ItemType Directory -Path $extractRoot -Force | Out-Null
+
+    Write-Host "Extracting verified Google Draco $DracoVersion archive to $extractRoot ..." -ForegroundColor Cyan
+    $previousProgress = $ProgressPreference
+    $ProgressPreference = "SilentlyContinue"
+    try {
+        Expand-Archive -LiteralPath $archivePath -DestinationPath $extractRoot -Force
+    }
+    finally {
+        $ProgressPreference = $previousProgress
     }
 
+    $extractedDir = Join-Path $extractRoot "draco-$DracoVersion"
+    $extractedCmake = Join-Path $extractedDir "CMakeLists.txt"
     if (-not (Test-Path -LiteralPath $extractedCmake)) {
         throw "Extracted Draco source tree did not contain expected CMakeLists.txt at $extractedCmake."
     }

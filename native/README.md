@@ -85,3 +85,5 @@ Status codes: `0` = success; negative values indicate decode failure. See
 `draco_dec.dll` statically links [Google Draco](https://github.com/google/draco)
 (version `1.5.9`), Copyright The Draco Authors, licensed under the
 [Apache License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0).
+The complete upstream license text is stored in [`DRACO-LICENSE.txt`](./DRACO-LICENSE.txt)
+and staged/packaged alongside `draco_dec.dll` in every installer.
