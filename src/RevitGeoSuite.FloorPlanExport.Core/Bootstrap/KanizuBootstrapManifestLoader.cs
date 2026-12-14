@@ -148,12 +148,7 @@ public static class KanizuBootstrapManifestLoader
         JObject root;
         try
         {
-            root = JObject.Parse(
-                json,
-                new JsonLoadSettings
-                {
-                    DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error,
-                });
+            root = KanizuStrictJson.ParseObject(json);
         }
         catch (JsonException ex)
         {

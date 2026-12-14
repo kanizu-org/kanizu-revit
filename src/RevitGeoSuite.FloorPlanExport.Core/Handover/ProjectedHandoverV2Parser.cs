@@ -6,6 +6,7 @@ using System.Linq;
 using System.Text;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
+using NetTopologySuite.Geometries;
 using RevitGeoSuite.FloorPlanExport.Core.Bootstrap;
 using RevitGeoSuite.Verticals.Handover;
 
@@ -20,7 +21,7 @@ public static class ProjectedHandoverV2Parser
 {
     private const double FrameConstantTolerance = 1e-12d;
     private const double MinDistinctVertexDistanceMeters = 1e-6d;
-    private const double MinSegmentLengthMeters = 1e-4d;
+    private const double MinSegmentLengthMeters = ProjectedHandoverV2Contract.MinPlanSegmentLengthMeters;
     private const double MinRingAreaSquareMeters = 1e-6d;
 
     private static readonly JsonLoadSettings StrictLoadSettings = new()
@@ -36,6 +37,7 @@ public static class ProjectedHandoverV2Parser
     private static readonly HashSet<string> ValidDirectionSet = new(ProjectedHandoverV2Contract.ValidFlightDirections, StringComparer.Ordinal);
     private static readonly HashSet<string> ValidVoidReasonSet = new(ProjectedHandoverV2Contract.ValidVoidReasons, StringComparer.Ordinal);
     private static readonly HashSet<string> ValidEscalatorFamilySet = new(ProjectedHandoverV2Contract.ValidEscalatorFamilies, StringComparer.Ordinal);
+    private static readonly GeometryFactory RingFactory = new();
     private static readonly HashSet<string> AllowedFacetNames = new(new[] { "geometry", "type", "attrs", "rails" }, StringComparer.Ordinal);
 
     /// <summary>
@@ -234,6 +236,18 @@ public static class ProjectedHandoverV2Parser
             idElements.Add(new CanonicalFacetHasher.HandoverIdElement(element.Kind, element.SyncKey, element.Sync.Hashes));
         }
 
+        // A key cannot be both delivered and suppressed: that contradiction would let suppression drive a
+        // delete-and-recreate of the very element it claims to retire.
+        foreach (string suppressedKey in suppressed)
+        {
+            if (seenSyncKeys.Contains(suppressedKey))
+            {
+                throw new ProjectedHandoverV2ValidationException(
+                    "V2-SUPPRESSED-CONFLICT",
+                    $"Handover '{DescribePath(sourcePath)}' lists sync.key '{suppressedKey}' in both suppressed and elements.");
+            }
+        }
+
         // Verify deterministic document-level handover_id using the single shared CanonicalFacetHasher.
         string recomputedHandoverId = CanonicalFacetHasher.ComputeHandoverId(
             schema,
@@ -388,6 +402,7 @@ public static class ProjectedHandoverV2Parser
         for (int i = 0; i < arr.Count; i++)
         {
             string key = RequireNonEmptyStringToken(arr[i], $"suppressed[{i}]", "V2-SUPPRESSED", sourcePath);
+            RequireCanonicalToken(key, $"suppressed[{i}]", "V2-SUPPRESSED", sourcePath);
             RejectReservedSeparator(key, $"suppressed[{i}]", sourcePath);
             if (!seen.Add(key))
             {
@@ -431,6 +446,7 @@ public static class ProjectedHandoverV2Parser
         }
 
         string level = RequireNonEmptyString(elObj, "level", "V2-ELEMENT-LEVEL", sourcePath, ctx);
+        RequireCanonicalToken(level, $"{ctx}.level", "V2-ELEMENT-LEVEL", sourcePath);
 
         JObject syncObj = RequireObject(elObj, "sync", "V2-SYNC", sourcePath, ctx);
         ProjectedHandoverSync sync = ParseSync(syncObj, kind, id, seenSyncKeys, sourcePath, ctx);
@@ -464,6 +480,7 @@ public static class ProjectedHandoverV2Parser
         string ctx)
     {
         string key = RequireNonEmptyString(syncObj, "key", "V2-SYNC-KEY", sourcePath, $"{ctx}.sync");
+        RequireCanonicalToken(key, $"{ctx}.sync.key", "V2-SYNC-KEY", sourcePath);
         RejectReservedSeparator(key, $"{ctx}.sync.key", sourcePath);
 
         if (!seenSyncKeys.Add(key))
@@ -482,12 +499,15 @@ public static class ProjectedHandoverV2Parser
                 $"Handover '{DescribePath(sourcePath)}' element '{key}' has invalid steward '{steward}' (expected 'kanizu' or 'revit').");
         }
 
-        if (string.Equals(kind, "level", StringComparison.Ordinal)
-            && !string.Equals(steward, ProjectedHandoverV2Contract.StewardRevit, StringComparison.Ordinal))
+        bool isLevel = string.Equals(kind, "level", StringComparison.Ordinal);
+        bool revitStewarded = string.Equals(steward, ProjectedHandoverV2Contract.StewardRevit, StringComparison.Ordinal);
+        if (isLevel != revitStewarded)
         {
             throw new ProjectedHandoverV2ValidationException(
                 "V2-SYNC-STEWARD",
-                $"Handover '{DescribePath(sourcePath)}' level element '{key}' must declare steward 'revit' (found '{steward}').");
+                isLevel
+                    ? $"Handover '{DescribePath(sourcePath)}' level element '{key}' must declare steward 'revit' (found '{steward}')."
+                    : $"Handover '{DescribePath(sourcePath)}' {kind} element '{key}' must declare steward 'kanizu'; steward 'revit' is valid only for levels.");
         }
 
         string? adopts = ReadOptionalString(syncObj, "adopts", "V2-SYNC-ADOPTS", sourcePath, $"{ctx}.sync");
@@ -496,6 +516,18 @@ public static class ProjectedHandoverV2Parser
             throw new ProjectedHandoverV2ValidationException(
                 "V2-SYNC-ADOPTS",
                 $"Handover '{DescribePath(sourcePath)}' element '{key}' has blank sync.adopts.");
+        }
+
+        if (adopts is not null)
+        {
+            if (!isLevel)
+            {
+                throw new ProjectedHandoverV2ValidationException(
+                    "V2-SYNC-ADOPTS",
+                    $"Handover '{DescribePath(sourcePath)}' {kind} element '{key}' declares sync.adopts; only levels adopt existing Revit elements.");
+            }
+
+            RequireCanonicalToken(adopts, $"{ctx}.sync.adopts", "V2-SYNC-ADOPTS", sourcePath);
         }
 
         Dictionary<string, string> seen = new(StringComparer.Ordinal);
@@ -750,8 +782,12 @@ public static class ProjectedHandoverV2Parser
         string family = RequireNonEmptyString(sync.TypeFacet!, "family", "V2-OPENING-TYPE", sourcePath, $"{ctx}.type");
         string host = RequireStringAllowEmpty(sync.AttrsFacet!, "host", "V2-OPENING-ATTRS", sourcePath, $"{ctx}.attrs");
         bool? freestanding = ReadOptionalBoolean(sync.AttrsFacet!, "freestanding", "V2-OPENING-ATTRS", sourcePath, $"{ctx}.attrs");
+        if (host.Length > 0)
+        {
+            RequireCanonicalToken(host, $"{ctx}.attrs.host", "V2-OPENING-HOST", sourcePath);
+        }
 
-        if (string.IsNullOrWhiteSpace(host))
+        if (host.Length == 0)
         {
             if (freestanding != true)
             {
@@ -776,7 +812,7 @@ public static class ProjectedHandoverV2Parser
             heightM,
             doorKind,
             family,
-            host.Trim(),
+            host,
             freestanding == true);
     }
 
@@ -796,6 +832,7 @@ public static class ProjectedHandoverV2Parser
         double heightM = RequirePositiveFiniteNumber(sync.GeometryFacet, "height_m", "V2-GATE-GEOM", sourcePath, $"{ctx}.geometry");
 
         string family = RequireNonEmptyString(sync.TypeFacet!, "family", "V2-GATE-TYPE", sourcePath, $"{ctx}.type");
+        RequireFixedString(family, ProjectedHandoverV2Contract.GateFamilyName, $"gate '{sync.Key}' type.family", sourcePath);
         uint lanes = RequireUInt32(sync.TypeFacet!, "lanes", "V2-GATE-TYPE", sourcePath, $"{ctx}.type");
         if (lanes < 1)
         {
@@ -805,8 +842,15 @@ public static class ProjectedHandoverV2Parser
         }
 
         string icPads = RequireNonEmptyString(sync.AttrsFacet!, "ic_pads", "V2-GATE-ATTRS", sourcePath, $"{ctx}.attrs");
+        RequireFixedString(icPads, ProjectedHandoverV2Contract.GateIcPads, $"gate '{sync.Key}' attrs.ic_pads", sourcePath);
         string paidSide = RequireStringAllowEmpty(sync.AttrsFacet!, "paid_side", "V2-GATE-ATTRS", sourcePath, $"{ctx}.attrs");
         bool symmetric = RequireBoolean(sync.AttrsFacet!, "symmetric", "V2-GATE-ATTRS", sourcePath, $"{ctx}.attrs");
+        if (!symmetric)
+        {
+            throw new ProjectedHandoverV2ValidationException(
+                "V2-FIXED-VALUE",
+                $"Handover '{DescribePath(sourcePath)}' gate '{sync.Key}' attrs.symmetric must be true.");
+        }
 
         return new ProjectedGateElement(id, level, sync, p0, p1, depthM, heightM, family, lanes, icPads, paidSide, symmetric);
     }
@@ -827,6 +871,7 @@ public static class ProjectedHandoverV2Parser
         double heightM = RequirePositiveFiniteNumber(sync.GeometryFacet, "height_m", "V2-LOCKER-GEOM", sourcePath, $"{ctx}.geometry");
 
         string family = RequireNonEmptyString(sync.TypeFacet!, "family", "V2-LOCKER-TYPE", sourcePath, $"{ctx}.type");
+        RequireFixedString(family, ProjectedHandoverV2Contract.LockerFamilyName, $"locker '{sync.Key}' type.family", sourcePath);
         uint cols = RequireUInt32(sync.TypeFacet!, "cols", "V2-LOCKER-TYPE", sourcePath, $"{ctx}.type");
         if (cols < 1)
         {
@@ -880,23 +925,22 @@ public static class ProjectedHandoverV2Parser
         }
 
         List<ProjectedPoint3D> pts = new(pathArr.Count);
-        double totalLength = 0.0d;
         for (int i = 0; i < pathArr.Count; i++)
         {
             ProjectedPoint3D pt = ParsePoint3D(pathArr[i], $"{ctx}.geometry.path[{i}]", "V2-TRACK-GEOM", sourcePath);
             if (i > 0)
             {
-                totalLength += pts[i - 1].Distance2DTo(pt);
+                // Every segment becomes a rail extrusion; a short or vertical-only one could not be built.
+                double segment2D = pts[i - 1].Distance2DTo(pt);
+                if (segment2D < MinSegmentLengthMeters)
+                {
+                    throw new ProjectedHandoverV2ValidationException(
+                        "V2-TRACK-GEOM",
+                        $"Handover '{DescribePath(sourcePath)}' track '{sync.Key}' geometry.path segment {i - 1}->{i} has horizontal length {segment2D.ToString("F6", CultureInfo.InvariantCulture)} m, below the {MinSegmentLengthMeters.ToString(CultureInfo.InvariantCulture)} m minimum.");
+                }
             }
 
             pts.Add(pt);
-        }
-
-        if (totalLength < MinSegmentLengthMeters)
-        {
-            throw new ProjectedHandoverV2ValidationException(
-                "V2-TRACK-GEOM",
-                $"Handover '{DescribePath(sourcePath)}' track '{sync.Key}' geometry.path has degenerate total length ({totalLength:F6} m).");
         }
 
         double gaugeM = RequirePositiveFiniteNumber(sync.GeometryFacet, "gauge_m", "V2-TRACK-GEOM", sourcePath, $"{ctx}.geometry");
@@ -919,8 +963,12 @@ public static class ProjectedHandoverV2Parser
         double widthM = RequirePositiveFiniteNumber(sync.GeometryFacet, "width_m", "V2-TACTILE-GEOM", sourcePath, $"{ctx}.geometry");
         string finish = RequireNonEmptyString(sync.TypeFacet!, "finish", "V2-TACTILE-TYPE", sourcePath, $"{ctx}.type");
         string faces = RequireStringAllowEmpty(sync.AttrsFacet!, "faces", "V2-TACTILE-ATTRS", sourcePath, $"{ctx}.attrs");
+        if (faces.Length > 0)
+        {
+            RequireCanonicalToken(faces, $"{ctx}.attrs.faces", "V2-TACTILE-FACES", sourcePath);
+        }
 
-        return new ProjectedTactileElement(id, level, sync, p0, p1, widthM, finish, faces.Trim());
+        return new ProjectedTactileElement(id, level, sync, p0, p1, widthM, finish, faces);
     }
 
     private static ProjectedAssemblyElement ParseAssemblyElement(
@@ -937,6 +985,7 @@ public static class ProjectedHandoverV2Parser
         JObject geomFlightsObj = RequireObject(sync.GeometryFacet, "flights", "V2-ASSEMBLY-GEOM", sourcePath, $"{ctx}.geometry");
         JObject geomLandingsObj = RequireObject(sync.GeometryFacet, "landings", "V2-ASSEMBLY-GEOM", sourcePath, $"{ctx}.geometry");
         string stairsType = RequireNonEmptyString(sync.TypeFacet!, "stairs_type", "V2-ASSEMBLY-TYPE", sourcePath, $"{ctx}.type");
+        RequireFixedString(stairsType, ProjectedHandoverV2Contract.AssemblyStairsType, $"assembly '{sync.Key}' type.stairs_type", sourcePath);
         JObject attrsFlightsObj = RequireObject(sync.AttrsFacet!, "flights", "V2-ASSEMBLY-ATTRS", sourcePath, $"{ctx}.attrs");
         JObject attrsLandingsObj = RequireObject(sync.AttrsFacet!, "landings", "V2-ASSEMBLY-ATTRS", sourcePath, $"{ctx}.attrs");
         JObject railsObj = sync.RailsFacet!;
@@ -986,7 +1035,12 @@ public static class ProjectedHandoverV2Parser
                 "V2-ASSEMBLY-LANDING",
                 sourcePath,
                 $"{ctx}.attrs.landings.{label}");
-            landings[label] = new ProjectedAssemblyLanding(label, ring, branchFloor.Trim());
+            if (branchFloor.Length > 0)
+            {
+                RequireCanonicalToken(branchFloor, $"{ctx}.attrs.landings.{label}.branch_floor", "V2-ASSEMBLY-LANDING", sourcePath);
+            }
+
+            landings[label] = new ProjectedAssemblyLanding(label, ring, branchFloor);
         }
 
         Dictionary<string, ProjectedAssemblyFlight> flights = new(StringComparer.Ordinal);
@@ -1009,8 +1063,8 @@ public static class ProjectedHandoverV2Parser
 
             string fromRaw = RequireNonEmptyString(afObj, "from", "V2-ASSEMBLY-ENDPOINT", sourcePath, $"{ctx}.attrs.flights.{label}");
             string toRaw = RequireNonEmptyString(afObj, "to", "V2-ASSEMBLY-ENDPOINT", sourcePath, $"{ctx}.attrs.flights.{label}");
-            AssemblyFlightEndpoint fromEp = ParseAndResolveAssemblyEndpoint(fromRaw, landings, sync.Key, label, "from", sourcePath);
-            AssemblyFlightEndpoint toEp = ParseAndResolveAssemblyEndpoint(toRaw, landings, sync.Key, label, "to", sourcePath);
+            AssemblyFlightEndpoint fromEp = ParseAndResolveAssemblyEndpoint(fromRaw, p0.HeightAboveLevelMeters, landings, sync.Key, label, "from", sourcePath);
+            AssemblyFlightEndpoint toEp = ParseAndResolveAssemblyEndpoint(toRaw, p1.HeightAboveLevelMeters, landings, sync.Key, label, "to", sourcePath);
 
             bool leftOn = ParseRailState(rObj, "left", sync.Key, label, sourcePath);
             bool rightOn = ParseRailState(rObj, "right", sync.Key, label, sourcePath);
@@ -1039,6 +1093,7 @@ public static class ProjectedHandoverV2Parser
 
     private static AssemblyFlightEndpoint ParseAndResolveAssemblyEndpoint(
         string raw,
+        double endpointHeightMeters,
         Dictionary<string, ProjectedAssemblyLanding> landings,
         string assemblyKey,
         string flightLabel,
@@ -1047,8 +1102,9 @@ public static class ProjectedHandoverV2Parser
     {
         if (raw.StartsWith("F:", StringComparison.Ordinal))
         {
+            // Manifest ordinals are resolved in bootstrap preflight; here the token itself must be an exact integer.
             string ordText = raw.Substring(2);
-            if (ordText.Length == 0
+            if (!IsExactIntegerText(ordText)
                 || !int.TryParse(ordText, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out int ordinal))
             {
                 throw new ProjectedHandoverV2ValidationException(
@@ -1072,19 +1128,27 @@ public static class ProjectedHandoverV2Parser
             return new AssemblyFlightEndpoint(raw, AssemblyEndpointKind.LandingLabel, landingLabel: landingLabel);
         }
 
-        if (raw.StartsWith("D:", StringComparison.Ordinal) && raw.EndsWith("m", StringComparison.Ordinal))
+        if (raw.StartsWith("D:", StringComparison.Ordinal) && raw.EndsWith("m", StringComparison.Ordinal) && raw.Length > 3)
         {
+            // Rust writes deck terminals as `D:{z_m:.2}m`: metres above the assembly base level, finite and positive.
             string heightText = raw.Substring(2, raw.Length - 3);
-            if (heightText.Length == 0
-                || !double.TryParse(heightText, NumberStyles.Float, CultureInfo.InvariantCulture, out double deltaM)
-                || !IsFinite(deltaM))
+            if (!double.TryParse(heightText, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out double deckM)
+                || !IsFinite(deckM)
+                || deckM <= 0.0d)
             {
                 throw new ProjectedHandoverV2ValidationException(
                     "V2-ASSEMBLY-ENDPOINT",
-                    $"Handover '{DescribePath(sourcePath)}' assembly '{assemblyKey}' flight '{flightLabel}' {fieldName}='{raw}' has invalid height delta.");
+                    $"Handover '{DescribePath(sourcePath)}' assembly '{assemblyKey}' flight '{flightLabel}' {fieldName}='{raw}' must be a finite positive deck height.");
             }
 
-            return new AssemblyFlightEndpoint(raw, AssemblyEndpointKind.DeltaHeightMeters, deltaHeightMeters: deltaM);
+            if (Math.Abs(deckM - endpointHeightMeters) > ProjectedHandoverV2Contract.DeckEndpointHeightToleranceMeters)
+            {
+                throw new ProjectedHandoverV2ValidationException(
+                    "V2-ASSEMBLY-ENDPOINT",
+                    $"Handover '{DescribePath(sourcePath)}' assembly '{assemblyKey}' flight '{flightLabel}' {fieldName}='{raw}' does not match the flight {fieldName} endpoint height {endpointHeightMeters.ToString("0.###", CultureInfo.InvariantCulture)} m.");
+            }
+
+            return new AssemblyFlightEndpoint(raw, AssemblyEndpointKind.DeltaHeightMeters, deltaHeightMeters: deckM);
         }
 
         throw new ProjectedHandoverV2ValidationException(
@@ -1141,6 +1205,10 @@ public static class ProjectedHandoverV2Parser
         }
 
         string upperLevel = RequireStringAllowEmpty(sync.AttrsFacet!, "upper_level", "V2-ESCALATOR-ATTRS", sourcePath, $"{ctx}.attrs");
+        if (upperLevel.Length > 0)
+        {
+            RequireCanonicalToken(upperLevel, $"{ctx}.attrs.upper_level", "V2-ESCALATOR-ATTRS", sourcePath);
+        }
 
         // Tolerate optional additive `attrs.upper_bridge_s_m` per P0-2 contract.
         double? upperBridgeSM = null;
@@ -1159,7 +1227,7 @@ public static class ProjectedHandoverV2Parser
             upperBridgeSM = val;
         }
 
-        return new ProjectedEscalatorElement(id, level, sync, p0, p1, widthM, family, direction, upperLevel.Trim(), upperBridgeSM);
+        return new ProjectedEscalatorElement(id, level, sync, p0, p1, widthM, family, direction, upperLevel, upperBridgeSM);
     }
 
     private static ProjectedShaftElement ParseShaftElement(
@@ -1177,8 +1245,17 @@ public static class ProjectedHandoverV2Parser
         double heightM = RequirePositiveFiniteNumber(sync.GeometryFacet, "height_m", "V2-SHAFT-GEOM", sourcePath, $"{ctx}.geometry");
 
         string enclosure = RequireNonEmptyString(sync.TypeFacet!, "enclosure", "V2-SHAFT-TYPE", sourcePath, $"{ctx}.type");
+        RequireFixedString(enclosure, ProjectedHandoverV2Contract.ShaftEnclosure, $"shaft '{sync.Key}' type.enclosure", sourcePath);
         bool glass = RequireBoolean(sync.TypeFacet!, "glass", "V2-SHAFT-TYPE", sourcePath, $"{ctx}.type");
+        if (glass != ProjectedHandoverV2Contract.ShaftGlass)
+        {
+            throw new ProjectedHandoverV2ValidationException(
+                "V2-FIXED-VALUE",
+                $"Handover '{DescribePath(sourcePath)}' shaft '{sync.Key}' type.glass must be false.");
+        }
+
         string door = RequireNonEmptyString(sync.TypeFacet!, "door", "V2-SHAFT-TYPE", sourcePath, $"{ctx}.type");
+        RequireFixedString(door, ProjectedHandoverV2Contract.ShaftDoor, $"shaft '{sync.Key}' type.door", sourcePath);
 
         JArray stopsArr = RequireArray(sync.AttrsFacet!, "stops", "V2-SHAFT-ATTRS", sourcePath, $"{ctx}.attrs");
         if (stopsArr.Count < 2)
@@ -1191,7 +1268,9 @@ public static class ProjectedHandoverV2Parser
         List<string> stops = new(stopsArr.Count);
         for (int i = 0; i < stopsArr.Count; i++)
         {
-            stops.Add(RequireNonEmptyStringToken(stopsArr[i], $"{ctx}.attrs.stops[{i}]", "V2-SHAFT-ATTRS", sourcePath));
+            string stop = RequireNonEmptyStringToken(stopsArr[i], $"{ctx}.attrs.stops[{i}]", "V2-SHAFT-ATTRS", sourcePath);
+            RequireCanonicalToken(stop, $"{ctx}.attrs.stops[{i}]", "V2-SHAFT-ATTRS", sourcePath);
+            stops.Add(stop);
         }
 
         string doorFacing = RequireNonEmptyString(sync.AttrsFacet!, "door_facing", "V2-SHAFT-ATTRS", sourcePath, $"{ctx}.attrs");
@@ -1217,8 +1296,9 @@ public static class ProjectedHandoverV2Parser
                         $"Handover '{DescribePath(sourcePath)}' shaft '{sync.Key}' attrs.stop_doors contains an empty level key.");
                 }
 
+                RequireCanonicalToken(prop.Name, $"{ctx}.attrs.stop_doors['{prop.Name}']", "V2-SHAFT-ATTRS", sourcePath);
                 string dir = RequireNonEmptyStringToken(prop.Value, $"{ctx}.attrs.stop_doors['{prop.Name}']", "V2-SHAFT-ATTRS", sourcePath);
-                stopDoors[prop.Name.Trim()] = dir;
+                stopDoors[prop.Name] = dir;
             }
         }
 
@@ -1263,7 +1343,8 @@ public static class ProjectedHandoverV2Parser
     {
         if (doc.IsStationShell)
         {
-            HashSet<string> declaredLevels = new(StringComparer.Ordinal);
+            // Level resolution downstream matches labels case-insensitively, so labels must be unique that way too.
+            HashSet<string> declaredLevels = new(StringComparer.OrdinalIgnoreCase);
             foreach (ProjectedLevelElement lvl in doc.Levels)
             {
                 if (!declaredLevels.Add(lvl.Level))
@@ -1355,13 +1436,14 @@ public static class ProjectedHandoverV2Parser
 
         ProjectedPoint3D p0 = ParsePoint3D(arr[0], $"{ctx}.{field}[0]", errorCode, sourcePath);
         ProjectedPoint3D p1 = ParsePoint3D(arr[1], $"{ctx}.{field}[1]", errorCode, sourcePath);
+        // Every P2 (wall centerline, fixture path, flight, escalator) is built along its horizontal run,
+        // so a vertical-only or sub-minimum segment is unbuildable, not merely degenerate.
         double dist2D = p0.Distance2DTo(p1);
-        double dz = Math.Abs(p1.HeightAboveLevelMeters - p0.HeightAboveLevelMeters);
-        if (dist2D < MinSegmentLengthMeters && dz < MinSegmentLengthMeters)
+        if (dist2D < MinSegmentLengthMeters)
         {
             throw new ProjectedHandoverV2ValidationException(
                 errorCode,
-                $"Handover '{DescribePath(sourcePath)}' '{ownerKey}' {ctx}.{field} has degenerate zero-length segment.");
+                $"Handover '{DescribePath(sourcePath)}' '{ownerKey}' {ctx}.{field} has horizontal length {dist2D.ToString("F6", CultureInfo.InvariantCulture)} m, below the {MinSegmentLengthMeters.ToString(CultureInfo.InvariantCulture)} m minimum.");
         }
 
         return (p0, p1);
@@ -1412,6 +1494,31 @@ public static class ProjectedHandoverV2Parser
                 $"Handover '{DescribePath(sourcePath)}' '{ownerKey}' {ctx}.{field} must contain at least 3 distinct vertices (found {distinct.Count}).");
         }
 
+        for (int i = 0; i < distinct.Count; i++)
+        {
+            double edge = distinct[i].Distance2DTo(distinct[(i + 1) % distinct.Count]);
+            if (edge < MinSegmentLengthMeters)
+            {
+                throw new ProjectedHandoverV2ValidationException(
+                    errorCode,
+                    $"Handover '{DescribePath(sourcePath)}' '{ownerKey}' {ctx}.{field} edge {i} has length {edge.ToString("F6", CultureInfo.InvariantCulture)} m, below the {MinSegmentLengthMeters.ToString(CultureInfo.InvariantCulture)} m minimum.");
+            }
+        }
+
+        Coordinate[] coords = new Coordinate[distinct.Count + 1];
+        for (int i = 0; i < distinct.Count; i++)
+        {
+            coords[i] = new Coordinate(distinct[i].EastingMeters, distinct[i].NorthingMeters);
+        }
+
+        coords[distinct.Count] = coords[0].Copy();
+        if (!RingFactory.CreateLinearRing(coords).IsSimple)
+        {
+            throw new ProjectedHandoverV2ValidationException(
+                errorCode,
+                $"Handover '{DescribePath(sourcePath)}' '{ownerKey}' {ctx}.{field} is self-intersecting.");
+        }
+
         double signedArea2 = 0.0d;
         for (int i = 0; i < distinct.Count; i++)
         {
@@ -1458,11 +1565,68 @@ public static class ProjectedHandoverV2Parser
                     $"Handover '{DescribePath(sourcePath)}' {fieldPath} contains an empty child label.");
             }
 
+            RequireCanonicalToken(prop.Name, $"{fieldPath}['{prop.Name}']", "V2-ASSEMBLY-LABEL", sourcePath);
             RejectReservedSeparator(prop.Name, $"{fieldPath}['{prop.Name}']", sourcePath);
             labels.Add(prop.Name);
         }
 
         return labels;
+    }
+
+    /// <summary>
+    /// Rejects identity tokens (sync keys, labels, level references) that a whitespace trim, control
+    /// character, or Unicode normalization could make collide with another token after storage.
+    /// </summary>
+    private static void RequireCanonicalToken(string value, string fieldPath, string code, string? sourcePath)
+    {
+        bool hasControl = false;
+        foreach (char c in value)
+        {
+            if (char.IsControl(c))
+            {
+                hasControl = true;
+                break;
+            }
+        }
+
+        if (value.Length == 0
+            || !string.Equals(value, value.Trim(), StringComparison.Ordinal)
+            || hasControl
+            || !value.IsNormalized(NormalizationForm.FormC))
+        {
+            throw new ProjectedHandoverV2ValidationException(
+                code,
+                $"Handover '{DescribePath(sourcePath)}' {fieldPath}={JsonConvert.ToString(value)} must not have leading or trailing whitespace or control characters and must be NFC-normalized.");
+        }
+    }
+
+    private static void RequireFixedString(string actual, string expected, string fieldDescription, string? sourcePath)
+    {
+        if (!string.Equals(actual, expected, StringComparison.Ordinal))
+        {
+            throw new ProjectedHandoverV2ValidationException(
+                "V2-FIXED-VALUE",
+                $"Handover '{DescribePath(sourcePath)}' {fieldDescription}='{actual}' must be '{expected}'.");
+        }
+    }
+
+    private static bool IsExactIntegerText(string text)
+    {
+        int start = text.StartsWith("-", StringComparison.Ordinal) ? 1 : 0;
+        if (text.Length <= start)
+        {
+            return false;
+        }
+
+        for (int i = start; i < text.Length; i++)
+        {
+            if (text[i] < '0' || text[i] > '9')
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static void RejectReservedSeparator(string value, string fieldPath, string? sourcePath)
@@ -1669,12 +1833,13 @@ public static class ProjectedHandoverV2Parser
                 $"Handover '{DescribePath(sourcePath)}' {FormatFieldPath(ctx, name)} must be an integer.");
         }
 
-        long raw = token.Value<long>();
-        if (raw < int.MinValue || raw > int.MaxValue)
+        if (!long.TryParse(IntegerText(token), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out long raw)
+            || raw < int.MinValue
+            || raw > int.MaxValue)
         {
             throw new ProjectedHandoverV2ValidationException(
                 code,
-                $"Handover '{DescribePath(sourcePath)}' {FormatFieldPath(ctx, name)}={raw} is out of Int32 range.");
+                $"Handover '{DescribePath(sourcePath)}' {FormatFieldPath(ctx, name)}={IntegerText(token)} is out of Int32 range.");
         }
 
         return (int)raw;
@@ -1701,28 +1866,15 @@ public static class ProjectedHandoverV2Parser
                 $"Handover '{DescribePath(sourcePath)}' {fieldPath} must be a non-negative integer (found {token.Type}).");
         }
 
-        object? boxed = ((JValue)token).Value;
-        if (boxed is ulong u)
-        {
-            if (u > uint.MaxValue)
-            {
-                throw new ProjectedHandoverV2ValidationException(
-                    code,
-                    $"Handover '{DescribePath(sourcePath)}' {fieldPath}={u} exceeds UInt32 range.");
-            }
-
-            return (uint)u;
-        }
-
-        long s = Convert.ToInt64(boxed, CultureInfo.InvariantCulture);
-        if (s < 0 || s > uint.MaxValue)
+        string text = IntegerText(token);
+        if (!uint.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out uint value))
         {
             throw new ProjectedHandoverV2ValidationException(
                 code,
-                $"Handover '{DescribePath(sourcePath)}' {fieldPath}={s} must be a non-negative 32-bit integer.");
+                $"Handover '{DescribePath(sourcePath)}' {fieldPath}={text} must be a non-negative 32-bit integer.");
         }
 
-        return (uint)s;
+        return value;
     }
 
     private static ulong RequireUInt64(JObject parent, string name, string code, string? sourcePath, string? ctx = null)
@@ -1734,22 +1886,21 @@ public static class ProjectedHandoverV2Parser
                 $"Handover '{DescribePath(sourcePath)}' {FormatFieldPath(ctx, name)} must be a non-negative integer.");
         }
 
-        object? boxed = ((JValue)token).Value;
-        if (boxed is ulong u)
-        {
-            return u;
-        }
-
-        long s = Convert.ToInt64(boxed, CultureInfo.InvariantCulture);
-        if (s < 0)
+        // Newtonsoft surfaces integers above Int64.MaxValue (for example u64::MAX) as BigInteger, so parse
+        // the exact decimal text rather than casting the boxed value.
+        string text = IntegerText(token);
+        if (!ulong.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out ulong value))
         {
             throw new ProjectedHandoverV2ValidationException(
                 code,
-                $"Handover '{DescribePath(sourcePath)}' {FormatFieldPath(ctx, name)}={s} must be non-negative.");
+                $"Handover '{DescribePath(sourcePath)}' {FormatFieldPath(ctx, name)}={text} must be an integer in 0..{ulong.MaxValue}.");
         }
 
-        return (ulong)s;
+        return value;
     }
+
+    private static string IntegerText(JToken token) =>
+        ((JValue)token).ToString(CultureInfo.InvariantCulture);
 
     private static double RequireFiniteNumber(JObject parent, string name, string code, string? sourcePath, string? ctx = null)
     {

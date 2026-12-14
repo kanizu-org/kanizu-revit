@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
+using RevitGeoSuite.Core.Storage;
 using RevitGeoSuite.FloorPlanExport.Core.Handover;
 using RevitGeoSuite.FloorPlanExport.Core.ShellImport;
 using RevitGeoSuite.FloorPlanExport.Core.VerticalImport;
@@ -64,11 +65,6 @@ public static class KanizuBootstrapHandoverPreflight
     public const string ExpectedShellSchema = "kanizu.station-shell";
     public const string ExpectedVerticalSchema = "kanizu.vertical-circulation";
 
-    private static readonly JsonLoadSettings StrictJsonLoadSettings = new()
-    {
-        DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error,
-    };
-
     /// <summary>
     /// Validates all enabled, declared handovers before any Revit document creation, DXF write, or transaction.
     /// <list type="bullet">
@@ -107,6 +103,118 @@ public static class KanizuBootstrapHandoverPreflight
 
         ValidateCrossDocumentConsistency(result, loaded.Manifest);
         return result;
+    }
+
+    /// <summary>
+    /// The v2 handovers this bootstrap run will apply, in execution order (shell, then vertical), each with
+    /// its step's update policy.
+    /// </summary>
+    public static IReadOnlyList<(ProjectedHandoverV2Document Document, bool UpdateExistingOnChange)> CollectV2Documents(
+        KanizuBootstrapSyncPlan plan,
+        KanizuBootstrapHandoverPreflightResult result)
+    {
+        List<(ProjectedHandoverV2Document, bool)> documents = new(2);
+        if (result.ValidatedShellV2 is not null && IsExecuted(plan.ShellImportPlan))
+        {
+            documents.Add((result.ValidatedShellV2, plan.ShellImportPlan.UpdateExistingOnChange));
+        }
+
+        if (result.ValidatedVerticalV2 is not null && IsExecuted(plan.VerticalImportPlan))
+        {
+            documents.Add((result.ValidatedVerticalV2, plan.VerticalImportPlan.UpdateExistingOnChange));
+        }
+
+        return documents;
+
+        static bool IsExecuted(BootstrapHandoverStepPlan step) =>
+            step.Action == BootstrapHandoverAction.ExecuteImport && !string.IsNullOrWhiteSpace(step.FilePath);
+    }
+
+    /// <summary>
+    /// Plans every v2 handover of this run against the levels and transform bootstrap will establish, the
+    /// document's stored bindings, and its live elements. Runs before <c>CreateNewProjectDocument</c>, DXF
+    /// staging, placement, or any transaction, so ownership failures, cascade-scope failures, and level
+    /// resolution failures leave the document and the bootstrap folder untouched.
+    /// </summary>
+    public static IReadOnlyList<ProjectedHandoverV2Plan> PlanV2Handovers(
+        KanizuBootstrapSyncPlan plan,
+        KanizuBootstrapHandoverPreflightResult result,
+        string? stationUuid,
+        string? modelId,
+        IReadOnlyList<ExistingBootstrapLevelSnapshot> existingLevels,
+        KanizuSyncBindingStorePayload? existingBindings,
+        Func<string, LiveRevitElementDescriptor?> resolveLiveElementByUniqueId)
+    {
+        if (plan is null)
+        {
+            throw new ArgumentNullException(nameof(plan));
+        }
+
+        if (result is null)
+        {
+            throw new ArgumentNullException(nameof(result));
+        }
+
+        IReadOnlyList<(ProjectedHandoverV2Document Document, bool UpdateExistingOnChange)> documents = CollectV2Documents(plan, result);
+        if (documents.Count == 0)
+        {
+            return Array.Empty<ProjectedHandoverV2Plan>();
+        }
+
+        return ProjectedHandoverV2Planner.PlanAll(
+            documents,
+            stationUuid,
+            modelId,
+            ProjectedHandoverV2Planner.PredictTransform(plan.CoordinatePlan),
+            ProjectedHandoverV2Planner.PredictTargetLevels(plan.Levels, existingLevels),
+            existingBindings,
+            resolveLiveElementByUniqueId);
+    }
+
+    /// <summary>
+    /// Rejects a v2 handover that names a model (<c>document.model</c>) the target Revit document is not.
+    /// Runs before <c>CreateNewProjectDocument</c> and before any staging or transaction, and applies even
+    /// when the manifest omits <c>modelId</c>. An unbound handover (empty <c>model</c>) is accepted.
+    /// </summary>
+    /// <param name="targetModelId">The target document's <c>GeoProjectInfo.ModelId</c>; ignored when <paramref name="createsNewProject"/>.</param>
+    /// <param name="createsNewProject">True when the sync creates a fresh project, which can never carry an existing model identity.</param>
+    public static void ValidateHandoverModelsAgainstTarget(
+        KanizuBootstrapHandoverPreflightResult result,
+        string? targetModelId,
+        bool createsNewProject)
+    {
+        if (result is null)
+        {
+            throw new ArgumentNullException(nameof(result));
+        }
+
+        string target = (targetModelId ?? string.Empty).Trim();
+        foreach ((ProjectedHandoverV2Document? doc, string? path) in new[]
+        {
+            (result.ValidatedShellV2, result.ShellPath),
+            (result.ValidatedVerticalV2, result.VerticalPath),
+        })
+        {
+            string handoverModel = (doc?.Model ?? string.Empty).Trim();
+            if (doc is null || handoverModel.Length == 0)
+            {
+                continue;
+            }
+
+            if (createsNewProject)
+            {
+                throw new KanizuBootstrapPreflightException(
+                    "BS-HO-MODEL-MISMATCH",
+                    $"Handover '{path}' ({doc.Schema}) is bound to model '{handoverModel}' and cannot be applied to a newly created project. Export an unbound handover or sync into that model.");
+            }
+
+            if (!string.Equals(handoverModel, target, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new KanizuBootstrapPreflightException(
+                    "BS-HO-MODEL-MISMATCH",
+                    $"Handover '{path}' ({doc.Schema}) is bound to model '{handoverModel}', but the target document ModelId is '{(target.Length == 0 ? "(none)" : target)}'.");
+            }
+        }
     }
 
     /// <summary>
@@ -451,6 +559,20 @@ public static class KanizuBootstrapHandoverPreflight
             }
             else if (el is ProjectedAssemblyElement asm)
             {
+                foreach (ProjectedAssemblyFlight flight in asm.Flights.Values)
+                {
+                    foreach (AssemblyFlightEndpoint endpoint in new[] { flight.From, flight.To })
+                    {
+                        if (endpoint.Kind == AssemblyEndpointKind.FloorOrdinal
+                            && endpoint.FloorOrdinal.HasValue
+                            && !manifest.Levels.Any(l => l.Ordinal == endpoint.FloorOrdinal.Value))
+                        {
+                            errors.Add(
+                                $"Assembly '{asm.SyncKey}' flight '{flight.Label}' endpoint '{endpoint.Raw}' names floor ordinal {endpoint.FloorOrdinal.Value}, which no manifest level has.");
+                        }
+                    }
+                }
+
                 foreach (ProjectedAssemblyLanding landing in asm.Landings.Values)
                 {
                     if (!string.IsNullOrWhiteSpace(landing.BranchFloor))
@@ -1174,7 +1296,7 @@ public static class KanizuBootstrapHandoverPreflight
 
         try
         {
-            JObject root = JObject.Parse(json, StrictJsonLoadSettings);
+            JObject root = KanizuStrictJson.ParseObject(json);
             return (json, root);
         }
         catch (JsonException ex)

@@ -52,6 +52,8 @@ internal static class KanizuHandoverV2Executor
     private const double DefaultLandingThicknessFeet = 0.20d * MetersToFeet;
     private const double MinVoidOverlapSqFeet = 0.01d;
     private const double MaxHostWallProjectionDistanceFeet = 0.50d;
+    private const double SlabThicknessToleranceFeet = 0.001d * MetersToFeet;
+    private const double RailHeightFeet = 0.85d * MetersToFeet;
     private const double RailHeadWidthFeet = 0.075d * MetersToFeet;
     private const double RailHeadHeightFeet = 0.140d * MetersToFeet;
     private const double TactileHeightFeet = 0.006d * MetersToFeet;
@@ -61,29 +63,57 @@ internal static class KanizuHandoverV2Executor
     private static readonly string[] HeightParameterNames = { "Height", "高さ" };
     private static readonly string[] SillHeightParameterNames = { "Sill Height", "下端高さ" };
 
-    public static HandoverV2ExecutionSummary Execute(
+    /// <summary>Resolves a <c>UniqueId</c> in <paramref name="doc"/> to a descriptor that includes its deletion dependents.</summary>
+    public static Func<string, LiveRevitElementDescriptor?> CreateLiveResolver(Document doc) => uid =>
+    {
+        if (string.IsNullOrWhiteSpace(uid))
+        {
+            return null;
+        }
+
+        Element? elem = doc.GetElement(uid.Trim());
+        return elem is not null && elem.IsValidObject
+            ? KanizuBootstrapSyncCoordinator.DescribeLiveElement(elem, includeDependents: true)
+            : null;
+    };
+
+    /// <summary>Plans every v2 handover of the run against the document's live levels and elements.</summary>
+    public static IReadOnlyList<ProjectedHandoverV2Plan> PlanLive(
         Document doc,
-        ProjectedHandoverV2Document v2Doc,
+        IReadOnlyList<(ProjectedHandoverV2Document Document, bool UpdateExistingOnChange)> documents,
         string? stationUuid,
         string resolvedModelId,
         ProjectedHandoverTransform transform,
         IReadOnlyList<PersistedBootstrapLevelBinding> manifestLevelBindings,
+        KanizuSyncBindingStorePayload workingBindings)
+    {
+        return ProjectedHandoverV2Planner.PlanAll(
+            documents,
+            stationUuid,
+            resolvedModelId,
+            transform,
+            ReadTargetLevels(doc, manifestLevelBindings),
+            workingBindings,
+            CreateLiveResolver(doc));
+    }
+
+    /// <param name="allowedDeletionUniqueIds">
+    /// Every <c>UniqueId</c> any v2 plan of this run replaces. A deletion that takes anything else with it fails.
+    /// </param>
+    public static HandoverV2ExecutionSummary Execute(
+        Document doc,
+        ProjectedHandoverV2Plan plan,
         KanizuSyncBindingStorePayload workingBindings,
-        bool updateExistingOnChange)
+        ISet<string> allowedDeletionUniqueIds)
     {
         if (doc is null)
         {
             throw new ArgumentNullException(nameof(doc));
         }
 
-        if (v2Doc is null)
+        if (plan is null)
         {
-            throw new ArgumentNullException(nameof(v2Doc));
-        }
-
-        if (transform is null)
-        {
-            throw new ArgumentNullException(nameof(transform));
+            throw new ArgumentNullException(nameof(plan));
         }
 
         if (workingBindings is null)
@@ -91,31 +121,7 @@ internal static class KanizuHandoverV2Executor
             throw new ArgumentNullException(nameof(workingBindings));
         }
 
-        List<ProjectedV2TargetLevel> targetLevels = ReadTargetLevels(doc, manifestLevelBindings);
-
-        Func<string, LiveRevitElementDescriptor?> resolveLiveElement = uid =>
-        {
-            if (string.IsNullOrWhiteSpace(uid))
-            {
-                return null;
-            }
-
-            Element? elem = doc.GetElement(uid.Trim());
-            return elem is not null && elem.IsValidObject
-                ? KanizuBootstrapSyncCoordinator.DescribeLiveElement(elem)
-                : null;
-        };
-
-        ProjectedHandoverV2Plan plan = ProjectedHandoverV2Planner.Plan(
-            v2Doc,
-            stationUuid,
-            resolvedModelId,
-            transform,
-            targetLevels,
-            workingBindings,
-            resolveLiveElement,
-            updateExistingOnChange);
-
+        ProjectedHandoverV2Document v2Doc = plan.Document;
         HandoverV2ExecutionSummary summary = new();
         summary.Warnings.AddRange(plan.Warnings);
 
@@ -140,7 +146,7 @@ internal static class KanizuHandoverV2Executor
                 {
                     foreach (string prevUid in item.PreviousUniqueIdsToDelete)
                     {
-                        DeleteOwnedElement(doc, ownerAppId, item.SyncKey, prevUid);
+                        DeleteOwnedElement(doc, ownerAppId, item.SyncKey, prevUid, allowedDeletionUniqueIds);
                     }
                 }
             });
@@ -442,6 +448,7 @@ internal static class KanizuHandoverV2Executor
                         DiagnosticId = item.Source.Id,
                         RevitUniqueId = primaryUid,
                         AdditionalUniqueIds = additionalUids,
+                        LevelUniqueId = item.TargetLevel.UniqueId,
                         FacetHashes = CloneStringDictionary(item.Source.Sync.Hashes),
                         BuildMode = "Opening",
                         LastSeq = plan.Document.Seq,
@@ -495,14 +502,15 @@ internal static class KanizuHandoverV2Executor
         List<FloorType> floorTypes,
         string ownerAppId)
     {
-        FloorType? floorType = floorTypes.FirstOrDefault(ft =>
-                string.Equals(ft.Name, slab.FloorType, StringComparison.OrdinalIgnoreCase))
-            ?? floorTypes.FirstOrDefault();
-        if (floorType is null)
+        FloorType? baseType = floorTypes.FirstOrDefault(ft =>
+                ft.IsValidObject && string.Equals(ft.Name, slab.FloorType, StringComparison.OrdinalIgnoreCase))
+            ?? floorTypes.FirstOrDefault(ft => ft.IsValidObject);
+        if (baseType is null)
         {
             return (null, "Skipped", $"No FloorType is available in the document for slab '{slab.SyncKey}' (requested '{slab.FloorType}').");
         }
 
+        double thicknessFeet = slab.ThicknessMeters * MetersToFeet;
         double shortCurveTol = doc.Application.ShortCurveTolerance;
         IReadOnlyList<LocalPoint3DFeet> localRing = transform.ToLocalRing(slab.Ring, baseLevel.ProjectElevation);
         double minH = slab.Ring.Min(p => p.HeightAboveLevelMeters);
@@ -523,6 +531,7 @@ internal static class KanizuHandoverV2Executor
 
         try
         {
+            FloorType floorType = ResolveFloorTypeWithThickness(doc, baseType, thicknessFeet, floorTypes);
             Floor createdFloor;
             if ((maxH - minH) > 0.001d)
             {
@@ -568,6 +577,13 @@ internal static class KanizuHandoverV2Executor
                 }
             }
 
+            double? builtThicknessFeet = createdFloor.get_Parameter(BuiltInParameter.FLOOR_ATTR_THICKNESS_PARAM)?.AsDouble();
+            if (!builtThicknessFeet.HasValue || Math.Abs(builtThicknessFeet.Value - thicknessFeet) > SlabThicknessToleranceFeet)
+            {
+                sub.RollBack();
+                return (null, "Skipped", $"Slab '{slab.SyncKey}' was built {(builtThicknessFeet ?? 0.0d) * FeetToMeters:F4} m thick instead of thickness_m {slab.ThicknessMeters:F4} m.");
+            }
+
             StampSyncMetadata(createdFloor, ownerAppId, slab.SyncKey, slab.Id);
             if (sub.Commit() != TransactionStatus.Committed)
             {
@@ -585,6 +601,63 @@ internal static class KanizuHandoverV2Executor
 
             return (null, "Skipped", $"Failed to build slab '{slab.SyncKey}': {ex.Message}");
         }
+    }
+
+    /// <summary>
+    /// Returns <paramref name="baseType"/> when it already has the requested total thickness, otherwise a
+    /// duplicate named "<c>&lt;base&gt; &lt;mm&gt;mm</c>" whose compound layers sum to it (reused when present).
+    /// </summary>
+    private static FloorType ResolveFloorTypeWithThickness(
+        Document doc,
+        FloorType baseType,
+        double thicknessFeet,
+        List<FloorType> floorTypes)
+    {
+        CompoundStructure? baseStructure = baseType.GetCompoundStructure();
+        if (baseStructure is null)
+        {
+            throw new InvalidOperationException($"FloorType '{baseType.Name}' has no compound structure to set thickness on.");
+        }
+
+        if (Math.Abs(baseStructure.GetWidth() - thicknessFeet) <= SlabThicknessToleranceFeet)
+        {
+            return baseType;
+        }
+
+        string name = string.Format(
+            CultureInfo.InvariantCulture,
+            "{0} {1}mm",
+            baseType.Name,
+            Math.Round(thicknessFeet * FeetToMeters * 1000.0d));
+        FloorType? sized = floorTypes.FirstOrDefault(ft => ft.IsValidObject && string.Equals(ft.Name, name, StringComparison.Ordinal));
+        if (sized is not null)
+        {
+            CompoundStructure? existing = sized.GetCompoundStructure();
+            if (existing is null || Math.Abs(existing.GetWidth() - thicknessFeet) > SlabThicknessToleranceFeet)
+            {
+                throw new InvalidOperationException($"FloorType '{name}' exists but is not {thicknessFeet * FeetToMeters:F4} m thick.");
+            }
+
+            return sized;
+        }
+
+        sized = (FloorType)baseType.Duplicate(name);
+        CompoundStructure structure = sized.GetCompoundStructure()!;
+        IList<CompoundStructureLayer> layers = structure.GetLayers();
+        int adjustable = structure.VariableLayerIndex >= 0 ? structure.VariableLayerIndex : structure.StructuralMaterialIndex;
+        IReadOnlyList<double> widths = ProjectedHandoverV2BuildRules.ResizeLayersToThickness(
+            layers.Select(l => l.Width).ToList(),
+            adjustable,
+            thicknessFeet,
+            CompoundStructure.GetMinimumLayerThickness());
+        for (int i = 0; i < widths.Count; i++)
+        {
+            structure.SetLayerWidth(i, widths[i]);
+        }
+
+        sized.SetCompoundStructure(structure);
+        floorTypes.Add(sized);
+        return sized;
     }
 
     private static (Element? Element, string BuildMode, string Error) BuildWall(
@@ -840,7 +913,8 @@ internal static class KanizuHandoverV2Executor
             double segLen = a.Distance2DTo(b);
             if (segLen <= shortCurveTol * 2.0d)
             {
-                continue;
+                // Preflight rejects short segments; never drop one silently here.
+                return (null, "Skipped", $"Track '{track.SyncKey}' segment {i} is shorter than Revit's short-curve tolerance.");
             }
 
             Vec2D u = new Vec2D(b.XFeet - a.XFeet, b.YFeet - a.YFeet).Normalized();
@@ -854,10 +928,12 @@ internal static class KanizuHandoverV2Executor
                 double cx = ((a.XFeet + b.XFeet) * 0.5d) + (v.X * lat);
                 double cy = ((a.YFeet + b.YFeet) * 0.5d) + (v.Y * lat);
                 Solid? railSolid = TryCreateOrientedBoxSolid(cx, cy, zBase, u, segLen, RailHeadWidthFeet, RailHeadHeightFeet, shortCurveTol);
-                if (railSolid is not null)
+                if (railSolid is null)
                 {
-                    solids.Add(railSolid);
+                    return (null, "Skipped", $"Track '{track.SyncKey}' segment {i} rail geometry could not be built.");
                 }
+
+                solids.Add(railSolid);
             }
         }
 
@@ -923,6 +999,14 @@ internal static class KanizuHandoverV2Executor
                 RunVerifiedTransaction(doc, $"Kanizu v2: Stamp stair assembly {asm.SyncKey}", () =>
                 {
                     StampSyncMetadata(nativeStairs!, ownerAppId, asm.SyncKey, asm.Id);
+                    foreach (KanizuSyncChildBinding child in nativeChildren.Values)
+                    {
+                        Element part = doc.GetElement(child.RevitUniqueId)
+                            ?? throw new InvalidOperationException($"Assembly '{asm.SyncKey}' {child.Kind} '{child.Label}' vanished after the stairs edit scope committed.");
+                        KanizuElementOwnershipStorage.Stamp(part, ownerAppId, asm.SyncKey);
+                    }
+
+                    BuildNativeAssemblyRails(doc, asm, nativeStairs!, baseLevel, transform, ownerAppId, nativeChildren);
                 });
                 return (nativeStairs, nativeChildren, "NativeStairsAssembly", string.Empty);
             }
@@ -962,7 +1046,91 @@ internal static class KanizuHandoverV2Executor
             };
         }
 
+        foreach (ProjectedAssemblyFlight fl in asm.Flights.Values)
+        {
+            foreach (AssemblyRailSide side in ProjectedHandoverV2BuildRules.EnabledRailSides(fl))
+            {
+                children[AssemblyRailPath.ChildKeyFor(fl.Label, side)] = new KanizuSyncChildBinding
+                {
+                    Label = fl.Label,
+                    Kind = "rail",
+                    RevitUniqueId = dsResult.UniqueId,
+                };
+            }
+        }
+
         return (dsResult, children, "SteppedAssemblyDirectShape", string.Empty);
+    }
+
+    /// <summary>
+    /// Replaces the railings Revit adds to new stairs with one stamped railing per side each flight's
+    /// <c>rails</c> entry turns on, hosted on the stairs so it follows the run slope.
+    /// </summary>
+    private static void BuildNativeAssemblyRails(
+        Document doc,
+        ProjectedAssemblyElement asm,
+        Stairs stairs,
+        Level baseLevel,
+        ProjectedHandoverTransform transform,
+        string ownerAppId,
+        Dictionary<string, KanizuSyncChildBinding> children)
+    {
+        foreach (ElementId autoRailingId in stairs.GetAssociatedRailings().ToList())
+        {
+            doc.Delete(autoRailingId);
+        }
+
+        List<AssemblyRailPath> rails = new();
+        foreach (ProjectedAssemblyFlight fl in asm.Flights.Values.OrderBy(f => f.Label, StringComparer.Ordinal))
+        {
+            LocalPoint3DFeet p0 = transform.ToLocalPoint3D(fl.Start, baseLevel.ProjectElevation);
+            LocalPoint3DFeet p1 = transform.ToLocalPoint3D(fl.End, baseLevel.ProjectElevation);
+            rails.AddRange(ProjectedHandoverV2BuildRules.RailPaths(
+                fl,
+                p0.XFeet,
+                p0.YFeet,
+                p1.XFeet,
+                p1.YFeet,
+                Math.Max(MinRunWidthFeet, fl.WidthMeters * MetersToFeet)));
+        }
+
+        if (rails.Count == 0)
+        {
+            return;
+        }
+
+        RailingType railingType = new FilteredElementCollector(doc)
+            .OfClass(typeof(RailingType))
+            .Cast<RailingType>()
+            .OrderBy(t => t.Name, StringComparer.Ordinal)
+            .FirstOrDefault()
+            ?? throw new InvalidOperationException($"Assembly '{asm.SyncKey}' needs railings, but the document has no RailingType.");
+
+        foreach (AssemblyRailPath rail in rails)
+        {
+            ProjectedAssemblyFlight fl = asm.Flights[rail.FlightLabel];
+            double z = baseLevel.ProjectElevation
+                + (Math.Min(fl.Start.HeightAboveLevelMeters, fl.End.HeightAboveLevelMeters) * MetersToFeet);
+            CurveLoop path = new();
+            path.Append(Line.CreateBound(new XYZ(rail.StartXFeet, rail.StartYFeet, z), new XYZ(rail.EndXFeet, rail.EndYFeet, z)));
+            Railing railing = Railing.Create(doc, path, railingType.Id, baseLevel.Id)
+                ?? throw new InvalidOperationException($"Revit did not create the {rail.Side} railing of assembly '{asm.SyncKey}' flight '{rail.FlightLabel}'.");
+            ElementId runId = doc.GetElement(children["flight:" + rail.FlightLabel].RevitUniqueId).Id;
+            if (!railing.RailingCanBeHostedByElement(runId))
+            {
+                throw new InvalidOperationException($"Assembly '{asm.SyncKey}' flight '{rail.FlightLabel}' run cannot host a railing.");
+            }
+
+            // Hosting on the run makes the railing follow the run's slope from its start.
+            railing.HostId = runId;
+            KanizuElementOwnershipStorage.Stamp(railing, ownerAppId, asm.SyncKey);
+            children[rail.ChildKey] = new KanizuSyncChildBinding
+            {
+                Label = rail.FlightLabel,
+                Kind = "rail",
+                RevitUniqueId = railing.UniqueId,
+            };
+        }
     }
 
     private static bool TryBuildNativeAssemblyStairs(
@@ -1150,6 +1318,26 @@ internal static class KanizuHandoverV2Executor
                 if (stepSolid is not null)
                 {
                     solids.Add(stepSolid);
+                }
+
+                // Stepped balustrade on each side the flight's rails entry turns on.
+                foreach (AssemblyRailPath rail in ProjectedHandoverV2BuildRules.RailPaths(fl, a.XFeet, a.YFeet, b.XFeet, b.YFeet, widthFeet))
+                {
+                    Solid? railSolid = TryCreateOrientedBoxSolid(
+                        cx + (rail.StartXFeet - a.XFeet),
+                        cy + (rail.StartYFeet - a.YFeet),
+                        baseZ + ((s + 1) * stepRise),
+                        u,
+                        stepLen,
+                        RailHeadWidthFeet,
+                        RailHeightFeet,
+                        shortCurveTol);
+                    if (railSolid is null)
+                    {
+                        return (null, $"Assembly '{asm.SyncKey}' flight '{fl.Label}' {rail.Side} rail geometry could not be built.");
+                    }
+
+                    solids.Add(railSolid);
                 }
             }
         }
@@ -1652,6 +1840,7 @@ internal static class KanizuHandoverV2Executor
                 Kind = item.Kind,
                 DiagnosticId = item.Source.Id,
                 RevitUniqueId = item.TargetLevel.UniqueId,
+                LevelUniqueId = item.TargetLevel.UniqueId,
                 FacetHashes = CloneStringDictionary(item.Source.Sync.Hashes),
                 BuildMode = "RevitLevelSteward",
                 LastSeq = plan.Document.Seq,
@@ -1664,7 +1853,7 @@ internal static class KanizuHandoverV2Executor
         summary.Skipped++;
         KanizuSyncBindingEntry? existing = workingBindings.FindBinding(plan.StationUuid, plan.ModelId, item.SyncKey);
         IReadOnlyList<string> uids = existing is not null
-            ? existing.GetAllRevitUniqueIds()
+            ? existing.GetAllBoundUniqueIds()
             : (!string.IsNullOrWhiteSpace(item.ExistingRevitUniqueId)
                 ? Array.AsReadOnly(new[] { item.ExistingRevitUniqueId! })
                 : Array.Empty<string>());
@@ -1702,6 +1891,8 @@ internal static class KanizuHandoverV2Executor
             Kind = item.Kind,
             DiagnosticId = item.Source.Id,
             RevitUniqueId = element.UniqueId,
+            LevelUniqueId = item.TargetLevel.UniqueId,
+            UpperLevelUniqueId = item.UpperTargetLevelUniqueId ?? string.Empty,
             Children = children ?? new Dictionary<string, KanizuSyncChildBinding>(StringComparer.Ordinal),
             FacetHashes = CloneStringDictionary(item.Source.Sync.Hashes),
             BuildMode = buildMode,
@@ -1709,7 +1900,7 @@ internal static class KanizuHandoverV2Executor
         };
         workingBindings.UpsertBinding(entry);
 
-        linkedUidsByKey[item.SyncKey] = Array.AsReadOnly(new[] { element.UniqueId });
+        linkedUidsByKey[item.SyncKey] = entry.GetAllBoundUniqueIds();
         outcomeItems.Add((
             item.SyncKey,
             item.Kind,
@@ -1719,7 +1910,12 @@ internal static class KanizuHandoverV2Executor
             element.UniqueId));
     }
 
-    private static void DeleteOwnedElement(Document doc, string ownerAppId, string syncKey, string uniqueId)
+    private static void DeleteOwnedElement(
+        Document doc,
+        string ownerAppId,
+        string syncKey,
+        string uniqueId,
+        ISet<string> allowedDeletionUniqueIds)
     {
         if (string.IsNullOrWhiteSpace(uniqueId))
         {
@@ -1731,6 +1927,7 @@ internal static class KanizuHandoverV2Executor
         Element? elem = doc.GetElement(uid);
         if (elem is null || !elem.IsValidObject)
         {
+            // Already removed together with its host earlier in this run; preflight planned that cascade.
             return;
         }
 
@@ -1741,7 +1938,39 @@ internal static class KanizuHandoverV2Executor
                 $"Refusing to delete v2 element '{syncKey}' (UniqueId '{uid}'): {reason}.");
         }
 
-        doc.Delete(elem.Id);
+        // Capture what Revit will delete with this element while the dependents still exist.
+        Dictionary<ElementId, (string UniqueId, bool Independent)> dependents = new();
+        foreach (ElementId depId in elem.GetDependentElements(null))
+        {
+            if (depId != elem.Id && doc.GetElement(depId) is Element dep && dep.IsValidObject)
+            {
+                dependents[depId] = (dep.UniqueId, KanizuBootstrapSyncCoordinator.IsIndependentModelElement(dep));
+            }
+        }
+
+        ICollection<ElementId> deleted = doc.Delete(elem.Id);
+        foreach (ElementId deletedId in deleted)
+        {
+            if (deletedId == elem.Id)
+            {
+                continue;
+            }
+
+            if (!dependents.TryGetValue(deletedId, out (string UniqueId, bool Independent) info))
+            {
+                throw new KanizuBootstrapPreflightException(
+                    "BS-SYNC-CASCADE-UNEXPECTED",
+                    $"Deleting v2 element '{syncKey}' (UniqueId '{uid}') also deleted element #{deletedId.Value}, which Revit did not report as a dependent.");
+            }
+
+            if (info.Independent && !allowedDeletionUniqueIds.Contains(info.UniqueId))
+            {
+                throw new KanizuBootstrapPreflightException(
+                    "BS-SYNC-CASCADE-SCOPE",
+                    $"Deleting v2 element '{syncKey}' (UniqueId '{uid}') also deleted '{info.UniqueId}', which this sync does not replace.");
+            }
+        }
+
         if (doc.GetElement(uid) is Element survivor && survivor.IsValidObject)
         {
             throw new InvalidOperationException(

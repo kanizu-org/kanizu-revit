@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 
 namespace RevitGeoSuite.Core.Storage;
 
@@ -48,6 +49,17 @@ public sealed class KanizuSyncBindingEntry
     [JsonProperty("revitUniqueId")]
     public string RevitUniqueId { get; set; } = string.Empty;
 
+    /// <summary>
+    /// <c>Level.UniqueId</c> the element was placed on. Facet hashes exclude the level label, so planning
+    /// compares this identity to detect a level-only move.
+    /// </summary>
+    [JsonProperty("levelUniqueId")]
+    public string LevelUniqueId { get; set; } = string.Empty;
+
+    /// <summary>Resolved upper <c>Level.UniqueId</c> for escalators and assemblies, or empty when none was resolved.</summary>
+    [JsonProperty("upperLevelUniqueId")]
+    public string UpperLevelUniqueId { get; set; } = string.Empty;
+
     [JsonProperty("additionalUniqueIds")]
     public List<string> AdditionalUniqueIds { get; set; } = new();
 
@@ -76,6 +88,28 @@ public sealed class KanizuSyncBindingEntry
             for (int i = 0; i < AdditionalUniqueIds.Count; i++)
             {
                 string uid = (AdditionalUniqueIds[i] ?? string.Empty).Trim();
+                if (uid.Length > 0 && !uids.Contains(uid, StringComparer.Ordinal))
+                {
+                    uids.Add(uid);
+                }
+            }
+        }
+
+        return uids;
+    }
+
+    /// <summary>
+    /// Every Revit <c>UniqueId</c> this binding owns: the primary element, additional elements, and every
+    /// composite child (stair runs, landings, railings). Repeat planning verifies all of them.
+    /// </summary>
+    public IReadOnlyList<string> GetAllBoundUniqueIds()
+    {
+        List<string> uids = new(GetAllRevitUniqueIds());
+        if (Children is not null)
+        {
+            foreach (KeyValuePair<string, KanizuSyncChildBinding> child in Children.OrderBy(c => c.Key, StringComparer.Ordinal))
+            {
+                string uid = (child.Value?.RevitUniqueId ?? string.Empty).Trim();
                 if (uid.Length > 0 && !uids.Contains(uid, StringComparer.Ordinal))
                 {
                     uids.Add(uid);
@@ -255,10 +289,110 @@ public sealed class KanizuSyncBindingStorePayload
         Streams.Add(stream);
     }
 
-    public KanizuSyncBindingStorePayload Clone()
+    /// <summary>
+    /// Serializer settings for every kanizu-sync read. <see cref="DateParseHandling.None"/> keeps ISO-looking
+    /// strings (diagnostic ids, timestamps) verbatim instead of round-tripping them through <see cref="DateTime"/>.
+    /// </summary>
+    public static readonly JsonSerializerSettings StorageSerializerSettings = new()
     {
-        string json = JsonConvert.SerializeObject(this);
-        return JsonConvert.DeserializeObject<KanizuSyncBindingStorePayload>(json)
-            ?? new KanizuSyncBindingStorePayload();
+        DateParseHandling = DateParseHandling.None,
+        FloatParseHandling = FloatParseHandling.Double,
+    };
+
+    public static string Serialize(KanizuSyncBindingStorePayload payload)
+    {
+        if (payload is null)
+        {
+            throw new ArgumentNullException(nameof(payload));
+        }
+
+        return JsonConvert.SerializeObject(payload, Formatting.None, StorageSerializerSettings);
+    }
+
+    public static KanizuSyncBindingStorePayload? Deserialize(string json) =>
+        JsonConvert.DeserializeObject<KanizuSyncBindingStorePayload>(json, StorageSerializerSettings);
+
+    public KanizuSyncBindingStorePayload Clone() =>
+        Deserialize(Serialize(this)) ?? new KanizuSyncBindingStorePayload();
+
+    /// <summary>
+    /// Order-independent canonical JSON of the full payload: every stream and binding with every key,
+    /// <c>UniqueId</c>, level identity, child label map, and facet hash. Two payloads hold the same
+    /// content exactly when their canonical forms are equal.
+    /// </summary>
+    public string ToCanonicalJson()
+    {
+        JObject root = JObject.FromObject(this, JsonSerializer.Create(StorageSerializerSettings));
+        if (root["bindings"] is JArray bindings)
+        {
+            root["bindings"] = new JArray(bindings
+                .OrderBy(b => (string?)b["stationUuid"], StringComparer.Ordinal)
+                .ThenBy(b => (string?)b["modelId"], StringComparer.Ordinal)
+                .ThenBy(b => (string?)b["syncKey"], StringComparer.Ordinal));
+        }
+
+        if (root["streams"] is JArray streams)
+        {
+            root["streams"] = new JArray(streams
+                .OrderBy(st => (string?)st["stationUuid"], StringComparer.Ordinal)
+                .ThenBy(st => (string?)st["modelId"], StringComparer.Ordinal)
+                .ThenBy(st => (string?)st["schema"], StringComparer.Ordinal));
+        }
+
+        return SortProperties(root).ToString(Formatting.None);
+    }
+
+    /// <summary>
+    /// Compares full stored content with <paramref name="expected"/> and describes the first difference.
+    /// Storage read-back and final-state verification use this instead of comparing counts.
+    /// </summary>
+    public bool ContentEquals(KanizuSyncBindingStorePayload expected, out string difference)
+    {
+        if (expected is null)
+        {
+            throw new ArgumentNullException(nameof(expected));
+        }
+
+        string actualJson = ToCanonicalJson();
+        string expectedJson = expected.ToCanonicalJson();
+        if (string.Equals(actualJson, expectedJson, StringComparison.Ordinal))
+        {
+            difference = string.Empty;
+            return true;
+        }
+
+        int at = 0;
+        int max = Math.Min(actualJson.Length, expectedJson.Length);
+        while (at < max && actualJson[at] == expectedJson[at])
+        {
+            at++;
+        }
+
+        int from = Math.Max(0, at - 60);
+        difference =
+            $"first difference at offset {at}: expected '...{Excerpt(expectedJson, from)}...', read back '...{Excerpt(actualJson, from)}...'";
+        return false;
+    }
+
+    private static string Excerpt(string text, int from) =>
+        from >= text.Length ? string.Empty : text.Substring(from, Math.Min(120, text.Length - from));
+
+    private static JToken SortProperties(JToken token)
+    {
+        switch (token)
+        {
+            case JObject obj:
+                JObject sorted = new();
+                foreach (JProperty prop in obj.Properties().OrderBy(p => p.Name, StringComparer.Ordinal))
+                {
+                    sorted[prop.Name] = SortProperties(prop.Value);
+                }
+
+                return sorted;
+            case JArray arr:
+                return new JArray(arr.Select(SortProperties));
+            default:
+                return token.DeepClone();
+        }
     }
 }

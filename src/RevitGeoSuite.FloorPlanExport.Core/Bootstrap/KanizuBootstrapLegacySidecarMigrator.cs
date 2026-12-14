@@ -26,9 +26,11 @@ public sealed class LiveRevitElementDescriptor
         string? gisId = null,
         string? gisRevitKey = null,
         string? kanizuOwnerApplicationId = null,
-        string? kanizuOwnerLinkKey = null)
+        string? kanizuOwnerLinkKey = null,
+        IReadOnlyList<string>? dependentUniqueIds = null)
     {
         UniqueId = uniqueId ?? string.Empty;
+        DependentUniqueIds = dependentUniqueIds ?? Array.Empty<string>();
         ElementClass = elementClass ?? string.Empty;
         CategoryName = string.IsNullOrWhiteSpace(categoryName) ? null : categoryName!.Trim();
         DirectShapeApplicationId = string.IsNullOrWhiteSpace(directShapeApplicationId) ? null : directShapeApplicationId!.Trim();
@@ -67,6 +69,12 @@ public sealed class LiveRevitElementDescriptor
 
     /// <summary>Exact link key recorded in the Kanizu element-ownership stamp (for example <c>void-1::host:501</c>).</summary>
     public string? KanizuOwnerLinkKey { get; }
+
+    /// <summary>
+    /// <c>UniqueId</c>s of the independent model elements Revit deletes together with this element
+    /// (hosted openings, hosted railings, stair runs). Sketches, tags, and other annotation are excluded.
+    /// </summary>
+    public IReadOnlyList<string> DependentUniqueIds { get; }
 }
 
 /// <summary>Outcome of resolving model-owned or read-only migrated legacy v1 handover linkage.</summary>
@@ -109,11 +117,6 @@ public static class KanizuBootstrapLegacySidecarMigrator
 {
     public const string ShellDirectShapeApplicationId = "Kanizu.ShellImport";
     public const string VerticalDirectShapeApplicationId = "Kanizu.VerticalImport";
-
-    private static readonly JsonLoadSettings StrictJsonLoadSettings = new()
-    {
-        DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error,
-    };
 
     private static readonly HashSet<string> ValidShellKinds = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -923,7 +926,7 @@ public static class KanizuBootstrapLegacySidecarMigrator
         JObject root;
         try
         {
-            root = JObject.Parse(json, StrictJsonLoadSettings);
+            root = KanizuStrictJson.ParseObject(json);
         }
         catch (JsonException ex)
         {

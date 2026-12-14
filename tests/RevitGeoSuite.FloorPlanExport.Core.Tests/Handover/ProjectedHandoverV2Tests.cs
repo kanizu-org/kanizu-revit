@@ -24,7 +24,7 @@ namespace RevitGeoSuite.FloorPlanExport.Core.Tests.Handover;
 ///   <item>Independent fail-fast corruption tests for every schema, version, duplicate-key, frame, hash, enum, host, faces, assembly, non-finite, and cross-document mismatch invariant.</item>
 /// </list>
 /// </summary>
-public sealed class ProjectedHandoverV2Tests : IDisposable
+public sealed partial class ProjectedHandoverV2Tests : IDisposable
 {
     private const string SyntheticStationUuid = "84ec2d28-ada9-4dd7-b9f8-51c39c21d9f4";
     private const string SyntheticModelId = "11111111-2222-3333-4444-555555555555";
@@ -886,7 +886,8 @@ public sealed class ProjectedHandoverV2Tests : IDisposable
         uint epsg = SyntheticEpsg,
         string? level1FAdopts = null,
         double wall1ShiftEastM = 0.0d,
-        double assemblyShiftNorthM = 0.0d)
+        double assemblyShiftNorthM = 0.0d,
+        string gateLevel = "1F")
     {
         JObject shell = BuildSignedDocument(
             ProjectedHandoverV2Contract.StationShellSchema,
@@ -957,7 +958,7 @@ public sealed class ProjectedHandoverV2Tests : IDisposable
                     type: new JObject { ["door_kind"] = "opening", ["family"] = "KNZ_OPEN_Opening" },
                     attrs: new JObject { ["host"] = "", ["freestanding"] = true }),
                 BuildSignedElement(
-                    "gt1", "gate", "1F", "gate:gt1", "kanizu",
+                    "gt1", "gate", gateLevel, "gate:gt1", "kanizu",
                     new JObject
                     {
                         ["path"] = new JArray(Pt(2, 2, 0), Pt(6, 2, 0)),
@@ -1272,6 +1273,7 @@ public sealed class ProjectedHandoverV2Tests : IDisposable
                     Kind = item.Kind,
                     DiagnosticId = item.Source.Id,
                     RevitUniqueId = item.TargetLevel.UniqueId,
+                    LevelUniqueId = item.TargetLevel.UniqueId,
                     FacetHashes = CloneStringDictionary(item.Source.Sync.Hashes),
                     BuildMode = "RevitLevelSteward",
                     LastSeq = plan.Document.Seq,
@@ -1296,6 +1298,7 @@ public sealed class ProjectedHandoverV2Tests : IDisposable
                 ownerApp,
                 item.SyncKey);
 
+            // Mirrors the executor: stair runs and landings are separate stamped elements bound as children.
             Dictionary<string, KanizuSyncChildBinding> children = new(StringComparer.Ordinal);
             if (item.Source is ProjectedAssemblyElement asm)
             {
@@ -1308,6 +1311,16 @@ public sealed class ProjectedHandoverV2Tests : IDisposable
                 {
                     children["landing:" + ld] = new KanizuSyncChildBinding { Label = ld, Kind = "landing", RevitUniqueId = $"{newUid}:ld:{ld}" };
                 }
+
+                foreach (KanizuSyncChildBinding child in children.Values)
+                {
+                    liveDocs[child.RevitUniqueId] = new LiveRevitElementDescriptor(
+                        child.RevitUniqueId,
+                        child.Kind == "flight" ? "StairsRun" : "StairsLanding",
+                        "OST_Stairs",
+                        kanizuOwnerApplicationId: ownerApp,
+                        kanizuOwnerLinkKey: item.SyncKey);
+                }
             }
 
             bindings.UpsertBinding(new KanizuSyncBindingEntry
@@ -1319,6 +1332,8 @@ public sealed class ProjectedHandoverV2Tests : IDisposable
                 Kind = item.Kind,
                 DiagnosticId = item.Source.Id,
                 RevitUniqueId = newUid,
+                LevelUniqueId = item.TargetLevel.UniqueId,
+                UpperLevelUniqueId = item.UpperTargetLevelUniqueId ?? string.Empty,
                 Children = children,
                 FacetHashes = CloneStringDictionary(item.Source.Sync.Hashes),
                 BuildMode = "Native",

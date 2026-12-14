@@ -40,6 +40,24 @@ public static class ProjectedHandoverV2Contract
 
     public const string ReservedHostSeparator = "::host:";
 
+    // Exact fixed values from the P0-2 facet mapping.
+    public const string GateFamilyName = "KNZ_FIX_TicketGateBank";
+    public const string GateIcPads = "both_ends";
+    public const string LockerFamilyName = "KNZ_FIX_LockerBank";
+    public const string ShaftEnclosure = "matte_white";
+    public const bool ShaftGlass = false;
+    public const string ShaftDoor = "stainless_recessed";
+    public const string AssemblyStairsType = "KNZ_Stair_Concrete";
+
+    /// <summary>
+    /// Shortest horizontal segment or ring edge accepted in preflight. It exceeds four times Revit's
+    /// short-curve tolerance (about 0.78 mm), so no builder ever has to drop a segment the planner scheduled.
+    /// </summary>
+    public const double MinPlanSegmentLengthMeters = 0.005d;
+
+    /// <summary><c>D:&lt;height&gt;m</c> endpoints are written with two decimals, so they match the flight endpoint height within 1 cm.</summary>
+    public const double DeckEndpointHeightToleranceMeters = 0.01d;
+
     public static readonly IReadOnlyList<string> ShellScopeKinds = Array.AsReadOnly(new[]
     {
         "gate",

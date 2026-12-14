@@ -110,12 +110,12 @@ public sealed class KanizuSyncStorage
         entity.Set(schema.GetField(RevitStorageContract.PayloadJsonFieldName), serialized);
         doc.ProjectInformation.SetEntity(entity);
 
-        // Read-back verification before transaction commit.
+        // Read-back verification before transaction commit: full content, not just counts.
         KanizuSyncBindingStorePayload verified = LoadFromDocument(doc);
-        if (verified.Bindings.Count != payload.Bindings.Count || verified.Streams.Count != payload.Streams.Count)
+        if (!verified.ContentEquals(payload, out string difference))
         {
             throw new InvalidOperationException(
-                $"kanizu-sync ExtensibleStorage read-back verification failed: wrote {payload.Bindings.Count} binding(s) / {payload.Streams.Count} stream(s), read back {verified.Bindings.Count} / {verified.Streams.Count}.");
+                $"kanizu-sync ExtensibleStorage read-back verification failed: {difference}.");
         }
     }
 
@@ -126,7 +126,7 @@ public sealed class KanizuSyncStorage
             throw new ArgumentNullException(nameof(payload));
         }
 
-        return JsonConvert.SerializeObject(payload, Formatting.None);
+        return KanizuSyncBindingStorePayload.Serialize(payload);
     }
 
     public static KanizuSyncBindingStorePayload DeserializeStrict(string? json)
@@ -138,7 +138,7 @@ public sealed class KanizuSyncStorage
 
         try
         {
-            KanizuSyncBindingStorePayload? parsed = JsonConvert.DeserializeObject<KanizuSyncBindingStorePayload>(json!);
+            KanizuSyncBindingStorePayload? parsed = KanizuSyncBindingStorePayload.Deserialize(json!);
             if (parsed is null)
             {
                 throw new InvalidOperationException("Stored kanizu-sync ExtensibleStorage payload deserialized to null.");

@@ -464,7 +464,18 @@ public static class KanizuBootstrapSyncCoordinator
         }
 
         // Preflight plan for CreateNewProject before opening/creating any Revit document (enforces ModelId clone guard, template path, etc.).
-        KanizuBootstrapSyncPlanner.Plan(loaded, effectiveOptions, existingDocument: null);
+        KanizuBootstrapSyncPlan newProjectPlan = KanizuBootstrapSyncPlanner.Plan(loaded, effectiveOptions, existingDocument: null);
+
+        // v2 handover model binding and planning (level resolution, assembly levels) also run before the document exists.
+        KanizuBootstrapHandoverPreflight.ValidateHandoverModelsAgainstTarget(preflightHandovers, targetModelId: null, createsNewProject: true);
+        KanizuBootstrapHandoverPreflight.PlanV2Handovers(
+            newProjectPlan,
+            preflightHandovers,
+            loaded.Manifest.StationUuid,
+            modelId: null,
+            Array.Empty<ExistingBootstrapLevelSnapshot>(),
+            existingBindings: null,
+            _ => null);
 
         // CreateNewProject mode: Step 1 resolves StarterKit template and opens a fresh project document (fail-closed, no raw fallback).
         (Document createdDoc, string resolvedTemplatePath, string starterMintedModelId, HashSet<long> step1CreatedLevelIds, List<string> templateWarnings) =
@@ -619,6 +630,22 @@ public static class KanizuBootstrapSyncCoordinator
                     resolveLiveElementInDoc)
                 : new HandoverLinkResolutionResult<ShellImportLinkFile>(null, null, 0, 0, Array.Empty<string>());
 
+        // v2 handovers: model binding, then full planning with ownership and deletion-cascade checks against the
+        // predicted post-level-sync state. Runs before DXF staging or any transaction; step 7 re-plans against the
+        // live levels and refuses to apply if the result differs.
+        KanizuBootstrapHandoverPreflight.ValidateHandoverModelsAgainstTarget(
+            preflightHandovers,
+            createdFromTemplate ? expectedCreatedModelId : existingState.ExistingModelId,
+            createsNewProject: createdFromTemplate);
+        IReadOnlyList<ProjectedHandoverV2Plan> preflightV2Plans = KanizuBootstrapHandoverPreflight.PlanV2Handovers(
+            plan,
+            preflightHandovers,
+            loaded.Manifest.StationUuid,
+            createdFromTemplate ? expectedCreatedModelId : existingState.ExistingModelId,
+            existingState.ExistingLevels,
+            workingV2Bindings,
+            KanizuHandoverV2Executor.CreateLiveResolver(doc));
+
         HandoverLinkResolutionResult<VerticalImportLinkFile> resolvedVerticalLink =
             plan.VerticalImportPlan.Action == BootstrapHandoverAction.ExecuteImport && !preflightHandovers.HasVerticalV2
                 ? KanizuBootstrapLegacySidecarMigrator.ResolveVerticalLink(
@@ -717,15 +744,23 @@ public static class KanizuBootstrapSyncCoordinator
                         // Step 6: Lightweight 3D Surrounding PLATEAU Buildings (KNZ_Ref_ContextBuildings_3D)
                         ExecuteContextBuildingsStep(doc, plan.ContextBuildingsPlan, plan.CoordinatePlan, result);
 
+                        // Re-plan v2 handovers against the live levels and transform; any difference from preflight aborts.
+                        V2RunPlans v2Plans = PlanV2AgainstLiveDocument(
+                            doc,
+                            loaded,
+                            plan,
+                            preflightHandovers,
+                            preflightV2Plans,
+                            resolvedModelId,
+                            levelBindings,
+                            workingV2Bindings);
+
                         // Step 7: Native 3D ShellImport (v2 projected or v1 legacy, inside outer group, zero sidecars in B, fail-fast)
                         ShellImportLinkFile? updatedShellLink = ExecuteShellImportStep(
                             doc,
-                            loaded,
-                            plan.CoordinatePlan,
                             plan.ShellImportPlan,
                             preflightHandovers,
-                            resolvedModelId,
-                            levelBindings,
+                            v2Plans,
                             resolvedShellLink.LinkFile,
                             workingV2Bindings,
                             result);
@@ -733,12 +768,9 @@ public static class KanizuBootstrapSyncCoordinator
                         // Step 8: Native 3D VerticalImport (v2 projected or v1 legacy, StairsEditScope outside transactions, zero sidecars in B, fail-fast)
                         VerticalImportLinkFile? updatedVerticalLink = ExecuteVerticalImportStep(
                             doc,
-                            loaded,
-                            plan.CoordinatePlan,
                             plan.VerticalImportPlan,
                             preflightHandovers,
-                            resolvedModelId,
-                            levelBindings,
+                            v2Plans,
                             resolvedVerticalLink.LinkFile,
                             workingV2Bindings,
                             result);
@@ -1601,12 +1633,9 @@ public static class KanizuBootstrapSyncCoordinator
 
     private static ShellImportLinkFile? ExecuteShellImportStep(
         Document doc,
-        LoadedKanizuBootstrap loaded,
-        BootstrapCoordinateSetupPlan coordPlan,
         BootstrapHandoverStepPlan shellPlan,
         KanizuBootstrapHandoverPreflightResult preflightHandovers,
-        string resolvedModelId,
-        IReadOnlyList<PersistedBootstrapLevelBinding> levelBindings,
+        V2RunPlans v2Plans,
         ShellImportLinkFile? existingLink,
         KanizuSyncBindingStorePayload? workingV2Bindings,
         KanizuBootstrapSyncResult result)
@@ -1625,16 +1654,11 @@ public static class KanizuBootstrapSyncCoordinator
 
         if (preflightHandovers.HasShellV2)
         {
-            ProjectedHandoverTransform transform = ResolveLiveProjectedHandoverTransform(doc, coordPlan);
             HandoverV2ExecutionSummary v2Summary = KanizuHandoverV2Executor.Execute(
                 doc,
-                preflightHandovers.ValidatedShellV2!,
-                loaded.Manifest.StationUuid,
-                resolvedModelId,
-                transform,
-                levelBindings,
+                v2Plans.Shell ?? throw new InvalidOperationException("v2 station shell handover was not planned."),
                 workingV2Bindings ?? throw new InvalidOperationException("kanizu-sync working bindings were not initialized for v2 shell import."),
-                shellPlan.UpdateExistingOnChange);
+                v2Plans.AllowedDeletionUniqueIds);
 
             result.ShellElementsCreated = v2Summary.Created;
             result.ShellElementsUpdated = v2Summary.Updated;
@@ -1709,12 +1733,9 @@ public static class KanizuBootstrapSyncCoordinator
 
     private static VerticalImportLinkFile? ExecuteVerticalImportStep(
         Document doc,
-        LoadedKanizuBootstrap loaded,
-        BootstrapCoordinateSetupPlan coordPlan,
         BootstrapHandoverStepPlan verticalPlan,
         KanizuBootstrapHandoverPreflightResult preflightHandovers,
-        string resolvedModelId,
-        IReadOnlyList<PersistedBootstrapLevelBinding> levelBindings,
+        V2RunPlans v2Plans,
         VerticalImportLinkFile? existingLink,
         KanizuSyncBindingStorePayload? workingV2Bindings,
         KanizuBootstrapSyncResult result)
@@ -1733,16 +1754,11 @@ public static class KanizuBootstrapSyncCoordinator
 
         if (preflightHandovers.HasVerticalV2)
         {
-            ProjectedHandoverTransform transform = ResolveLiveProjectedHandoverTransform(doc, coordPlan);
             HandoverV2ExecutionSummary v2Summary = KanizuHandoverV2Executor.Execute(
                 doc,
-                preflightHandovers.ValidatedVerticalV2!,
-                loaded.Manifest.StationUuid,
-                resolvedModelId,
-                transform,
-                levelBindings,
+                v2Plans.Vertical ?? throw new InvalidOperationException("v2 vertical circulation handover was not planned."),
                 workingV2Bindings ?? throw new InvalidOperationException("kanizu-sync working bindings were not initialized for v2 vertical import."),
-                verticalPlan.UpdateExistingOnChange);
+                v2Plans.AllowedDeletionUniqueIds);
 
             result.VerticalElementsCreated = v2Summary.Created;
             result.VerticalElementsUpdated = v2Summary.Updated;
@@ -1923,11 +1939,10 @@ public static class KanizuBootstrapSyncCoordinator
         if (expectedV2Bindings is not null)
         {
             KanizuSyncBindingStorePayload storedV2 = new KanizuSyncStorage().Load(handle);
-            if (storedV2.Bindings.Count != expectedV2Bindings.Bindings.Count
-                || storedV2.Streams.Count != expectedV2Bindings.Streams.Count)
+            if (!storedV2.ContentEquals(expectedV2Bindings, out string difference))
             {
                 throw new InvalidOperationException(
-                    $"Final state verification failed: kanizu-sync persisted {storedV2.Bindings.Count} binding(s) / {storedV2.Streams.Count} stream(s), expected {expectedV2Bindings.Bindings.Count} / {expectedV2Bindings.Streams.Count}.");
+                    $"Final state verification failed: persisted kanizu-sync bindings differ from the applied state: {difference}");
             }
         }
 
@@ -2243,6 +2258,61 @@ public static class KanizuBootstrapSyncCoordinator
                 .FirstOrDefault(v => !v.IsTemplate && v.ViewType == ViewType.FloorPlan);
     }
 
+    /// <summary>The v2 plans step 7 and step 8 apply, and every element UniqueId either may delete.</summary>
+    private sealed class V2RunPlans
+    {
+        public static readonly V2RunPlans None = new(null, null, new HashSet<string>(StringComparer.Ordinal));
+
+        public V2RunPlans(ProjectedHandoverV2Plan? shell, ProjectedHandoverV2Plan? vertical, ISet<string> allowedDeletionUniqueIds)
+        {
+            Shell = shell;
+            Vertical = vertical;
+            AllowedDeletionUniqueIds = allowedDeletionUniqueIds;
+        }
+
+        public ProjectedHandoverV2Plan? Shell { get; }
+
+        public ProjectedHandoverV2Plan? Vertical { get; }
+
+        public ISet<string> AllowedDeletionUniqueIds { get; }
+    }
+
+    private static V2RunPlans PlanV2AgainstLiveDocument(
+        Document doc,
+        LoadedKanizuBootstrap loaded,
+        KanizuBootstrapSyncPlan plan,
+        KanizuBootstrapHandoverPreflightResult preflightHandovers,
+        IReadOnlyList<ProjectedHandoverV2Plan> preflightV2Plans,
+        string resolvedModelId,
+        IReadOnlyList<PersistedBootstrapLevelBinding> levelBindings,
+        KanizuSyncBindingStorePayload? workingV2Bindings)
+    {
+        IReadOnlyList<(ProjectedHandoverV2Document Document, bool UpdateExistingOnChange)> documents =
+            KanizuBootstrapHandoverPreflight.CollectV2Documents(plan, preflightHandovers);
+        if (documents.Count == 0)
+        {
+            return V2RunPlans.None;
+        }
+
+        IReadOnlyList<ProjectedHandoverV2Plan> livePlans = KanizuHandoverV2Executor.PlanLive(
+            doc,
+            documents,
+            loaded.Manifest.StationUuid,
+            resolvedModelId,
+            ResolveLiveProjectedHandoverTransform(doc, plan.CoordinatePlan),
+            levelBindings,
+            workingV2Bindings ?? throw new InvalidOperationException("kanizu-sync working bindings were not initialized for v2 handovers."));
+        ProjectedHandoverV2Planner.EnsureNoPlanDrift(preflightV2Plans, livePlans);
+
+        HashSet<string> allowed = new(
+            livePlans.SelectMany(p => p.Elements).SelectMany(e => e.PreviousUniqueIdsToDelete),
+            StringComparer.Ordinal);
+        return new V2RunPlans(
+            livePlans.FirstOrDefault(p => p.Document.IsStationShell),
+            livePlans.FirstOrDefault(p => !p.Document.IsStationShell),
+            allowed);
+    }
+
     /// <summary>
     /// Resolves the direct inverse live shared-coordinate transform from <see cref="Document.ActiveProjectLocation"/>
     /// at the SurveyPoint / ProjectBasePoint anchor for projected Handover v2 placement (P0-2).
@@ -2449,7 +2519,13 @@ public static class KanizuBootstrapSyncCoordinator
     /// Builds a pure-C# <see cref="LiveRevitElementDescriptor"/> from a live Revit <see cref="Element"/>
     /// for legacy sidecar validation and safe element deletion guards (F12).
     /// </summary>
-    internal static LiveRevitElementDescriptor DescribeLiveElement(Element elem)
+    internal static LiveRevitElementDescriptor DescribeLiveElement(Element elem) => DescribeLiveElement(elem, includeDependents: false);
+
+    /// <param name="includeDependents">
+    /// When true, also records the independent model elements Revit would delete with <paramref name="elem"/>
+    /// (see <see cref="IsIndependentModelElement"/>), so v2 planning can check deletion cascades.
+    /// </param>
+    internal static LiveRevitElementDescriptor DescribeLiveElement(Element elem, bool includeDependents)
     {
         string elementClass = elem switch
         {
@@ -2479,6 +2555,25 @@ public static class KanizuBootstrapSyncCoordinator
         string? gisRevitKey = ReadSharedString(elem, GisSharedParameters.GisKey, fallbackName: "gis_revit_key");
         KanizuElementOwnershipStorage.TryRead(elem, out string? ownerApplicationId, out string? ownerLinkKey);
 
+        List<string>? dependents = null;
+        if (includeDependents)
+        {
+            dependents = new List<string>();
+            foreach (ElementId depId in elem.GetDependentElements(null))
+            {
+                if (depId == elem.Id)
+                {
+                    continue;
+                }
+
+                Element? dep = elem.Document.GetElement(depId);
+                if (dep is not null && dep.IsValidObject && IsIndependentModelElement(dep))
+                {
+                    dependents.Add(dep.UniqueId);
+                }
+            }
+        }
+
         return new LiveRevitElementDescriptor(
             elem.UniqueId ?? string.Empty,
             elementClass,
@@ -2488,7 +2583,28 @@ public static class KanizuBootstrapSyncCoordinator
             gisId,
             gisRevitKey,
             ownerApplicationId,
-            ownerLinkKey);
+            ownerLinkKey,
+            dependents);
+    }
+
+    /// <summary>
+    /// True for model content a user or Kanizu placed on its own: walls, floors, hosted family instances,
+    /// openings, railings, stairs, DirectShapes, and anything carrying a Kanizu ownership stamp. Sketches,
+    /// annotation, nested family sub-components, and stair or railing sub-parts are not independent.
+    /// </summary>
+    internal static bool IsIndependentModelElement(Element elem)
+    {
+        if (KanizuElementOwnershipStorage.TryRead(elem, out string? ownerApp, out _) && !string.IsNullOrWhiteSpace(ownerApp))
+        {
+            return true;
+        }
+
+        return elem switch
+        {
+            FamilyInstance fi => fi.SuperComponent is null,
+            Wall or Floor or Opening or DirectShape or Autodesk.Revit.DB.Architecture.Stairs or Autodesk.Revit.DB.Architecture.Railing => true,
+            _ => false,
+        };
     }
 
     private static string? ReadSharedString(Element element, string parameterName, string? fallbackName = null)
