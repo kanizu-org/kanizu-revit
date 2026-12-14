@@ -10,4 +10,6 @@ public sealed class PlateauBuildingFeature : PlateauContextFeature
     public double? BaseElevationMeters { get; set; }
 
     public double? TopElevationMeters { get; set; }
+
+    public double? MeasuredHeightMeters { get; set; }
 }

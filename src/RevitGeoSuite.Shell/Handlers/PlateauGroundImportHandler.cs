@@ -32,6 +32,7 @@ namespace RevitGeoSuite.Shell.Handlers;
 /// </summary>
 public sealed class PlateauGroundImportHandler : IRpcHandler
 {
+    private static readonly PlateauFeatureType[] LocalGroundFeatureTypes = { PlateauFeatureType.Relief };
     private readonly JobManager jobs;
 
     public PlateauGroundImportHandler(JobManager jobs)
@@ -131,9 +132,7 @@ public sealed class PlateauGroundImportHandler : IRpcHandler
             {
                 progress.Report(new JobProgress { Phase = "scanning", Percent = 10, Message = "Scanning folder…" });
                 PlateauFolderScanResult scanResult = RunStage("scan", () =>
-                {
-                    var scanService = new PlateauFolderScanService(new CityGmlParser());
-                    return scanService.ScanFolder(path!, p =>
+                    ScanLocalGroundFolder(path!, tileIds, p =>
                     {
                         ct.ThrowIfCancellationRequested();
                         progress.Report(new JobProgress
@@ -144,8 +143,7 @@ public sealed class PlateauGroundImportHandler : IRpcHandler
                             Percent = 10 + (int)Math.Round(p.Percent * 0.45), // scan occupies 10–55%
                             Message = p.CurrentFileName
                         });
-                    });
-                });
+                    }));
 
                 ct.ThrowIfCancellationRequested();
                 progress.Report(new JobProgress { Phase = "building", Percent = 60, Message = "Reading DEM surfaces…" });
@@ -205,6 +203,19 @@ public sealed class PlateauGroundImportHandler : IRpcHandler
         });
 
         return Task.FromResult<object?>(new JobStarted { JobId = jobId });
+    }
+
+    internal static PlateauFolderScanResult ScanLocalGroundFolder(
+        string folderPath,
+        IReadOnlyCollection<string>? tileIds,
+        Action<PlateauScanProgress>? reportProgress = null)
+    {
+        var scanService = new PlateauFolderScanService(new CityGmlParser());
+        return scanService.ScanFolder(
+            folderPath,
+            reportProgress,
+            selectedTileIds: tileIds,
+            selectedFeatureTypes: LocalGroundFeatureTypes);
     }
 
     private static string ResolveCesiumIonToken(string? payloadToken)

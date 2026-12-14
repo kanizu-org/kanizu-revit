@@ -65,6 +65,7 @@ public sealed class PlateauTilesetDownloader
         CancellationToken cancellationToken)
     {
         if (tilesetUrl is null) throw new ArgumentNullException(nameof(tilesetUrl));
+        warnings.Clear();
 
         string datasetFolder = Path.Combine(
             cache.GetDatasetFolder("ion", sourceLabel.Replace(' ', '-').ToLowerInvariant(), null, null));
@@ -99,34 +100,8 @@ public sealed class PlateauTilesetDownloader
             TilesetLeaf leaf = leaves[i];
             progress?.Report(new PlateauTilesetDownloadProgress(i, leaves.Count, leaf.B3dmUrl.AbsoluteUri));
 
-            byte[] b3dmBytes;
-            if (cache.TryGet(datasetFolder, leaf.B3dmUrl, out string cachePath))
-            {
-                b3dmBytes = File.ReadAllBytes(cachePath);
-            }
-            else
-            {
-                b3dmBytes = await http.GetBytesAsync(leaf.B3dmUrl, cancellationToken).ConfigureAwait(false);
-                cache.Store(cachePath, b3dmBytes);
-            }
-
-            B3dmContents b3dm;
-            IReadOnlyList<PlateauTilesetFeatureMesh> meshes;
-            try
-            {
-                b3dm = B3dmParser.Parse(b3dmBytes);
-                meshes = meshDecoder.Decode(b3dm);
-            }
-            catch (DracoDecoderUnavailableException)
-            {
-                throw;
-            }
-            catch (Exception ex)
-            {
-                warnings.Add($"Skipped {leaf.B3dmUrl.AbsoluteUri}: {ex.Message}");
-                continue;
-            }
-
+            var meshes = await ReadMeshesAsync(datasetFolder, leaf.B3dmUrl, cancellationToken).ConfigureAwait(false);
+            if (meshes is null) continue;
             ProjectFeatures(leaf.Id, leaf.Transform, meshes, emptySelectedMeshIds, meshCalculator, byId);
         }
 
@@ -152,6 +127,7 @@ public sealed class PlateauTilesetDownloader
         CancellationToken cancellationToken)
     {
         if (entry is null) throw new ArgumentNullException(nameof(entry));
+        warnings.Clear();
         string? sourceUrl = entry.PreferredUrl ?? throw new InvalidOperationException("Dataset entry has no URL.");
         Uri tilesetUri = new Uri(sourceUrl);
         string datasetFolder = cache.GetDatasetFolder(areaCode, entry.TypeEn ?? "unknown", entry.Lod, entry.Texture);
@@ -185,34 +161,8 @@ public sealed class PlateauTilesetDownloader
             TilesetLeaf leaf = leaves[i];
             progress?.Report(new PlateauTilesetDownloadProgress(i, leaves.Count, leaf.B3dmUrl.AbsoluteUri));
 
-            byte[] b3dmBytes;
-            if (cache.TryGet(datasetFolder, leaf.B3dmUrl, out string cachePath))
-            {
-                b3dmBytes = File.ReadAllBytes(cachePath);
-            }
-            else
-            {
-                b3dmBytes = await http.GetBytesAsync(leaf.B3dmUrl, cancellationToken).ConfigureAwait(false);
-                cache.Store(cachePath, b3dmBytes);
-            }
-
-            B3dmContents b3dm;
-            IReadOnlyList<PlateauTilesetFeatureMesh> meshes;
-            try
-            {
-                b3dm = B3dmParser.Parse(b3dmBytes);
-                meshes = meshDecoder.Decode(b3dm);
-            }
-            catch (DracoDecoderUnavailableException)
-            {
-                throw; // Propagate so the UI can show the install instructions clearly.
-            }
-            catch (Exception ex)
-            {
-                warnings.Add($"Skipped {leaf.B3dmUrl.AbsoluteUri}: {ex.Message}");
-                continue;
-            }
-
+            var meshes = await ReadMeshesAsync(datasetFolder, leaf.B3dmUrl, cancellationToken).ConfigureAwait(false);
+            if (meshes is null) continue;
             ProjectFeatures(leaf.Id, leaf.Transform, meshes, selectedMeshIdSet, meshCalculator, byId);
         }
 
@@ -227,7 +177,41 @@ public sealed class PlateauTilesetDownloader
                 pair.Value.Triangles,
                 pair.Value.GridId ?? pair.Value.FallbackLeafId));
         }
-        return new PlateauTilesetModel(sourceUrl, entry.TypeEn ?? string.Empty, entry.Lod, entry.Texture, areaCode, features);
+        return new PlateauTilesetModel(sourceUrl, entry.TypeEn ?? string.Empty, entry.Lod, entry.Texture, areaCode, features, selectedMeshIds);
+    }
+
+    private async Task<IReadOnlyList<PlateauTilesetFeatureMesh>?> ReadMeshesAsync(
+        string folder, Uri uri, CancellationToken cancellationToken)
+    {
+        if (cache.TryGet(folder, uri, out string path))
+        {
+            try
+            {
+                return meshDecoder.Decode(B3dmParser.Parse(File.ReadAllBytes(path)));
+            }
+            catch (Exception ex) when (ex is not DracoDecoderUnavailableException and not OperationCanceledException)
+            {
+                // Older versions cached responses before decoding. Retry once without
+                // modifying a legacy entry or treating a successful retry as a skipped tile.
+            }
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        byte[] bytes = await http.GetBytesAsync(uri, cancellationToken).ConfigureAwait(false);
+        IReadOnlyList<PlateauTilesetFeatureMesh> meshes;
+        try
+        {
+            meshes = meshDecoder.Decode(B3dmParser.Parse(bytes));
+        }
+        catch (Exception ex) when (ex is not DracoDecoderUnavailableException and not OperationCanceledException)
+        {
+            warnings.Add($"Skipped {uri.AbsoluteUri}: {ex.Message}");
+            return null;
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        cache.Store(cache.GetFilePath(folder, uri), bytes);
+        return meshes;
     }
 
     private static IReadOnlyList<SelectedMeshBounds> BuildSelectedMeshBounds(IReadOnlyCollection<string>? selectedMeshIds)

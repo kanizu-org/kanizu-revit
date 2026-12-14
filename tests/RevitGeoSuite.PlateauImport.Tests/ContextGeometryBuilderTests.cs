@@ -9,6 +9,46 @@ namespace RevitGeoSuite.PlateauImport.Tests;
 
 public sealed class ContextGeometryBuilderTests
 {
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void Offline_replacement_requires_a_complete_scan_and_plan_before_removing_missing_features(
+        bool skippedFile, bool badOutline)
+    {
+        const string tile = "53394536";
+        var features = new List<PlateauContextFeature>
+        {
+            CreateFeature(PlateauFeatureType.Building, "kept", "Shop", tile,
+                new PlateauCoordinate3D(0, 0, 0), new PlateauCoordinate3D(5, 0, 0),
+                new PlateauCoordinate3D(5, 5, 0), new PlateauCoordinate3D(0, 5, 0), new PlateauCoordinate3D(0, 0, 0))
+        };
+        if (badOutline)
+        {
+            features.Add(CreateFeature(PlateauFeatureType.Building, "missing", "Office", tile,
+                new PlateauCoordinate3D(10, 0, 0), new PlateauCoordinate3D(11, 0, 0)));
+        }
+
+        var scan = new PlateauFolderScanResult
+        {
+            WarningMessages = skippedFile ? new[] { "Skipped incomplete file" } : Array.Empty<string>(),
+            CityModels = new[]
+            {
+                new PlateauCityModel { SourcePath = "figure.gml", FileTileId = tile, EpsgCode = 6677, Features = features }
+            }
+        };
+        ContextImportPlan plan = new ContextGeometryBuilder().BuildPlan(scan, BuildIdentityReferenceContext(), null, null);
+        ContextShapePlan rebuilt = Assert.Single(plan.Shapes);
+        PlateauReplacementLedger ledger = PlateauContextImporter.PlanLedger(plan);
+        ledger.Built(PlateauContextImporter.PartitionOf(rebuilt), string.Empty);
+        PlateauImportedElementMetadata Stored(string id) =>
+            new() { TileId = tile, FeatureType = PlateauFeatureType.Building, SourceFeatureId = id };
+        var candidates = PlateauContextImporter.ClassifyExisting(new[] { (1L, Stored("kept")), (2L, Stored("missing")) }, ledger);
+        var decision = PlateauReplacementPolicy.Decide(candidates, ledger);
+        long[] expected = skippedFile || badOutline ? Array.Empty<long>() : new long[] { 1, 2 };
+        Assert.Equal(expected, decision.SupersededElementIds.OrderBy(id => id));
+    }
+
     [Fact]
     public void BuildPlan_converts_projected_fixture_geometry_into_local_feet()
     {
@@ -397,7 +437,7 @@ public sealed class ContextGeometryBuilderTests
 
         ContextShapePlan shape = Assert.Single(plan.Shapes);
         Assert.Equal(PlateauFeatureType.LandUse, shape.FeatureType);
-        Assert.Equal("533945", shape.TileId);
+        Assert.Equal(tertiaryTileId, shape.TileId);
     }
 
     [Fact]

@@ -12,9 +12,10 @@ namespace RevitGeoSuite.PlateauImport.Online;
 /// <summary>
 /// Creates Revit DirectShape elements from a PLATEAU 3D Tiles or OSM Buildings dataset.
 /// Coordinates in the input model are project-CRS metres; this importer converts them to
-/// internal feet, scopes re-import replacement strictly per (area, dataset, LOD, grid),
-/// and batches DirectShape creation into per-tile/grid transactions inside a
-/// <see cref="TransactionGroup"/> when invoked outside an active transaction.
+/// internal feet, and batches DirectShape creation into per-tile/grid transactions inside a
+/// <see cref="TransactionGroup"/> when invoked outside an active transaction. Prior imports are
+/// superseded only after their replacement exists: per building (any LOD) and, for a grid rebuilt
+/// completely from a complete download, its other same-LOD buildings.
 /// </summary>
 public sealed class PlateauTilesImporter
 {
@@ -28,20 +29,68 @@ public sealed class PlateauTilesImporter
         return string.Equals(applicationId, ApplicationId, StringComparison.Ordinal)
             || string.Equals(applicationId, KanizuApplicationId, StringComparison.Ordinal);
     }
+
+    internal static readonly PlateauImportOwnership Ownership = new PlateauImportOwnership(
+        ApplicationId,
+        IsOwnedApplicationId,
+        LegacyGroupKeyOf,
+        IsLegacyGroupName);
+
+    // A group is one chunk of one grid, not necessarily the entire download.
+    internal static string? LegacyGroupKeyOf(string? json)
+    {
+        if (!TryReadMetadata(json, out PlateauOnlineImportMetadata? metadata) || metadata is null
+            || !Enum.TryParse(metadata.Mode, out PlateauOnlineGeometryMode mode)
+            || !Enum.IsDefined(typeof(PlateauOnlineGeometryMode), mode)
+            || !string.Equals(mode.ToString(), metadata.Mode, StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        string prefix = GroupPrefix(metadata.AreaCode, metadata.Dataset, metadata.Lod, metadata.GridId);
+        // The sanitized Revit name and mode cannot contain '|'. The source URL may.
+        return $"{prefix}|{mode}|{metadata.SourceUrl}";
+    }
+
+    internal static bool IsLegacyGroupName(string groupName, string groupKey)
+    {
+        string[] parts = groupKey.Split(new[] { '|' }, 3);
+        if (parts.Length != 3) return false;
+        string prefix = parts[0];
+        string mode = " (" + parts[1] + ")";
+        if (PlateauOwnedElementRemover.MatchesGeneratedName(groupName, prefix + mode)) return true;
+        string chunkPrefix = prefix + " Part ";
+        if (!groupName.StartsWith(chunkPrefix, StringComparison.Ordinal)) return false;
+        int end = groupName.IndexOf(' ', chunkPrefix.Length);
+        if (end <= chunkPrefix.Length
+            || !int.TryParse(groupName.Substring(chunkPrefix.Length, end - chunkPrefix.Length),
+                NumberStyles.None, CultureInfo.InvariantCulture, out int index) || index <= 0) return false;
+        return PlateauOwnedElementRemover.MatchesGeneratedName(groupName,
+            chunkPrefix + index.ToString(CultureInfo.InvariantCulture) + mode);
+    }
+
     internal const int DefaultMaxFeaturesPerBatch = 250;
 
     /// <summary>
     /// Imports every dataset as one undo step that rolls back as a whole if any dataset fails,
     /// while each dataset still commits its grid batches in separate transactions.
+    /// <paramref name="sourceIsComplete"/> marks, per dataset, whether the download skipped nothing;
+    /// omitted means complete.
     /// </summary>
     public IReadOnlyList<PlateauTilesImporterResult> ImportAll(
         Document document,
         string undoName,
         IReadOnlyList<PlateauTilesetModel> datasets,
-        PlateauOnlineGeometryMode mode)
+        PlateauOnlineGeometryMode mode,
+        CancellationToken cancellationToken = default,
+        IReadOnlyList<bool>? sourceIsComplete = null)
     {
         if (document is null) throw new ArgumentNullException(nameof(document));
         if (datasets is null) throw new ArgumentNullException(nameof(datasets));
+        if (sourceIsComplete is not null && sourceIsComplete.Count != datasets.Count)
+        {
+            throw new ArgumentException("Provide one completeness flag per dataset.", nameof(sourceIsComplete));
+        }
 
         EnsureImportableDocument(document);
         using TransactionGroup importGroup = new TransactionGroup(document, undoName);
@@ -49,11 +98,13 @@ public sealed class PlateauTilesImporter
         try
         {
             List<PlateauTilesImporterResult> results = new List<PlateauTilesImporterResult>(datasets.Count);
-            foreach (PlateauTilesetModel dataset in datasets)
+            for (int i = 0; i < datasets.Count; i++)
             {
-                results.Add(Import(document, dataset, mode));
+                cancellationToken.ThrowIfCancellationRequested();
+                results.Add(Import(document, datasets[i], mode, cancellationToken, sourceIsComplete?[i] ?? true));
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
             RequireCommitted(importGroup.Assimilate(), undoName);
             return results;
         }
@@ -80,15 +131,49 @@ public sealed class PlateauTilesImporter
         Document document,
         PlateauTilesetModel buildings,
         PlateauOnlineGeometryMode mode,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool sourceIsComplete = true)
     {
         if (document is null) throw new ArgumentNullException(nameof(document));
         if (buildings is null) throw new ArgumentNullException(nameof(buildings));
 
-        IReadOnlyList<OnlineImportBatch> batches = PartitionIntoBatches(buildings, DefaultMaxFeaturesPerBatch);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!sourceIsComplete)
+        {
+            // A gml_id may span several tile leaves. Replacing even a matching ID with just
+            // its decoded fragments would discard the original, possibly at a different LOD.
+            return new PlateauTilesImporterResult(0, 0, new[]
+            {
+                "Skipped the incomplete 3D dataset. Existing geometry was kept. Retry the download before importing again."
+            });
+        }
+
         List<string> warnings = new List<string>();
         int importedCount = 0;
         int groupCount = 0;
+
+        // Stage → validate → swap: classify prior imports before creating anything, then supersede
+        // only those whose replacement was created.
+        IReadOnlyList<PlateauReplacementCandidate> candidates = ClassifyExisting(
+            ReadExistingImports(document),
+            buildings,
+            out int legacyOsmBatchShapeCount);
+        string? legacyOsmWarning = BuildLegacyOsmWarningIfNeeded(legacyOsmBatchShapeCount);
+        if (legacyOsmWarning is not null)
+        {
+            warnings.Add(legacyOsmWarning);
+        }
+
+        // Keep the complete plan in the ledger. A withheld fragment makes its
+        // partition incomplete, so unrelated old shapes cannot be swept away.
+        PlateauReplacementLedger ledger = PlanLedger(buildings, sourceIsComplete);
+        var batches = PlanBatches(buildings, candidates, id =>
+        {
+            BoundingBoxXYZ? box = document.GetElement(new ElementId(id))?.get_BoundingBox(null);
+            if (box is null) return null;
+            return (FeetToMeters(box.Min.X), FeetToMeters(box.Min.Y), FeetToMeters(box.Max.X), FeetToMeters(box.Max.Y));
+        }, warnings);
+        if (batches.Count == 0) return new PlateauTilesImporterResult(0, 0, warnings);
 
         if (!document.IsModifiable)
         {
@@ -98,13 +183,6 @@ public sealed class PlateauTilesImporter
             transactionGroup.Start();
             try
             {
-                using (Transaction deleteTx = new Transaction(document, "Replace PLATEAU Online Imports"))
-                {
-                    deleteTx.Start();
-                    DeleteMatchingExistingImports(document, buildings, warnings);
-                    RequireCommitted(deleteTx.Commit(), deleteTx.GetName());
-                }
-
                 HashSet<string> existingGroupNames = GetExistingGroupNames(document);
                 ElementId categoryId = ResolveCategoryId(document, warnings);
                 PlateauImportMaterialFactory materialFactory = new PlateauImportMaterialFactory();
@@ -125,13 +203,23 @@ public sealed class PlateauTilesImporter
                         categoryId,
                         buildingMaterialId,
                         existingGroupNames,
-                        warnings);
+                        warnings,
+                        ledger);
                     RequireCommitted(batchTx.Commit(), batchTx.GetName());
 
                     importedCount += batchImported;
                     groupCount += batchGroups;
                 }
 
+                cancellationToken.ThrowIfCancellationRequested();
+                using (Transaction swapTx = new Transaction(document, "Replace PLATEAU Online Imports"))
+                {
+                    swapTx.Start();
+                    SupersedeReplacedImports(document, candidates, ledger, warnings);
+                    RequireCommitted(swapTx.Commit(), swapTx.GetName());
+                }
+
+                cancellationToken.ThrowIfCancellationRequested();
                 RequireCommitted(transactionGroup.Assimilate(), "Import PLATEAU Online");
                 return new PlateauTilesImporterResult(importedCount, groupCount, warnings);
             }
@@ -147,8 +235,7 @@ public sealed class PlateauTilesImporter
         }
 
         // Caller already owns an active transaction (e.g. legacy handler wrapper): perform the same
-        // strictly scoped delete and per-grid/tile batch creation + grouping within it.
-        DeleteMatchingExistingImports(document, buildings, warnings);
+        // per-grid/tile batch creation + grouping and scoped swap within it.
         HashSet<string> activeGroupNames = GetExistingGroupNames(document);
         ElementId activeCategoryId = ResolveCategoryId(document, warnings);
         PlateauImportMaterialFactory activeMaterialFactory = new PlateauImportMaterialFactory();
@@ -165,11 +252,14 @@ public sealed class PlateauTilesImporter
                 activeCategoryId,
                 activeBuildingMaterialId,
                 activeGroupNames,
-                warnings);
+                warnings,
+                ledger);
             importedCount += batchImported;
             groupCount += batchGroups;
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
+        SupersedeReplacedImports(document, candidates, ledger, warnings);
         return new PlateauTilesImporterResult(importedCount, groupCount, warnings);
     }
 
@@ -203,25 +293,40 @@ public sealed class PlateauTilesImporter
         ElementId categoryId,
         ElementId buildingMaterialId,
         ISet<string> existingGroupNames,
-        ICollection<string> warnings)
+        ICollection<string> warnings,
+        PlateauReplacementLedger ledger)
     {
         List<ElementId> createdElements = new List<ElementId>(batch.Features.Count);
+        int unstampedCount = 0;
         foreach (PlateauTilesetFeature feature in batch.Features)
         {
+            DirectShape? directShape = null;
             try
             {
                 IList<GeometryObject>? geometry = BuildTessellatedGeometry(feature, warnings, buildingMaterialId);
                 if (geometry is null || geometry.Count == 0) continue;
 
-                DirectShape directShape = DirectShape.CreateElement(document, categoryId);
+                directShape = DirectShape.CreateElement(document, categoryId);
                 directShape.ApplicationId = ApplicationId;
                 directShape.ApplicationDataId = SerializeMetadata(buildings, feature, mode);
                 directShape.Name = BuildElementName(feature, buildings);
                 directShape.SetShape(geometry);
+                if (!PlateauOwnedElementRemover.TryStampElement(directShape, ApplicationId))
+                {
+                    unstampedCount++;
+                }
+
                 createdElements.Add(directShape.Id);
+                ledger.Built(PartitionOf(feature), FeatureKeyOf(feature));
             }
             catch (Exception ex)
             {
+                // SetShape can fail after CreateElement has already inserted a blank shape.
+                if (directShape is { IsValidObject: true })
+                {
+                    document.Delete(directShape.Id);
+                }
+
                 warnings.Add($"Skipped {feature.Id}: {ex.Message}");
             }
         }
@@ -237,11 +342,20 @@ public sealed class PlateauTilesImporter
                 group.GroupType.Name = uniqueName;
                 existingGroupNames.Add(uniqueName);
                 groupCount = 1;
+                if (!PlateauOwnedElementRemover.TryStampGroup(group, ApplicationId))
+                {
+                    unstampedCount++;
+                }
             }
             catch (Exception ex)
             {
                 warnings.Add($"Imported {createdElements.Count} elements but grouping failed: {ex.Message}");
             }
+        }
+
+        if (unstampedCount > 0)
+        {
+            warnings.Add(PlateauOwnedElementRemover.BuildUnstampedWarning(unstampedCount));
         }
 
         return (createdElements.Count, groupCount);
@@ -297,6 +411,13 @@ public sealed class PlateauTilesImporter
             }
         }
 
+        // A feature touching the selected mesh can have its own grid ID in a neighboring
+        // mesh. Its individual replacement is valid, but it cannot establish coverage there.
+        if (buildings.SelectedMeshIds is { } selected)
+        {
+            gridIds.IntersectWith(selected);
+        }
+
         return gridIds;
     }
 
@@ -315,34 +436,75 @@ public sealed class PlateauTilesImporter
         return featureIds;
     }
 
-    internal static bool MatchesReplacementScope(
+    internal static string PartitionOf(PlateauTilesetFeature feature) => NormalizeScopeToken(feature.GridId);
+
+    internal static string FeatureKeyOf(PlateauTilesetFeature feature) => NormalizeScopeToken(feature.Id);
+
+    internal static PlateauReplacementLedger PlanLedger(PlateauTilesetModel incoming, bool sourceIsComplete)
+    {
+        PlateauReplacementLedger ledger = new PlateauReplacementLedger(sourceIsComplete);
+        foreach (PlateauTilesetFeature feature in incoming.Features)
+        {
+            ledger.Plan(PartitionOf(feature), FeatureKeyOf(feature));
+        }
+
+        return ledger;
+    }
+
+    internal static IReadOnlyList<PlateauReplacementCandidate> ClassifyExisting(
+        IEnumerable<(long ElementId, PlateauOnlineImportMetadata Metadata)> existing,
+        PlateauTilesetModel incoming,
+        out int legacyOsmBatchShapeCount)
+    {
+        HashSet<string> incomingGridIds = CollectIncomingGridIds(incoming);
+        HashSet<string> incomingFeatureIds = CollectIncomingFeatureIds(incoming);
+        List<PlateauReplacementCandidate> candidates = new List<PlateauReplacementCandidate>();
+        legacyOsmBatchShapeCount = 0;
+        foreach ((long elementId, PlateauOnlineImportMetadata metadata) in existing)
+        {
+            PlateauReplacementMatch match = Classify(metadata, incoming, incomingGridIds, incomingFeatureIds);
+            if (match == PlateauReplacementMatch.None)
+            {
+                if (IsLegacyUnmatchedOsmBatchShape(metadata, incoming))
+                {
+                    legacyOsmBatchShapeCount++;
+                }
+
+                continue;
+            }
+
+            candidates.Add(new PlateauReplacementCandidate(
+                elementId,
+                NormalizeScopeToken(metadata.GridId),
+                NormalizeScopeToken(metadata.GmlId),
+                match));
+        }
+
+        return candidates;
+    }
+
+    internal static PlateauReplacementMatch Classify(
         PlateauOnlineImportMetadata existing,
         PlateauTilesetModel incoming,
         ISet<string> incomingGridIds)
     {
-        return MatchesReplacementScope(
-            existing,
-            incoming,
-            incomingGridIds,
-            CollectIncomingFeatureIds(incoming));
+        return Classify(existing, incoming, incomingGridIds, CollectIncomingFeatureIds(incoming));
     }
 
     /// <summary>
-    /// Determines whether an existing online-imported DirectShape falls within the replacement scope
-    /// of <paramref name="incoming"/>:
+    /// Relates an existing online-imported DirectShape to <paramref name="incoming"/>. Identity is
+    /// <c>(area, dataset, gml_id)</c>; LOD is a revision of the same building, so a LOD2 import
+    /// supersedes the LOD1 copy of the same <c>gml_id</c>.
     /// <list type="bullet">
-    /// <item>For area-coded PLATEAU imports (<c>AreaCode</c> non-empty): strictly matches
-    /// <c>(area, dataset, LOD)</c>, and then matches (a) legacy shapes without <c>grid_id</c> (so old
-    /// floating imports from <c>main</c> are replaced instead of duplicated), (b) an incoming
-    /// <c>gml_id</c> (deduplicating buildings that straddle a grid boundary without touching unrelated
-    /// buildings in the neighboring grid), or (c) an incoming <c>grid_id</c>.</item>
-    /// <item>For bounding-box imports without a PLATEAU area code (<c>AreaCode == null</c>, e.g. OSM
-    /// Buildings): matches ONLY by incoming feature ID within the same <c>(source_url, dataset, LOD)</c>
-    /// scope so a smaller bounding-box re-import never deletes legacy or same-mesh buildings outside
-    /// the requested box.</item>
+    /// <item><see cref="PlateauReplacementMatch.SameFeature"/>: same area and dataset (legacy shapes
+    /// without <c>dataset</c> fall back to source URL unless the <c>gml_id</c> matches in an area-coded
+    /// import) and the incoming import carries the same <c>gml_id</c>, in any grid or LOD.</item>
+    /// <item><see cref="PlateauReplacementMatch.SamePartition"/>: an area-coded shape with the same LOD
+    /// in an incoming grid. Legacy shapes without <c>grid_id</c> and OSM / bounding-box imports
+    /// (<c>AreaCode == null</c>) never match this way, so a smaller re-import cannot mass-delete.</item>
     /// </list>
     /// </summary>
-    internal static bool MatchesReplacementScope(
+    internal static PlateauReplacementMatch Classify(
         PlateauOnlineImportMetadata existing,
         PlateauTilesetModel incoming,
         ISet<string> incomingGridIds,
@@ -357,78 +519,57 @@ public sealed class PlateauTilesImporter
         string incomingArea = NormalizeScopeToken(incoming.AreaCode);
         if (!string.Equals(existingArea, incomingArea, StringComparison.OrdinalIgnoreCase))
         {
-            return false;
+            return PlateauReplacementMatch.None;
         }
 
-        // 2) Dataset (TypeEn) and source URL. Legacy shapes without "dataset" fall back to SourceUrl;
-        //    non-area-coded (OSM) imports always require matching SourceUrl when both are present.
+        // 2) Dataset (TypeEn). Legacy shapes without "dataset" fall back to source URL below.
         string existingDataset = NormalizeScopeToken(existing.Dataset);
-        string incomingDataset = NormalizeScopeToken(incoming.TypeEn);
+        if (existingDataset.Length > 0
+            && !string.Equals(existingDataset, NormalizeScopeToken(incoming.TypeEn), StringComparison.OrdinalIgnoreCase))
+        {
+            return PlateauReplacementMatch.None;
+        }
+
+        string existingGmlId = NormalizeScopeToken(existing.GmlId);
+        bool sameFeature = existingGmlId.Length > 0 && incomingFeatureIds is not null && incomingFeatureIds.Contains(existingGmlId);
+
+        // 3) Source URL for legacy shapes and non-area-coded (OSM) imports. Each LOD is its own tileset
+        //    URL, so an area-coded legacy shape still matches its own gml_id across LODs.
         string existingSourceUrl = NormalizeScopeToken(existing.SourceUrl);
         string incomingSourceUrl = NormalizeScopeToken(incoming.SourceUrl);
-
-        if (existingDataset.Length > 0)
-        {
-            if (!string.Equals(existingDataset, incomingDataset, StringComparison.OrdinalIgnoreCase))
-            {
-                return false;
-            }
-        }
-
         if ((existingDataset.Length == 0 || incomingArea.Length == 0)
             && existingSourceUrl.Length > 0
             && incomingSourceUrl.Length > 0
-            && !string.Equals(existingSourceUrl, incomingSourceUrl, StringComparison.OrdinalIgnoreCase))
+            && !string.Equals(existingSourceUrl, incomingSourceUrl, StringComparison.OrdinalIgnoreCase)
+            && !(sameFeature && incomingArea.Length > 0))
         {
-            return false;
+            return PlateauReplacementMatch.None;
         }
 
-        // 3) LOD.
-        string existingLod = NormalizeScopeToken(existing.Lod);
-        string incomingLod = NormalizeScopeToken(incoming.Lod);
-        if (!string.Equals(existingLod, incomingLod, StringComparison.OrdinalIgnoreCase))
-        {
-            return false;
-        }
+        bool sameLod = string.Equals(NormalizeScopeToken(existing.Lod), NormalizeScopeToken(incoming.Lod), StringComparison.OrdinalIgnoreCase);
 
         // 4) Non-area-coded (OSM / bounding-box) imports: replace ONLY exact matching feature IDs.
         //    Never mass-delete by 1 km mesh GridId or legacy no-grid_id wildcard, since OSM imports
         //    target an arbitrary radius rather than whole PLATEAU mesh grids.
         if (incomingArea.Length == 0)
         {
-            if (incomingFeatureIds is null || incomingFeatureIds.Count == 0)
-            {
-                return false;
-            }
-
-            string existingFeatureId = NormalizeScopeToken(existing.GmlId);
-            return existingFeatureId.Length > 0 && incomingFeatureIds.Contains(existingFeatureId);
+            return sameFeature && sameLod ? PlateauReplacementMatch.SameFeature : PlateauReplacementMatch.None;
         }
 
-        // 5) Area-coded PLATEAU imports: grid / legacy / cross-grid gml_id scope.
+        // 5) Area-coded PLATEAU imports. The same building in any grid or LOD is the same identity,
+        //    which also deduplicates buildings straddling a grid boundary.
+        if (sameFeature)
+        {
+            return PlateauReplacementMatch.SameFeature;
+        }
+
+        // Other buildings belong to a replaced partition only when they carry a grid_id in an incoming
+        // grid at the same LOD. Legacy shapes without grid_id and other-LOD buildings are kept: absence
+        // from this import does not prove they were removed. Importing grid B never touches grid A.
         string existingGrid = NormalizeScopeToken(existing.GridId);
-
-        // Legacy shapes written before grid_id existed (same area, dataset/source, and LOD) must be
-        // replaced on re-import so old floating imports from main are never left behind as duplicates.
-        if (existingGrid.Length == 0)
-        {
-            return true;
-        }
-
-        // Deduplicate buildings straddling a grid boundary: if the incoming import carries the same
-        // gml_id within the same (area, dataset, LOD), replace the prior copy regardless of which
-        // neighboring grid stored it, without deleting unrelated buildings in that neighboring grid.
-        if (incomingFeatureIds is not null && incomingFeatureIds.Count > 0)
-        {
-            string existingGmlId = NormalizeScopeToken(existing.GmlId);
-            if (existingGmlId.Length > 0 && incomingFeatureIds.Contains(existingGmlId))
-            {
-                return true;
-            }
-        }
-
-        // Importing grid B must NEVER delete unrelated buildings in grid A.
-        return incomingGridIds.Count > 0 && incomingGridIds.Contains(existingGrid);
+        return existingGrid.Length > 0 && sameLod && incomingGridIds.Contains(existingGrid)
+            ? PlateauReplacementMatch.SamePartition
+            : PlateauReplacementMatch.None;
     }
 
     internal static bool IsLegacyUnmatchedOsmBatchShape(
@@ -487,14 +628,60 @@ public sealed class PlateauTilesImporter
             legacyOsmBatchShapeCount);
     }
 
-    internal static string BuildPartialGroupWarning(string groupName, int replacedCount, int keptCount)
+    // A grid filter can exclude a neighbouring leaf containing the rest of the
+    // same gml_id, even when every selected leaf decoded. Under a limited selection
+    // do not trade a larger prior footprint for a smaller one. A full import can
+    // still apply an intentional footprint change.
+    internal static IReadOnlyList<OnlineImportBatch> PlanBatches(
+        PlateauTilesetModel buildings,
+        IReadOnlyList<PlateauReplacementCandidate> candidates,
+        Func<long, (double MinX, double MinY, double MaxX, double MaxY)?> existingBounds,
+        ICollection<string> warnings)
     {
-        return string.Format(
-            CultureInfo.InvariantCulture,
-            "Dissolved group '{0}' to replace {1} matched building(s). Its other {2} building(s) were kept as ungrouped elements.",
-            groupName,
-            replacedCount,
-            keptCount);
+        if (buildings.SelectedMeshIds is not { Count: > 0 } || candidates.Count == 0)
+        {
+            return PartitionIntoBatches(buildings);
+        }
+
+        var previous = candidates.Where(candidate => candidate.Match == PlateauReplacementMatch.SameFeature)
+            .ToLookup(candidate => candidate.FeatureKey, StringComparer.Ordinal);
+        var withheld = new HashSet<string>(StringComparer.Ordinal);
+        foreach (PlateauTilesetFeature feature in buildings.Features)
+        {
+            string key = FeatureKeyOf(feature);
+            if (!previous.Contains(key)) continue;
+
+            double minX = double.PositiveInfinity, minY = double.PositiveInfinity;
+            double maxX = double.NegativeInfinity, maxY = double.NegativeInfinity;
+            void Include(Vector3d point)
+            {
+                minX = Math.Min(minX, point.X);
+                minY = Math.Min(minY, point.Y);
+                maxX = Math.Max(maxX, point.X);
+                maxY = Math.Max(maxY, point.Y);
+            }
+
+            foreach (PlateauTilesetTriangle triangle in feature.Triangles)
+            {
+                Include(triangle.A);
+                Include(triangle.B);
+                Include(triangle.C);
+            }
+
+            const double toleranceMeters = 0.001; // Revit feet conversion and mesh rounding
+            foreach (var prior in previous[key])
+            {
+                if (existingBounds(prior.ElementId) is { } box
+                    && minX <= box.MinX + toleranceMeters && minY <= box.MinY + toleranceMeters
+                    && maxX >= box.MaxX - toleranceMeters && maxY >= box.MaxY - toleranceMeters) continue;
+                withheld.Add(key);
+                break;
+            }
+        }
+
+        if (withheld.Count == 0) return PartitionIntoBatches(buildings);
+        warnings.Add($"Kept {withheld.Count} existing building(s) because the selected grids may contain only part of each building. Import the whole dataset to apply smaller footprints.");
+        return PartitionFeatures(buildings.Features.Where(feature => !withheld.Contains(FeatureKeyOf(feature))), DefaultMaxFeaturesPerBatch);
     }
 
     internal static IReadOnlyList<OnlineImportBatch> PartitionIntoBatches(
@@ -504,13 +691,13 @@ public sealed class PlateauTilesImporter
         if (buildings is null) throw new ArgumentNullException(nameof(buildings));
         if (maxFeaturesPerBatch < 1) throw new ArgumentOutOfRangeException(nameof(maxFeaturesPerBatch));
 
-        if (buildings.Features.Count == 0)
-        {
-            return Array.Empty<OnlineImportBatch>();
-        }
+        return PartitionFeatures(buildings.Features, maxFeaturesPerBatch);
+    }
 
+    private static IReadOnlyList<OnlineImportBatch> PartitionFeatures(IEnumerable<PlateauTilesetFeature> features, int maxFeaturesPerBatch)
+    {
         List<OnlineImportBatch> batches = new List<OnlineImportBatch>();
-        IEnumerable<IGrouping<string, PlateauTilesetFeature>> byGrid = buildings.Features
+        IEnumerable<IGrouping<string, PlateauTilesetFeature>> byGrid = features
             .GroupBy(feature => NormalizeScopeToken(feature.GridId), StringComparer.OrdinalIgnoreCase)
             .OrderBy(group => group.Key, StringComparer.OrdinalIgnoreCase);
 
@@ -577,104 +764,37 @@ public sealed class PlateauTilesImporter
         return preferred;
     }
 
-    private static void DeleteMatchingExistingImports(
-        Document document,
-        PlateauTilesetModel buildings,
-        ICollection<string> warnings)
+    private static IReadOnlyList<(long ElementId, PlateauOnlineImportMetadata Metadata)> ReadExistingImports(Document document)
     {
-        HashSet<string> incomingGridIds = CollectIncomingGridIds(buildings);
-        HashSet<string> incomingFeatureIds = CollectIncomingFeatureIds(buildings);
-        Dictionary<long, HashSet<long>> matchedMembersByGroupId = new Dictionary<long, HashSet<long>>();
-        HashSet<long> ungroupedIds = new HashSet<long>();
-        int legacyOsmBatchShapeCount = 0;
-
+        List<(long, PlateauOnlineImportMetadata)> existing = new List<(long, PlateauOnlineImportMetadata)>();
         foreach (DirectShape directShape in new FilteredElementCollector(document).OfClass(typeof(DirectShape)).Cast<DirectShape>())
         {
-            if (!IsOwnedApplicationId(directShape.ApplicationId))
+            if (IsOwnedApplicationId(directShape.ApplicationId)
+                && TryReadMetadata(directShape.ApplicationDataId, out PlateauOnlineImportMetadata? metadata)
+                && metadata is not null)
             {
-                continue;
-            }
-
-            if (!TryReadMetadata(directShape.ApplicationDataId, out PlateauOnlineImportMetadata? metadata) || metadata is null)
-            {
-                continue;
-            }
-
-            if (!MatchesReplacementScope(metadata, buildings, incomingGridIds, incomingFeatureIds))
-            {
-                if (IsLegacyUnmatchedOsmBatchShape(metadata, buildings))
-                {
-                    legacyOsmBatchShapeCount++;
-                }
-
-                continue;
-            }
-
-            if (directShape.GroupId != ElementId.InvalidElementId)
-            {
-                long groupIdValue = directShape.GroupId.Value;
-                if (!matchedMembersByGroupId.TryGetValue(groupIdValue, out HashSet<long>? memberIds))
-                {
-                    memberIds = new HashSet<long>();
-                    matchedMembersByGroupId[groupIdValue] = memberIds;
-                }
-
-                memberIds.Add(directShape.Id.Value);
-            }
-            else
-            {
-                ungroupedIds.Add(directShape.Id.Value);
+                existing.Add((directShape.Id.Value, metadata));
             }
         }
 
-        string? legacyOsmWarning = BuildLegacyOsmWarningIfNeeded(legacyOsmBatchShapeCount);
-        if (legacyOsmWarning is not null)
+        return existing;
+    }
+
+    private static void SupersedeReplacedImports(
+        Document document,
+        IReadOnlyList<PlateauReplacementCandidate> candidates,
+        PlateauReplacementLedger ledger,
+        ICollection<string> warnings)
+    {
+        PlateauReplacementDecision decision = PlateauReplacementPolicy.Decide(candidates, ledger);
+        PlateauOwnedElementRemover.Remove(
+            document,
+            decision.SupersededElementIds,
+            Ownership,
+            warnings);
+        foreach (string warning in decision.Warnings)
         {
-            warnings.Add(legacyOsmWarning);
-        }
-
-        List<ElementId> groupIdsToDelete = new List<ElementId>();
-        List<ElementId> directShapeIdsToDelete = ungroupedIds.Select(id => new ElementId(id)).ToList();
-
-        foreach (KeyValuePair<long, HashSet<long>> entry in matchedMembersByGroupId)
-        {
-            ElementId groupId = new ElementId(entry.Key);
-            Group? group = document.GetElement(groupId) as Group;
-            ICollection<ElementId>? allMemberIds = group?.GetMemberIds();
-            if (allMemberIds is not null
-                && allMemberIds.Count > 0
-                && allMemberIds.All(memberId => entry.Value.Contains(memberId.Value)))
-            {
-                // Every member in this group belongs to the replaced scope — delete the group cleanly.
-                groupIdsToDelete.Add(groupId);
-            }
-            else
-            {
-                // Partial match inside an existing group (e.g. cross-grid PLATEAU dedupe or OSM
-                // feature-ID replacement): ungroup first so Revit permits deleting only the subset.
-                if (group is not null)
-                {
-                    string groupName = group.Name;
-                    int keptMemberCount = Math.Max(0, (allMemberIds?.Count ?? 0) - entry.Value.Count);
-                    group.UngroupMembers();
-                    warnings.Add(BuildPartialGroupWarning(groupName, entry.Value.Count, keptMemberCount));
-                }
-
-                foreach (long memberId in entry.Value)
-                {
-                    directShapeIdsToDelete.Add(new ElementId(memberId));
-                }
-            }
-        }
-
-        if (groupIdsToDelete.Count > 0)
-        {
-            document.Delete(groupIdsToDelete);
-        }
-
-        if (directShapeIdsToDelete.Count > 0)
-        {
-            document.Delete(directShapeIdsToDelete);
+            warnings.Add(warning);
         }
     }
 
@@ -688,30 +808,19 @@ public sealed class PlateauTilesImporter
             : $"Import PLATEAU Online {scope}";
     }
 
-    private static string BuildPreferredGroupName(PlateauTilesetModel buildings, OnlineImportBatch batch, PlateauOnlineGeometryMode mode)
+    private static string GroupPrefix(string? areaCode, string? dataset, string? lod, string? gridId)
     {
         List<string> parts = new List<string> { "PLATEAU Online" };
-        if (!string.IsNullOrWhiteSpace(buildings.AreaCode))
-        {
-            parts.Add(buildings.AreaCode!.Trim());
-        }
+        if (!string.IsNullOrWhiteSpace(areaCode)) parts.Add(areaCode!.Trim());
+        if (!string.IsNullOrWhiteSpace(dataset)) parts.Add(dataset!.Trim());
+        if (!string.IsNullOrWhiteSpace(lod)) parts.Add("LOD" + lod!.Trim());
+        if (!string.IsNullOrWhiteSpace(gridId)) parts.Add(gridId!.Trim());
+        return SanitizeRevitName(string.Join(" ", parts));
+    }
 
-        if (!string.IsNullOrWhiteSpace(buildings.TypeEn))
-        {
-            parts.Add(buildings.TypeEn.Trim());
-        }
-
-        if (!string.IsNullOrWhiteSpace(buildings.Lod))
-        {
-            parts.Add("LOD" + buildings.Lod!.Trim());
-        }
-
-        if (!string.IsNullOrWhiteSpace(batch.GridId))
-        {
-            parts.Add(batch.GridId);
-        }
-
-        string baseName = string.Join(" ", parts);
+    private static string BuildPreferredGroupName(PlateauTilesetModel buildings, OnlineImportBatch batch, PlateauOnlineGeometryMode mode)
+    {
+        string baseName = GroupPrefix(buildings.AreaCode, buildings.TypeEn, buildings.Lod, batch.GridId);
         if (batch.TotalChunks > 1)
         {
             baseName = string.Format(CultureInfo.InvariantCulture, "{0} Part {1}", baseName, batch.ChunkNumber);
@@ -759,6 +868,8 @@ public sealed class PlateauTilesImporter
     }
 
     private static bool IsDegenerate(XYZ a, XYZ b, XYZ c) => (b - a).CrossProduct(c - a).GetLength() <= 1e-8;
+
+    private static double FeetToMeters(double feet) => UnitUtils.ConvertFromInternalUnits(feet, UnitTypeId.Meters);
 
     private static double MetersToFeet(double meters) => UnitUtils.ConvertToInternalUnits(meters, UnitTypeId.Meters);
 

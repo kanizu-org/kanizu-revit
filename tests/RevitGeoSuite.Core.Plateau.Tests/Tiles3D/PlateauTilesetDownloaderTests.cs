@@ -16,6 +16,58 @@ namespace RevitGeoSuite.Core.Plateau.Tests.Tiles3D;
 
 public sealed class PlateauTilesetDownloaderTests
 {
+    [Theory]
+    [InlineData(false, "miss")]
+    [InlineData(true, "miss")]
+    [InlineData(false, "legacy")]
+    [InlineData(true, "legacy")]
+    [InlineData(false, "current")]
+    [InlineData(true, "current")]
+    public async Task Bad_tiles_are_retried_and_only_successful_decodes_are_cached(bool ion, string source)
+    {
+        string root = Path.Combine(Path.GetTempPath(), "PlateauRetry", Guid.NewGuid().ToString("N"));
+        try
+        {
+            Uri index = new Uri("https://example.test/area/tileset.json");
+            Uri leaf = new Uri(index, "leaf.b3dm");
+            var http = new FakeHttpClient();
+            http.StringResponses[index] = BuildRootTilesetJson(BuildEquatorEastNorthUpTransform());
+            byte[] broken = new byte[] { 1, 2, 3 };
+            byte[] valid = BuildSingleTriangleB3dm();
+            var legacy = new PlateauTilesetCache(Path.Combine(root, "old"));
+            var current = new PlateauTilesetCache(Path.Combine(root, "new"), Path.Combine(root, "old"));
+            string PathFor(PlateauTilesetCache cache) => cache.GetFilePath(ion
+                ? cache.GetDatasetFolder("ion", "osm-buildings", null, null)
+                : cache.GetDatasetFolder("13101", "bldg", "2", false), leaf);
+            if (source != "miss") File.WriteAllBytes(PathFor(source == "legacy" ? legacy : current), broken);
+
+            var transformer = new EcefToProjectTransformer(new IdentityCoordinateTransformer(),
+                new CrsReference { EpsgCode = 0 }, 0, outputVerticalDatum: VerticalDatum.Ellipsoidal);
+            var downloader = new PlateauTilesetDownloader(http, new GltfMeshDecoder(new MissingDracoMeshDecoder()), transformer, current);
+            var entry = new PlateauDatasetEntry { Url = index.AbsoluteUri, TypeEn = "bldg", Lod = "2", Texture = false };
+            Task<PlateauTilesetModel> Load() => ion
+                ? downloader.DownloadAsync(index, "OSM Buildings", null, null, CancellationToken.None)
+                : downloader.DownloadAsync(entry, "13101", null, CancellationToken.None);
+
+            http.ByteResponses[leaf] = broken;
+            Assert.Empty((await Load()).Features);
+            Assert.Single(downloader.Warnings);
+            if (source == "miss") Assert.False(File.Exists(PathFor(current)));
+            http.ByteResponses[leaf] = valid;
+            Assert.Single((await Load()).Features);
+            Assert.Empty(downloader.Warnings);
+            Assert.Equal(valid, File.ReadAllBytes(PathFor(current)));
+            if (source == "legacy") Assert.Equal(broken, File.ReadAllBytes(PathFor(legacy)));
+            http.ByteResponses.Clear();
+            Assert.Single((await Load()).Features);
+            Assert.Equal(2, http.ByteRequests.Count);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     [Fact]
     public async Task DownloadAsync_preserves_local_z_as_project_height_after_tile_transform()
     {

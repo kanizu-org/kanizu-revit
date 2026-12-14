@@ -20,65 +20,117 @@ public sealed class PlateauContextImporter
         return string.Equals(applicationId, ApplicationId, StringComparison.Ordinal)
             || string.Equals(applicationId, KanizuApplicationId, StringComparison.Ordinal);
     }
+
+    internal static readonly PlateauImportOwnership Ownership = new PlateauImportOwnership(
+        ApplicationId,
+        IsOwnedApplicationId,
+        json => TryReadMetadata(json, out PlateauImportedElementMetadata? metadata) ? BuildScopeKey(metadata!.TileId, metadata.FeatureType) : null,
+        IsLegacyGroupName);
+
+    /// <summary>Older imports named each (tile, feature type) group by <see cref="BuildPreferredGroupName"/>, made unique.</summary>
+    internal static bool IsLegacyGroupName(string groupName, string scopeKey)
+    {
+        int separator = scopeKey.LastIndexOf('|');
+        if (separator <= 0
+            || !Enum.TryParse(scopeKey.Substring(separator + 1), ignoreCase: false, out PlateauFeatureType featureType))
+        {
+            return false;
+        }
+
+        string preferred = BuildPreferredGroupName(scopeKey.Substring(0, separator), featureType);
+        return PlateauOwnedElementRemover.MatchesGeneratedName(groupName, preferred);
+    }
     private readonly PlateauFootprintSanitizer footprintSanitizer;
-    private readonly PlateauImportMaterialFactory materialFactory;
 
     public PlateauContextImporter(PlateauFootprintSanitizer? footprintSanitizer = null)
     {
         this.footprintSanitizer = footprintSanitizer ?? new PlateauFootprintSanitizer();
-        this.materialFactory = new PlateauImportMaterialFactory();
-    }
-
-    public PlateauContextImportExecutionResult Import(Document document, ContextImportPlan plan)
-    {
-        if (document is null)
-        {
-            throw new ArgumentNullException(nameof(document));
-        }
-
-        if (plan is null)
-        {
-            throw new ArgumentNullException(nameof(plan));
-        }
-
-        if (!document.IsModifiable)
-        {
-            throw new InvalidOperationException("PLATEAU context import requires an active Revit transaction.");
-        }
-
-        if (plan.Shapes.Count == 0)
-        {
-            throw new InvalidOperationException("The selected PLATEAU folder and filters did not produce any importable context geometry.");
-        }
-
-        List<string> warnings = new List<string>(plan.WarningMessages ?? Array.Empty<string>());
-        DeleteExistingImports(document, plan.Shapes);
-        ISet<string> existingGroupNames = GetImportGroupNames(document);
-        (int importedCount, int createdGroupCount) = ImportShapeBatch(document, plan.Shapes, warnings, existingGroupNames);
-
-        if (importedCount == 0)
-        {
-            throw new InvalidOperationException("None of the filtered PLATEAU features could be converted into valid Revit context geometry. Review the warnings list and adjust the folder or filters before importing again.");
-        }
-
-        return new PlateauContextImportExecutionResult
-        {
-            ImportedElementCount = importedCount,
-            CreatedGroupCount = createdGroupCount,
-            WarningMessages = warnings
-        };
     }
 
     /// <summary>
-    /// Removes any previous RevitGeoSuite PLATEAU imports whose tile/feature scope overlaps
-    /// <paramref name="shapes"/>. Must run inside an active transaction. Exposed so callers that
-    /// import tile-by-tile can run a single delete pass up front before the per-tile batches.
+    /// Snapshots this importer's existing elements. Take it before creating replacements so new
+    /// geometry is never mistaken for old.
     /// </summary>
-    internal void DeleteExistingImports(Document document, IReadOnlyCollection<ContextShapePlan> shapes)
+    internal static IReadOnlyList<(long ElementId, PlateauImportedElementMetadata Metadata)> ReadExistingImports(Document document)
     {
         if (document is null) throw new ArgumentNullException(nameof(document));
-        if (shapes is null) throw new ArgumentNullException(nameof(shapes));
-        DeleteMatchingExistingImports(document, shapes);
+        List<(long, PlateauImportedElementMetadata)> existing = new List<(long, PlateauImportedElementMetadata)>();
+        foreach (DirectShape directShape in new FilteredElementCollector(document).OfClass(typeof(DirectShape)).Cast<DirectShape>())
+        {
+            if (IsOwnedApplicationId(directShape.ApplicationId)
+                && TryReadMetadata(directShape.ApplicationDataId, out PlateauImportedElementMetadata? metadata))
+            {
+                existing.Add((directShape.Id.Value, metadata!));
+            }
+        }
+
+        return existing;
+    }
+
+    internal static string PartitionOf(ContextShapePlan shape) => BuildScopeKey(shape.TileId, shape.FeatureType);
+
+    internal static PlateauReplacementLedger PlanLedger(ContextImportPlan plan)
+    {
+        PlateauReplacementLedger ledger = new PlateauReplacementLedger(!plan.IncompleteScan);
+        foreach (ContextShapePlan shape in plan.Shapes)
+        {
+            ledger.Plan(PartitionOf(shape), string.Empty);
+        }
+
+        // A feature lost during planning still counts toward the expected coverage of its partition.
+        foreach (var skipped in plan.SkippedFeatures)
+        {
+            ledger.Plan(BuildScopeKey(skipped.TileId, skipped.Type), string.Empty);
+        }
+
+        return ledger;
+    }
+
+    /// <summary>Existing elements in a planned (tile, feature type) partition are replacement candidates.</summary>
+    internal static IReadOnlyList<PlateauReplacementCandidate> ClassifyExisting(
+        IEnumerable<(long ElementId, PlateauImportedElementMetadata Metadata)> existing,
+        PlateauReplacementLedger ledger)
+    {
+        List<PlateauReplacementCandidate> candidates = new List<PlateauReplacementCandidate>();
+        foreach ((long elementId, PlateauImportedElementMetadata metadata) in existing)
+        {
+            string partition = BuildScopeKey(metadata.TileId, metadata.FeatureType);
+            if (!ledger.IsPartitionPlanned(partition))
+            {
+                continue;
+            }
+
+            // Clipping and bridge construction can renumber parts between imports. Only an
+            // entire tile and feature type can safely supersede the previous parts.
+            candidates.Add(new PlateauReplacementCandidate(elementId, partition, string.Empty, PlateauReplacementMatch.SamePartition));
+        }
+
+        return candidates;
+    }
+
+    /// <summary>
+    /// Deletes the snapshotted elements whose replacement now exists, keeping the rest. Must run inside
+    /// an active transaction after every replacement batch committed.
+    /// </summary>
+    internal static PlateauReplacementDecision SupersedeReplacedImports(
+        Document document,
+        IEnumerable<(long ElementId, PlateauImportedElementMetadata Metadata)> existingSnapshot,
+        PlateauReplacementLedger ledger,
+        ICollection<string> warnings)
+    {
+        if (document is null) throw new ArgumentNullException(nameof(document));
+        PlateauReplacementDecision decision = PlateauReplacementPolicy.Decide(ClassifyExisting(existingSnapshot, ledger), ledger);
+        PlateauOwnedElementRemover.Remove(
+            document,
+            decision.SupersededElementIds,
+            Ownership,
+            warnings);
+        foreach (string warning in decision.Warnings)
+        {
+            warnings.Add(warning);
+        }
+
+        return decision;
     }
 
     /// <summary>
@@ -94,9 +146,9 @@ public sealed class PlateauContextImporter
 
     /// <summary>
     /// Creates DirectShapes for one batch of shapes (typically a single tile) and groups them per
-    /// tile/feature type, inside the caller's already-open transaction. Unlike <see cref="Import"/>
-    /// it neither deletes prior imports nor throws when the batch is empty — the caller aggregates
-    /// counts across batches and decides whether the whole import produced nothing. Committing each
+    /// tile/feature type, inside the caller's already-open transaction, and records each created shape
+    /// in <paramref name="ledger"/>. It never deletes prior imports or throws when the batch is empty —
+    /// the caller supersedes old geometry once every batch committed. Committing each
     /// batch in its own transaction lets Revit release transient regeneration memory between tiles,
     /// which is what keeps large imports from exhausting Revit's native heap and crashing.
     /// </summary>
@@ -104,16 +156,20 @@ public sealed class PlateauContextImporter
         Document document,
         IReadOnlyCollection<ContextShapePlan> batchShapes,
         ICollection<string> warnings,
-        ISet<string> existingGroupNames)
+        ISet<string> existingGroupNames,
+        PlateauImportMaterialFactory materialFactory,
+        PlateauReplacementLedger ledger)
     {
         if (document is null) throw new ArgumentNullException(nameof(document));
         if (batchShapes is null) throw new ArgumentNullException(nameof(batchShapes));
+        if (ledger is null) throw new ArgumentNullException(nameof(ledger));
         if (warnings is null) throw new ArgumentNullException(nameof(warnings));
         if (existingGroupNames is null) throw new ArgumentNullException(nameof(existingGroupNames));
 
         double minSegmentLengthFeet = Math.Max(document.Application.ShortCurveTolerance, 1e-6d);
         Dictionary<string, List<ElementId>> groupedElements = new Dictionary<string, List<ElementId>>(StringComparer.Ordinal);
         int importedCount = 0;
+        int unstampedCount = 0;
         foreach (ContextShapePlan shapePlan in batchShapes)
         {
             ElementId materialId = materialFactory.GetMaterialId(document, shapePlan.FeatureType);
@@ -122,10 +178,11 @@ public sealed class PlateauContextImporter
                 continue;
             }
 
+            DirectShape? directShape = null;
             try
             {
                 ElementId categoryId = ResolveCategoryId(document, shapePlan.FeatureType, warnings);
-                DirectShape directShape = DirectShape.CreateElement(document, categoryId);
+                directShape = DirectShape.CreateElement(document, categoryId);
                 directShape.ApplicationId = ApplicationId;
                 directShape.ApplicationDataId = JsonConvert.SerializeObject(new PlateauImportedElementMetadata
                 {
@@ -135,6 +192,10 @@ public sealed class PlateauContextImporter
                 });
                 directShape.Name = shapePlan.DisplayName;
                 directShape.SetShape(geometryObjects);
+                if (!PlateauOwnedElementRemover.TryStampElement(directShape, ApplicationId))
+                {
+                    unstampedCount++;
+                }
 
                 string scopeKey = BuildScopeKey(shapePlan.TileId, shapePlan.FeatureType);
                 if (!groupedElements.TryGetValue(scopeKey, out List<ElementId>? elementIds))
@@ -144,10 +205,17 @@ public sealed class PlateauContextImporter
                 }
 
                 elementIds.Add(directShape.Id);
+                ledger.Built(PartitionOf(shapePlan), string.Empty);
                 importedCount++;
             }
             catch (Exception ex)
             {
+                // SetShape can fail after CreateElement has already inserted a blank shape.
+                if (directShape is { IsValidObject: true })
+                {
+                    document.Delete(directShape.Id);
+                }
+
                 warnings.Add($"Skipped {BuildFeatureLabel(shapePlan)} because Revit could not create the context shape: {ex.Message}");
             }
         }
@@ -165,6 +233,10 @@ public sealed class PlateauContextImporter
                 group.GroupType.Name = groupName;
                 existingGroupNames.Add(groupName);
                 createdGroupCount++;
+                if (!PlateauOwnedElementRemover.TryStampGroup(group, ApplicationId))
+                {
+                    unstampedCount++;
+                }
             }
             catch (Exception ex)
             {
@@ -172,52 +244,12 @@ public sealed class PlateauContextImporter
             }
         }
 
+        if (unstampedCount > 0)
+        {
+            warnings.Add(PlateauOwnedElementRemover.BuildUnstampedWarning(unstampedCount));
+        }
+
         return (importedCount, createdGroupCount);
-    }
-
-    private static void DeleteMatchingExistingImports(Document document, IReadOnlyCollection<ContextShapePlan> shapes)
-    {
-        HashSet<string> scopeKeys = new HashSet<string>(shapes.Select(shape => BuildScopeKey(shape.TileId, shape.FeatureType)), StringComparer.Ordinal);
-        HashSet<long> groupIds = new HashSet<long>();
-        HashSet<long> elementIds = new HashSet<long>();
-
-        foreach (DirectShape directShape in new FilteredElementCollector(document).OfClass(typeof(DirectShape)).Cast<DirectShape>())
-        {
-            if (!IsOwnedApplicationId(directShape.ApplicationId))
-            {
-                continue;
-            }
-
-            if (!TryReadMetadata(directShape.ApplicationDataId, out PlateauImportedElementMetadata? metadata))
-            {
-                continue;
-            }
-
-            PlateauImportedElementMetadata resolvedMetadata = metadata!;
-            if (!scopeKeys.Contains(BuildScopeKey(resolvedMetadata.TileId, resolvedMetadata.FeatureType)))
-            {
-                continue;
-            }
-
-            if (directShape.GroupId != ElementId.InvalidElementId)
-            {
-                groupIds.Add(directShape.GroupId.Value);
-            }
-            else
-            {
-                elementIds.Add(directShape.Id.Value);
-            }
-        }
-
-        if (groupIds.Count > 0)
-        {
-            document.Delete(groupIds.Select(id => new ElementId(id)).ToList());
-        }
-
-        if (elementIds.Count > 0)
-        {
-            document.Delete(elementIds.Select(id => new ElementId(id)).ToList());
-        }
     }
 
     private static bool TryReadMetadata(string? json, out PlateauImportedElementMetadata? metadata)
@@ -325,14 +357,20 @@ public sealed class PlateauContextImporter
 
     private IList<GeometryObject>? BuildLightweightGeometry(ContextShapePlan shapePlan, ICollection<string> warnings, double minSegmentLengthFeet, ElementId materialId)
     {
-        IReadOnlyCollection<(double XFeet, double YFeet)> sanitizedFootprint = footprintSanitizer.Sanitize(shapePlan.FootprintPointsFeet, minSegmentLengthFeet);
-        if (sanitizedFootprint.Count < 3)
+        if (!PlateauExtrusionProfileBuilder.TryBuildProfile(
+                shapePlan,
+                footprintSanitizer,
+                minSegmentLengthFeet,
+                warnings,
+                BuildFeatureLabel(shapePlan),
+                out PlateauExtrusionProfile? profile)
+            || profile is null)
         {
             warnings.Add($"Skipped {BuildFeatureLabel(shapePlan)} because its footprint collapsed below Revit's short-curve tolerance.");
             return null;
         }
 
-        Solid solid = BuildSolid(shapePlan, sanitizedFootprint, materialId);
+        Solid solid = BuildSolid(shapePlan, profile, materialId);
         return new GeometryObject[] { solid };
     }
 
@@ -398,25 +436,43 @@ public sealed class PlateauContextImporter
         return $"'{displayName}' in tile {shapePlan.TileId} ({sourceFileName})";
     }
 
-    private static Solid BuildSolid(ContextShapePlan shapePlan, IReadOnlyCollection<(double XFeet, double YFeet)> footprintPointsFeet, ElementId materialId)
+    private static Solid BuildSolid(
+        ContextShapePlan shapePlan,
+        PlateauExtrusionProfile profile,
+        ElementId materialId)
     {
-        List<XYZ> points = footprintPointsFeet
-            .Select(point => new XYZ(point.XFeet, point.YFeet, shapePlan.BaseElevationFeet))
-            .ToList();
-        if (points.Count < 3)
+        CurveLoop outerLoop = BuildCurveLoop(profile.OuterRingFeet, shapePlan.BaseElevationFeet);
+        List<CurveLoop> loops = new List<CurveLoop>(1 + profile.InteriorRingsFeet.Count) { outerLoop };
+        foreach (IReadOnlyList<(double XFeet, double YFeet)> interiorRing in profile.InteriorRingsFeet)
         {
-            throw new InvalidOperationException("An imported footprint must contain at least three points.");
-        }
-
-        CurveLoop loop = new CurveLoop();
-        for (int index = 0; index < points.Count; index++)
-        {
-            XYZ start = points[index];
-            XYZ end = points[(index + 1) % points.Count];
-            loop.Append(Line.CreateBound(start, end));
+            loops.Add(BuildCurveLoop(interiorRing, shapePlan.BaseElevationFeet));
         }
 
         SolidOptions solidOptions = new SolidOptions(materialId, ElementId.InvalidElementId);
-        return GeometryCreationUtilities.CreateExtrusionGeometry(new List<CurveLoop> { loop }, XYZ.BasisZ, shapePlan.HeightFeet, solidOptions);
+        // If Revit rejects a valid courtyard, the caller preserves the previous partition.
+        // Retrying with only the exterior would fill the courtyard.
+        return GeometryCreationUtilities.CreateExtrusionGeometry(loops, XYZ.BasisZ, shapePlan.HeightFeet, solidOptions);
+    }
+
+    private static CurveLoop BuildCurveLoop(
+        IReadOnlyList<(double XFeet, double YFeet)> ringPointsFeet,
+        double baseElevationFeet)
+    {
+        if (ringPointsFeet.Count < 3)
+        {
+            throw new InvalidOperationException("An imported footprint loop must contain at least three points.");
+        }
+
+        CurveLoop loop = new CurveLoop();
+        for (int index = 0; index < ringPointsFeet.Count; index++)
+        {
+            (double XFeet, double YFeet) startPoint = ringPointsFeet[index];
+            (double XFeet, double YFeet) endPoint = ringPointsFeet[(index + 1) % ringPointsFeet.Count];
+            XYZ start = new XYZ(startPoint.XFeet, startPoint.YFeet, baseElevationFeet);
+            XYZ end = new XYZ(endPoint.XFeet, endPoint.YFeet, baseElevationFeet);
+            loop.Append(Line.CreateBound(start, end));
+        }
+
+        return loop;
     }
 }

@@ -10,6 +10,38 @@ namespace RevitGeoSuite.PlateauImport;
 
 public sealed class PlateauFolderScanService
 {
+    private static readonly Dictionary<string, string> KnownThemeAliases = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+    {
+        ["bldg"] = "bldg",
+        ["brid"] = "brid",
+        ["brdg"] = "brid",
+        ["tran"] = "tran",
+        ["veg"] = "veg",
+        ["dem"] = "dem",
+        ["relief"] = "dem",
+        ["luse"] = "luse",
+        ["frn"] = "frn",
+        ["urf"] = "urf",
+        ["fld"] = "fld",
+        ["tnm"] = "tnm",
+        ["htd"] = "htd",
+        ["ifld"] = "ifld",
+        ["lsld"] = "lsld",
+        ["wtr"] = "wtr",
+        ["rwy"] = "rwy",
+        ["wwy"] = "wwy",
+        ["trk"] = "trk",
+        ["squr"] = "squr",
+        ["tun"] = "tun",
+        ["unf"] = "unf",
+        ["ubld"] = "ubld",
+        ["gen"] = "gen",
+        ["cons"] = "cons",
+        ["area"] = "area",
+        ["zone"] = "zone",
+        ["app"] = "app"
+    };
+
     private readonly CityGmlParser cityGmlParser;
 
     public PlateauFolderScanService(CityGmlParser? cityGmlParser = null)
@@ -19,14 +51,18 @@ public sealed class PlateauFolderScanService
 
     /// <summary>
     /// Scans the PLATEAU folder and parses its CityGML features. When <paramref name="selectedTileIds"/>
-    /// is non-empty, only files belonging to those tiles are parsed — parse memory then scales with the
-    /// selection instead of the whole municipality, which keeps large imports from exhausting memory.
+    /// is non-empty, only files covering those tiles are parsed — per theme, exact/finer child tiles win
+    /// and a 6-digit secondary parent mesh is included only when a selected child has no finer file in
+    /// that theme (never pulling in unrelated sibling children or duplicating data). When
+    /// <paramref name="selectedFeatureTypes"/> is non-empty, files whose theme is identifiable from the
+    /// package folder or filename are restricted to matching themes (untagged files are kept safely).
     /// A <c>null</c>/empty selection parses every supported file (the folder enumeration behaviour).
     /// </summary>
     public PlateauFolderScanResult ScanFolder(
         string folderPath,
         Action<PlateauScanProgress>? reportProgress = null,
-        IReadOnlyCollection<string>? selectedTileIds = null)
+        IReadOnlyCollection<string>? selectedTileIds = null,
+        IReadOnlyCollection<PlateauFeatureType>? selectedFeatureTypes = null)
     {
         if (string.IsNullOrWhiteSpace(folderPath))
         {
@@ -42,26 +78,28 @@ public sealed class PlateauFolderScanService
         reportProgress?.Invoke(new PlateauScanProgress(PlateauScanPhase.Enumerating, 0, 0, string.Empty));
         List<PlateauCityModel> models = new List<PlateauCityModel>();
         List<string> warnings = new List<string>();
-        string[] supportedFiles = FilterFilesForSelectedTiles(
-            Directory
-                .EnumerateFiles(scanTarget.SearchRootPath, "*.*", scanTarget.SearchOption)
-                .Where(IsSupportedFile)
-                .OrderBy(path => path, StringComparer.OrdinalIgnoreCase),
-            selectedTileIds);
+        IEnumerable<string> discoveredFiles = Directory
+            .EnumerateFiles(scanTarget.SearchRootPath, "*.*", scanTarget.SearchOption)
+            .Where(IsSupportedFile)
+            .OrderBy(path => path, StringComparer.OrdinalIgnoreCase);
+        IEnumerable<string> themeFilteredFiles = FilterFilesByFeatureTypes(discoveredFiles, scanTarget, selectedFeatureTypes);
+        string[] supportedFiles = FilterFilesForSelectedTiles(themeFilteredFiles, scanTarget, selectedTileIds);
         string cacheKey = PlateauScanSessionCache.BuildPlateauKey(
             folderPath,
             scanTarget.SearchRootPath,
             scanTarget.IsRecursivePackageScan,
-            supportedFiles);
+            supportedFiles,
+            selectedTileIds,
+            selectedFeatureTypes);
         if (PlateauScanSessionCache.TryGetPlateau(cacheKey, out PlateauFolderScanResult? cachedResult) && cachedResult is not null)
         {
-            reportProgress?.Invoke(new PlateauScanProgress(PlateauScanPhase.Completed, supportedFiles.Length, supportedFiles.Length, string.Empty));
+            reportProgress?.Invoke(new PlateauScanProgress(PlateauScanPhase.Completed, cachedResult.SupportedFilePaths.Count, cachedResult.SupportedFilePaths.Count, string.Empty));
             return CreateCachedResult(cachedResult);
         }
 
         reportProgress?.Invoke(new PlateauScanProgress(PlateauScanPhase.Parsing, 0, supportedFiles.Length, string.Empty));
 
-        IndexedParseResult[] parseResults = new IndexedParseResult[supportedFiles.Length];
+        IndexedParseResult?[] parseResults = new IndexedParseResult?[supportedFiles.Length];
         int processedFileCount = 0;
         object progressLock = new object();
         ParallelOptions parallelOptions = new ParallelOptions
@@ -69,7 +107,23 @@ public sealed class PlateauFolderScanService
             MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount - 1)
         };
 
-        Parallel.For(0, supportedFiles.Length, parallelOptions, index =>
+        // A tran file may supply roads, sidewalks or both. Inspect selected children
+        // before deciding whether their parent has any work left to do.
+        var selected = new HashSet<string>((selectedTileIds ?? Array.Empty<string>())
+            .Where(id => !string.IsNullOrWhiteSpace(id)).Select(id => id.Trim()), StringComparer.Ordinal);
+        var deferred = new Dictionary<int, (string Tile, string? Theme)>();
+        if (selected.Count > 0)
+        {
+            for (int i = 0; i < supportedFiles.Length; i++)
+            {
+                string? tile = PlateauSchemaHelper.TryExtractTileIdFromPath(supportedFiles[i]);
+                if (tile is null || tile.Length != 6 || selected.Contains(tile)) continue;
+                string? theme = TryExtractThemeFromPath(supportedFiles[i], scanTarget.SearchRootPath, scanTarget.IsRecursivePackageScan);
+                if (theme is null || theme == "tran") deferred.Add(i, (tile, theme));
+            }
+        }
+
+        void Parse(int index, HashSet<PlateauFeatureType>? needed)
         {
             string filePath = supportedFiles[index];
             PlateauCityModel? model = null;
@@ -89,7 +143,10 @@ public sealed class PlateauFolderScanService
             }
             finally
             {
-                parseResults[index] = new IndexedParseResult(model, warning);
+                if (needed is null || model is null || model.Features.Any(feature => needed.Contains(feature.FeatureType)))
+                {
+                    parseResults[index] = new IndexedParseResult(model, warning);
+                }
                 int processed = Interlocked.Increment(ref processedFileCount);
                 if (reportProgress is not null)
                 {
@@ -99,11 +156,48 @@ public sealed class PlateauFolderScanService
                     }
                 }
             }
+        }
+
+        Parallel.For(0, supportedFiles.Length, parallelOptions, index =>
+        {
+            if (!deferred.ContainsKey(index)) Parse(index, null);
         });
 
-        for (int index = 0; index < parseResults.Length; index++)
+        if (deferred.Count != 0)
         {
-            IndexedParseResult parseResult = parseResults[index];
+            var requested = selectedFeatureTypes is { Count: > 0 }
+                ? selectedFeatureTypes
+                : (PlateauFeatureType[])Enum.GetValues(typeof(PlateauFeatureType));
+            var covered = new Dictionary<string, HashSet<PlateauFeatureType>>(StringComparer.Ordinal);
+            foreach (string child in selected.Where(tile => tile.Length > 6))
+            {
+                covered.Add(child, new HashSet<PlateauFeatureType>());
+            }
+
+            foreach (IndexedParseResult? parsed in parseResults)
+            {
+                if (parsed?.Model is not PlateauCityModel model) continue;
+                foreach (PlateauContextFeature feature in model.Features)
+                {
+                    string tile = string.IsNullOrEmpty(feature.TileId) ? model.FileTileId ?? string.Empty : feature.TileId;
+                    if (covered.TryGetValue(tile, out var kinds)) kinds.Add(feature.FeatureType);
+                }
+            }
+
+            Parallel.ForEach(deferred, parallelOptions, entry =>
+            {
+                var (parent, theme) = entry.Value;
+                var needed = new HashSet<PlateauFeatureType>(requested.Where(type =>
+                    (theme is null || type == PlateauFeatureType.Road || type == PlateauFeatureType.Sidewalk)
+                    && covered.Any(pair => pair.Key.StartsWith(parent, StringComparison.Ordinal) && !pair.Value.Contains(type))));
+                if (needed.Count > 0) Parse(entry.Key, needed);
+            });
+        }
+
+        supportedFiles = supportedFiles.Where((_, index) => parseResults[index] is not null).ToArray();
+        foreach (IndexedParseResult? parseResult in parseResults)
+        {
+            if (parseResult is null) continue;
             if (parseResult.Model is not null)
             {
                 models.Add(parseResult.Model);
@@ -187,16 +281,23 @@ public sealed class PlateauFolderScanService
     }
 
     /// <summary>
-    /// Keeps only the files that fall <em>within</em> the selected tiles. Japan mesh codes are
-    /// hierarchical by prefix (tertiary <c>53393559</c> sits inside secondary <c>533935</c>), so a
-    /// file is kept when it is the selected tile itself or a finer child of it
-    /// (<c>fileTileId.StartsWith(selected)</c>). A file's coarser <em>parent</em> mesh is deliberately
-    /// NOT pulled in: those parents are the municipality-wide coverage layers (relief/DEM, land use)
-    /// whose secondary-mesh files run to hundreds of MB and millions of triangles — extruding them
-    /// for a few 1 km tiles is what hung the 3D import. Terrain/land use have their own import modes.
-    /// A <c>null</c>/empty selection keeps everything.
+    /// Keeps only the files that cover the selected tiles, evaluated independently per PLATEAU theme.
+    /// For a selected tile within a theme:
+    /// <list type="number">
+    /// <item>Exact tile matches (<c>fileTileId == selected</c>) are kept.</item>
+    /// <item>Otherwise, finer children (<c>fileTileId.StartsWith(selected)</c>) are kept.</item>
+    /// <item>Otherwise, when <c>selected</c> is finer than 6 digits, a covering 6-digit secondary parent
+    /// (<c>fileTileId.Length == 6 &amp;&amp; selected.StartsWith(fileTileId)</c>) is kept.</item>
+    /// </list>
+    /// This preserves 6-digit secondary-mesh themes (such as <c>tran</c>, <c>luse</c>, and <c>dem</c>)
+    /// for selected tertiary tiles without pulling in unrelated sibling children or duplicating a parent
+    /// when the theme already has finer files for that tile. Each file is returned at most once, in its
+    /// original deterministic discovery order. A <c>null</c>/empty selection keeps everything.
     /// </summary>
-    private static string[] FilterFilesForSelectedTiles(IEnumerable<string> files, IReadOnlyCollection<string>? selectedTileIds)
+    private static string[] FilterFilesForSelectedTiles(
+        IEnumerable<string> files,
+        ScanTarget scanTarget,
+        IReadOnlyCollection<string>? selectedTileIds)
     {
         if (selectedTileIds is null || selectedTileIds.Count == 0)
         {
@@ -213,28 +314,241 @@ public sealed class PlateauFolderScanService
             return files.ToArray();
         }
 
-        List<string> kept = new List<string>();
+        List<CandidateTileFile> candidates = new List<CandidateTileFile>();
+        int originalIndex = 0;
         foreach (string filePath in files)
         {
             string? fileTileId = PlateauSchemaHelper.TryExtractTileIdFromPath(filePath);
             if (string.IsNullOrWhiteSpace(fileTileId))
             {
+                originalIndex++;
                 continue;
             }
 
+            string? theme = TryExtractThemeFromPath(filePath, scanTarget.SearchRootPath, scanTarget.IsRecursivePackageScan);
+            candidates.Add(new CandidateTileFile(filePath, fileTileId!, theme, originalIndex));
+            originalIndex++;
+        }
+
+        Dictionary<int, string> keptByIndex = new Dictionary<int, string>();
+        Dictionary<string, List<CandidateTileFile>> knownThemeGroups = new Dictionary<string, List<CandidateTileFile>>(StringComparer.OrdinalIgnoreCase);
+        List<CandidateTileFile> mixedFiles = new List<CandidateTileFile>();
+
+        foreach (CandidateTileFile candidate in candidates)
+        {
+            if (candidate.Theme is null || (candidate.Theme == "tran" && candidate.TileId.Length == 6
+                && !selected.Contains(candidate.TileId)))
+            {
+                mixedFiles.Add(candidate);
+                continue;
+            }
+
+            if (!knownThemeGroups.TryGetValue(candidate.Theme, out List<CandidateTileFile>? group))
+            {
+                group = new List<CandidateTileFile>();
+                knownThemeGroups[candidate.Theme] = group;
+            }
+
+            group.Add(candidate);
+        }
+
+        foreach (List<CandidateTileFile> themeFiles in knownThemeGroups.Values)
+        {
             foreach (string selectedTileId in selected)
             {
-                // Keep the selected tile's own file and any finer child within it; skip coarser
-                // parent-mesh coverage files (DEM/land use) that span far beyond the selection.
-                if (fileTileId!.StartsWith(selectedTileId, StringComparison.Ordinal))
+                bool matchedExact = false;
+                foreach (CandidateTileFile candidate in themeFiles)
                 {
-                    kept.Add(filePath);
+                    if (string.Equals(candidate.TileId, selectedTileId, StringComparison.Ordinal))
+                    {
+                        keptByIndex[candidate.OriginalIndex] = candidate.FilePath;
+                        matchedExact = true;
+                    }
+                }
+
+                if (matchedExact)
+                {
+                    continue;
+                }
+
+                bool matchedFinerChild = false;
+                foreach (CandidateTileFile candidate in themeFiles)
+                {
+                    if (candidate.TileId.Length > selectedTileId.Length
+                        && candidate.TileId.StartsWith(selectedTileId, StringComparison.Ordinal))
+                    {
+                        keptByIndex[candidate.OriginalIndex] = candidate.FilePath;
+                        matchedFinerChild = true;
+                    }
+                }
+
+                if (matchedFinerChild)
+                {
+                    continue;
+                }
+
+                if (selectedTileId.Length > 6)
+                {
+                    foreach (CandidateTileFile candidate in themeFiles)
+                    {
+                        if (candidate.TileId.Length == 6
+                            && selectedTileId.StartsWith(candidate.TileId, StringComparison.Ordinal))
+                        {
+                            keptByIndex[candidate.OriginalIndex] = candidate.FilePath;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Untagged files and covering transportation meshes may contain several
+        // feature kinds. Keep them as candidates until we know child coverage.
+        foreach (CandidateTileFile candidate in mixedFiles)
+        {
+            foreach (string selectedTileId in selected)
+            {
+                bool isExactOrFiner = candidate.TileId.StartsWith(selectedTileId, StringComparison.Ordinal);
+                bool isCoveringSixDigitParent = selectedTileId.Length > 6
+                    && candidate.TileId.Length == 6
+                    && selectedTileId.StartsWith(candidate.TileId, StringComparison.Ordinal);
+                if (isExactOrFiner || isCoveringSixDigitParent)
+                {
+                    keptByIndex[candidate.OriginalIndex] = candidate.FilePath;
                     break;
                 }
             }
         }
 
-        return kept.ToArray();
+        return keptByIndex
+            .OrderBy(pair => pair.Key)
+            .Select(pair => pair.Value)
+            .ToArray();
+    }
+
+    private static IEnumerable<string> FilterFilesByFeatureTypes(
+        IEnumerable<string> files,
+        ScanTarget scanTarget,
+        IReadOnlyCollection<PlateauFeatureType>? selectedFeatureTypes)
+    {
+        if (selectedFeatureTypes is null || selectedFeatureTypes.Count == 0)
+        {
+            return files;
+        }
+
+        HashSet<string> allowedThemes = BuildAllowedThemes(selectedFeatureTypes);
+        if (allowedThemes.Count == 0)
+        {
+            return files;
+        }
+
+        List<string> filtered = new List<string>();
+        foreach (string filePath in files)
+        {
+            string? theme = TryExtractThemeFromPath(filePath, scanTarget.SearchRootPath, scanTarget.IsRecursivePackageScan);
+            if (theme is null || allowedThemes.Contains(theme))
+            {
+                filtered.Add(filePath);
+            }
+        }
+
+        return filtered;
+    }
+
+    private static HashSet<string> BuildAllowedThemes(IReadOnlyCollection<PlateauFeatureType> featureTypes)
+    {
+        HashSet<string> themes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (PlateauFeatureType featureType in featureTypes)
+        {
+            switch (featureType)
+            {
+                case PlateauFeatureType.Building:
+                    themes.Add("bldg");
+                    break;
+                case PlateauFeatureType.Bridge:
+                    themes.Add("brid");
+                    break;
+                case PlateauFeatureType.Road:
+                case PlateauFeatureType.Sidewalk:
+                    themes.Add("tran");
+                    break;
+                case PlateauFeatureType.Vegetation:
+                    themes.Add("veg");
+                    break;
+                case PlateauFeatureType.Relief:
+                    themes.Add("dem");
+                    break;
+                case PlateauFeatureType.LandUse:
+                    themes.Add("luse");
+                    break;
+            }
+        }
+
+        return themes;
+    }
+
+    internal static string? TryExtractThemeFromPath(string filePath, string searchRootPath, bool isRecursivePackageScan)
+    {
+        if (string.IsNullOrWhiteSpace(filePath))
+        {
+            return null;
+        }
+
+        if (isRecursivePackageScan && !string.IsNullOrWhiteSpace(searchRootPath))
+        {
+            try
+            {
+                string fullRoot = Path.GetFullPath(searchRootPath)
+                    .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                    + Path.DirectorySeparatorChar;
+                string fullFile = Path.GetFullPath(filePath);
+                if (fullFile.StartsWith(fullRoot, StringComparison.OrdinalIgnoreCase))
+                {
+                    string relative = fullFile.Substring(fullRoot.Length);
+                    int separatorIndex = relative.IndexOfAny(new[] { Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar });
+                    if (separatorIndex > 0)
+                    {
+                        string themeFolder = relative.Substring(0, separatorIndex).Trim();
+                        if (KnownThemeAliases.TryGetValue(themeFolder, out string? theme))
+                        {
+                            return theme;
+                        }
+                    }
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        string fileName = Path.GetFileNameWithoutExtension(filePath) ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(fileName))
+        {
+            return null;
+        }
+
+        string[] tokens = fileName.Split(new[] { '_', '-' }, StringSplitOptions.RemoveEmptyEntries);
+        string? tileId = PlateauSchemaHelper.TryExtractTileIdFromPath(filePath);
+        if (!string.IsNullOrWhiteSpace(tileId))
+        {
+            for (int index = 0; index < tokens.Length - 1; index++)
+            {
+                if (string.Equals(tokens[index], tileId, StringComparison.Ordinal)
+                    && KnownThemeAliases.TryGetValue(tokens[index + 1], out string? adjacentTheme))
+                {
+                    return adjacentTheme;
+                }
+            }
+        }
+
+        foreach (string token in tokens)
+        {
+            if (KnownThemeAliases.TryGetValue(token, out string? matchedTheme))
+            {
+                return matchedTheme;
+            }
+        }
+
+        return null;
     }
 
     private static PlateauFolderScanResult CreateCachedResult(PlateauFolderScanResult cachedResult)
@@ -292,6 +606,25 @@ public sealed class PlateauFolderScanService
         public SearchOption SearchOption { get; }
 
         public bool IsRecursivePackageScan { get; }
+    }
+
+    private sealed class CandidateTileFile
+    {
+        public CandidateTileFile(string filePath, string tileId, string? theme, int originalIndex)
+        {
+            FilePath = filePath;
+            TileId = tileId;
+            Theme = theme;
+            OriginalIndex = originalIndex;
+        }
+
+        public string FilePath { get; }
+
+        public string TileId { get; }
+
+        public string? Theme { get; }
+
+        public int OriginalIndex { get; }
     }
 
     private sealed class IndexedParseResult

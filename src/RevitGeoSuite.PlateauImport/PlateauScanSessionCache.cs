@@ -41,14 +41,18 @@ internal static class PlateauScanSessionCache
         string folderPath,
         string searchRootPath,
         bool isRecursivePackageScan,
-        IReadOnlyCollection<string> supportedFiles)
+        IReadOnlyCollection<string> supportedFiles,
+        IEnumerable<string>? selectedTileIds = null,
+        IEnumerable<PlateauFeatureType>? selectedFeatureTypes = null)
     {
         List<string> parts = new List<string>
         {
             "plateau",
             NormalizePath(folderPath),
             NormalizePath(searchRootPath),
-            isRecursivePackageScan ? "recursive" : "top-level"
+            isRecursivePackageScan ? "recursive" : "top-level",
+            BuildNormalizedValueList(selectedTileIds),
+            BuildNormalizedValueList(selectedFeatureTypes?.Select(type => type.ToString()))
         };
         AppendFileSignatures(parts, supportedFiles);
         return HashParts(parts);

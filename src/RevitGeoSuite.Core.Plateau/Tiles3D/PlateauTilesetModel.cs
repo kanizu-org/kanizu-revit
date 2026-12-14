@@ -10,7 +10,15 @@ namespace RevitGeoSuite.Core.Plateau.Tiles3D;
 public sealed class PlateauTilesetModel
 {
     public PlateauTilesetModel(string sourceUrl, string typeEn, string? lod, bool? texture, string? areaCode, IReadOnlyList<PlateauTilesetFeature> features)
+        : this(sourceUrl, typeEn, lod, texture, areaCode, features, selectedMeshIds: null)
     {
+    }
+
+    public PlateauTilesetModel(
+        string sourceUrl, string typeEn, string? lod, bool? texture, string? areaCode,
+        IReadOnlyList<PlateauTilesetFeature> features, IReadOnlyCollection<string>? selectedMeshIds)
+    {
+        SelectedMeshIds = selectedMeshIds is null ? null : new List<string>(selectedMeshIds).AsReadOnly();
         SourceUrl = sourceUrl;
         TypeEn = typeEn;
         Lod = lod;
@@ -25,6 +33,9 @@ public sealed class PlateauTilesetModel
     public bool? Texture { get; }
     public string? AreaCode { get; }
     public IReadOnlyList<PlateauTilesetFeature> Features { get; }
+
+    /// <summary>Explicit import scope. Null denotes an unrestricted dataset. A building can extend outside this set.</summary>
+    public IReadOnlyCollection<string>? SelectedMeshIds { get; }
 }
 
 /// <summary>One feature (typically one building) with all its triangles already in project CRS.</summary>
