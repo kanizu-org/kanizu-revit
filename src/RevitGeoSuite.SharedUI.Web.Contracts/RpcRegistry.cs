@@ -35,6 +35,7 @@ using RevitGeoSuite.SharedUI.Web.Contracts;
 [assembly: RpcMethod("shellImport.apply", typeof(ShellImportPlanRequest), typeof(ShellImportApplyResponse))]
 [assembly: RpcMethod("bootstrapSync.inspect", typeof(BootstrapSyncRequest), typeof(BootstrapSyncInspectResponse))]
 [assembly: RpcMethod("bootstrapSync.run", typeof(BootstrapSyncRequest), typeof(BootstrapSyncRunResponse))]
+[assembly: RpcMethod("project.getSnapshot", typeof(ProjectSnapshotRequest), typeof(ProjectSnapshotResponse))]
 [assembly: RpcMethod("plateau.areaLocation", typeof(PlateauAreaLocationRequest), typeof(PlateauAreaLocationResponse))]
 [assembly: RpcMethod("plateau.onlineCatalog", typeof(PlateauOnlineCatalogRequest), typeof(JobStarted))]
 [assembly: RpcMethod("plateau.onlineGrids", typeof(PlateauOnlineGridsRequest), typeof(JobStarted))]
@@ -102,6 +103,7 @@ using RevitGeoSuite.SharedUI.Web.Contracts;
 [assembly: RpcMethod("gisNetwork.show", typeof(GisNetworkShowRequest), typeof(GisNetworkResponse))]
 
 [assembly: RpcEvent("document.changed", typeof(DocumentChangedEvent))]
+[assembly: RpcEvent("project.changed", typeof(ProjectChangedEvent))]
 [assembly: RpcEvent("navigate", typeof(NavigateEvent))]
 [assembly: RpcEvent("job.progress", typeof(JobProgress))]
 [assembly: RpcEvent("job.completed", typeof(JobCompleted))]

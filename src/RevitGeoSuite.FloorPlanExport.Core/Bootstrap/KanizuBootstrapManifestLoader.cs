@@ -106,7 +106,7 @@ public static class KanizuBootstrapManifestLoader
         }
 
         string fullManifestPath = Path.GetFullPath(manifestPath.Trim());
-        if (!File.Exists(fullManifestPath))
+        if (!BootstrapInputSnapshot.FileExists(fullManifestPath))
         {
             throw new FileNotFoundException(
                 $"Kanizu bootstrap manifest not found at '{fullManifestPath}'.",
@@ -116,7 +116,7 @@ public static class KanizuBootstrapManifestLoader
         string bootstrapDirectory = Path.GetDirectoryName(fullManifestPath)
             ?? throw new InvalidOperationException($"Could not determine parent directory for '{fullManifestPath}'.");
 
-        string json = File.ReadAllText(fullManifestPath, Encoding.UTF8);
+        string json = BootstrapInputSnapshot.ReadAllText(fullManifestPath);
         return ParseAndValidate(json, bootstrapDirectory, fullManifestPath, checkFilesExist: true);
     }
 
@@ -629,7 +629,7 @@ public static class KanizuBootstrapManifestLoader
         try
         {
             string fullPath = ResolveSafeRelativePath(bootstrapDirectory, relativePath, fieldName);
-            bool exists = !checkFilesExist || File.Exists(fullPath);
+            bool exists = !checkFilesExist || BootstrapInputSnapshot.FileExists(fullPath);
             if (checkFilesExist && !exists)
             {
                 warnings.Add($"Optional bootstrap file '{relativePath}' ({fieldName}) was not found at '{fullPath}' and will be skipped.");

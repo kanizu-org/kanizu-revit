@@ -1264,7 +1264,7 @@ public static class KanizuBootstrapHandoverPreflight
                 $"Declared enabled handover '{fieldName}' ({expectedSchema}) has a blank path.");
         }
 
-        if (!file.Exists || !File.Exists(file.FullPath))
+        if (!file.Exists || !BootstrapInputSnapshot.FileExists(file.FullPath))
         {
             throw new KanizuBootstrapPreflightException(
                 "BS-HO-MISSING",
@@ -1274,7 +1274,7 @@ public static class KanizuBootstrapHandoverPreflight
         string json;
         try
         {
-            json = File.ReadAllText(file.FullPath, Encoding.UTF8);
+            json = BootstrapInputSnapshot.ReadAllText(file.FullPath);
         }
         catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
         {

@@ -172,6 +172,22 @@ public class WebRpcBridgeTests
     }
 
     [Fact]
+    public async Task DispatchRequest_SendsTheCodeOfACodedFailureWithItsText()
+    {
+        var bridge = new WebRpcBridge();
+        bridge.RegisterHandler(new CodedFailureHandler());
+
+        var request = new RpcEnvelope { Kind = "req", Id = "coded-1", Method = "coded" };
+
+        string responseJson = await bridge.DispatchRequestAsync(JsonConvert.SerializeObject(request));
+        var response = JsonConvert.DeserializeObject<RpcEnvelope>(responseJson);
+
+        Assert.NotNull(response?.Error);
+        Assert.Equal("BOOTSTRAP_REVIEW_STALE", response!.Error!.Code);
+        Assert.Equal("Review it again.", response.Error.Message);
+    }
+
+    [Fact]
     public async Task DispatchRequest_SerializesEnvelopeInCamelCase()
     {
         // The frontend reads envelope.kind/id/method/payload (camelCase). PascalCase output would be
@@ -311,6 +327,14 @@ public class WebRpcBridgeTests
             await Task.Yield();
             return $"{payload}-async";
         }
+    }
+
+    private class CodedFailureHandler : IRpcHandler
+    {
+        public string Method => "coded";
+
+        public Task<object?> HandleAsync(object? payload) =>
+            throw new RpcFailureException("BOOTSTRAP_REVIEW_STALE", "Review it again.");
     }
 
     private class ThrowingHandler : IRpcHandler

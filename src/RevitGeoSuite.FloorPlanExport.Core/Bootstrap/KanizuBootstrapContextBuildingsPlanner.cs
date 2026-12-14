@@ -148,12 +148,12 @@ public static class KanizuBootstrapContextBuildingsPlanner
             return CreateEmptyPlan(BootstrapContextBuildingsAction.SkipDisabled, existingElementId);
         }
 
-        if (string.IsNullOrWhiteSpace(siteMapGeoJsonPath) || !File.Exists(siteMapGeoJsonPath))
+        if (string.IsNullOrWhiteSpace(siteMapGeoJsonPath) || !BootstrapInputSnapshot.FileExists(siteMapGeoJsonPath))
         {
             return CreateEmptyPlan(BootstrapContextBuildingsAction.SkipEmpty, existingElementId);
         }
 
-        string json = File.ReadAllText(siteMapGeoJsonPath, Encoding.UTF8);
+        string json = BootstrapInputSnapshot.ReadAllText(siteMapGeoJsonPath);
         return PlanFromGeoJson(
             json,
             anchorEastingMeters,

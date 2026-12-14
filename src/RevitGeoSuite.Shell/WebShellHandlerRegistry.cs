@@ -17,6 +17,7 @@ internal static class WebShellHandlerRegistry
         bridge.RegisterHandler(new GeoreferenceGetAvailableCrsHandler());
         bridge.RegisterHandler(new MeshGetOverlayHandler());
         bridge.RegisterHandler(new ReadinessGetStatusHandler());
+        bridge.RegisterHandler(new ProjectGetSnapshotHandler());
         bridge.RegisterHandler(new GeoreferenceGetCurrentStateHandler());
         bridge.RegisterHandler(new GeoreferenceGetCrsOriginHandler());
         bridge.RegisterHandler(new GeoreferenceGetGridCandidatesHandler());

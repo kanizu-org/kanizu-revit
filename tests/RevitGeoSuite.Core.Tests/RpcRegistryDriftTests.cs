@@ -422,9 +422,9 @@ public sealed class RpcRegistryDriftTests
         Assert.Equal(
             new[]
             {
-                "anchorRevision", "contextBuildings3D", "coordinateAction", "dxfOutputDirectory",
+                "anchorRevision", "contextBuildings3D", "coordinateAction", "documentId", "dxfOutputDirectory",
                 "floorGdbDxfs", "legacyFilesForCleanup", "levels", "modelId", "northReference",
-                "orderedSteps", "projectEpsg", "shellImportAction", "siteMapDxf", "stationId",
+                "orderedSteps", "planId", "projectEpsg", "revision", "shellImportAction", "siteMapDxf", "stationId",
                 "stationName", "stationNameJa", "stationUuid", "verticalDatumEpsg",
                 "verticalImportAction", "warnings",
             },
@@ -433,6 +433,39 @@ public sealed class RpcRegistryDriftTests
         // The WebView bridge preserves explicit nulls for missing project metadata.
         Assert.Equal(JTokenType.Null, bootstrapInspectJson["anchorRevision"]!.Type);
         Assert.Equal(JTokenType.Null, bootstrapInspectJson["stationNameJa"]!.Type);
+        // 5b. The inspect handler's anonymous response carries the review binding under the same names.
+        string bootstrapHandlersText = File.ReadAllText(TestPaths.GetRepoPath(
+            Path.Combine("src", "RevitGeoSuite.Shell", "Handlers", "BootstrapSyncHandlers.cs")));
+        foreach (string reviewKey in new[] { "planId", "documentId", "revision" })
+        {
+            Assert.Matches(@"\b" + reviewKey + @"\s*=\s*issued\.Reviewed\.", bootstrapHandlersText);
+        }
+
+        // 5c. Review binding on the request, and the project snapshot with nulls kept for unavailable data.
+        JObject reviewedRunJson = JObject.Parse(JsonConvert.SerializeObject(new BootstrapSyncRequest
+        {
+            PlanId = "p1",
+            DocumentId = "d1",
+            Revision = 7,
+        }, wireSettings));
+        Assert.Equal("p1", reviewedRunJson.Value<string>("planId"));
+        Assert.Equal("d1", reviewedRunJson.Value<string>("documentId"));
+        Assert.Equal(7L, reviewedRunJson.Value<long>("revision"));
+
+        JObject emptySnapshotJson = JObject.Parse(JsonConvert.SerializeObject(new ProjectSnapshotResponse { Revision = 3 }, wireSettings));
+        Assert.Equal(
+            new[]
+            {
+                "crsEpsg", "documentId", "lastOutcome", "modelId", "revision", "state", "station",
+                "templateStatus", "title", "verticalDatumEpsg",
+            },
+            emptySnapshotJson.Properties().Select(p => p.Name).OrderBy(n => n, StringComparer.Ordinal).ToArray());
+        Assert.Equal("none", emptySnapshotJson.Value<string>("state"));
+        Assert.Equal(JTokenType.Null, emptySnapshotJson["documentId"]!.Type);
+        Assert.Equal(JTokenType.Null, emptySnapshotJson["lastOutcome"]!.Type);
+
+        JObject changedJson = JObject.Parse(JsonConvert.SerializeObject(new ProjectChangedEvent { DocumentId = "d1", Revision = 4 }, wireSettings));
+        Assert.Equal(new[] { "documentId", "revision" }, changedJson.Properties().Select(p => p.Name).OrderBy(n => n, StringComparer.Ordinal).ToArray());
 
         // 6. BootstrapSyncRunResponse properties stay in exact 1-to-1 sync with KanizuBootstrapSyncResult
         string coordinatorText = File.ReadAllText(TestPaths.GetRepoPath(

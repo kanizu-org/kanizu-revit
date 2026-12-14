@@ -235,12 +235,12 @@ public static class KanizuBootstrapDxfPlanner
         }
 
         string fullPath = Path.GetFullPath(geoJsonPath.Trim());
-        if (!File.Exists(fullPath))
+        if (!BootstrapInputSnapshot.FileExists(fullPath))
         {
             throw new FileNotFoundException($"GeoJSON file not found at '{fullPath}'.", fullPath);
         }
 
-        string content = File.ReadAllText(fullPath, Encoding.UTF8);
+        string content = BootstrapInputSnapshot.ReadAllText(fullPath);
         return PlanFromGeoJson(content, kind, pointCrosshairHalfLengthMeters);
     }
 

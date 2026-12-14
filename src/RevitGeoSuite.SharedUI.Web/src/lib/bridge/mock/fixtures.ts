@@ -14,6 +14,7 @@ import type {
   MeshOverlayResponse,
   PreviewInitialStateResponse,
   PreviewViewPayload,
+  ProjectSnapshotResponse,
   ReadinessStatusResponse,
   Tiles3DExportOptionsResponse
 } from '../contracts.generated'
@@ -51,6 +52,20 @@ export function currentState(scenario: MockScenario): GeoreferenceCurrentStateRe
     storedOriginLongitude: existing ? 139.7671 : undefined,
     siteLatitudeDegrees: 35.6812,
     siteLongitudeDegrees: 139.7671
+  }
+}
+
+export function projectSnapshot(scenario: MockScenario): ProjectSnapshotResponse {
+  const state = currentState(scenario)
+  return {
+    state: 'active',
+    documentId: state.documentId,
+    revision: 1,
+    title: state.documentTitle,
+    modelId: scenario === 'existing' ? 'mock-model-tokyo-station' : undefined,
+    crsEpsg: state.storedCrsEpsgCode,
+    verticalDatumEpsg: scenario === 'existing' ? 6695 : undefined,
+    templateStatus: scenario === 'existing' ? 'current' : 'notSetUp'
   }
 }
 
@@ -700,6 +715,7 @@ export function responses(scenario: MockScenario): Record<string, unknown | ((pa
   return {
     ...gisStandard(scenario),
     'georeference.getCurrentState': currentState(scenario),
+    'project.getSnapshot': projectSnapshot(scenario),
     'georeference.getAvailableCrs': {
       groups: [{ region: 'Japan', entries: [{ epsgCode: 6677, name: 'JGD2011 / Japan Plane Rectangular CS IX', areaSummary: 'Tokyo' }] }]
     },

@@ -148,10 +148,17 @@ public sealed class KanizuBootstrapExternalDxfStage : IDisposable
                 // Read the original through a handle verified to be the checked file, and back up exactly those bytes.
                 byte[] original = KanizuBootstrapFileIdentity.ReadVerified(normalizedTarget, preWriteIdentity.Value, expectedSha256: null);
                 preWriteSha256 = KanizuBootstrapFileIdentity.ComputeSha256(original);
+
+                // A reviewed sync overwrites only the destination the user reviewed.
+                BootstrapInputSnapshot.EnsureOutputAsReviewed(normalizedTarget, preWriteSha256);
                 PinBackupDirectory();
                 backupPath = Path.Combine(_backupRootDirectory, Guid.NewGuid().ToString("N") + ".bak");
                 KanizuBootstrapFileIdentity.EnsureNoLinkedSegments(backupPath, "DXF backup file");
                 backupIdentity = KanizuBootstrapFileIdentity.WriteNew(backupPath, original);
+            }
+            else
+            {
+                BootstrapInputSnapshot.EnsureOutputAsReviewed(normalizedTarget, currentSha256: null);
             }
 
             entry = new BackupEntry(normalizedTarget, targetDir!, preWriteIdentity.HasValue, backupPath, backupIdentity, preWriteIdentity, preWriteSha256);
