@@ -56,13 +56,13 @@ public sealed class PlateauFolderScanServiceTests
         PlateauFolderScanResult result = new PlateauFolderScanService(new CityGmlParser()).ScanFolder(fixtureFolder);
 
         Assert.Equal(fixtureFolder, result.FolderPath);
-        Assert.EndsWith("\\udx", result.SearchRootPath, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(Path.Combine(fixtureFolder, "udx"), result.SearchRootPath, ignoreCase: true);
         Assert.True(result.IsRecursivePackageScan);
         Assert.Equal(5, result.SupportedFilePaths.Count);
         Assert.Equal(5, result.CityModels.Count);
         Assert.Equal(6, result.CityModels.SelectMany(model => model.Features).Count());
-        Assert.Contains(result.SupportedFilePaths, path => path.IndexOf("udx\\bldg\\53394536_bldg_sample.gml", StringComparison.OrdinalIgnoreCase) >= 0);
-        Assert.Contains(result.SupportedFilePaths, path => path.IndexOf("udx\\brid\\54394536_brid_sample.gml", StringComparison.OrdinalIgnoreCase) >= 0);
+        Assert.Contains(Path.Combine(result.SearchRootPath, "bldg", "53394536_bldg_sample.gml"), result.SupportedFilePaths, StringComparer.OrdinalIgnoreCase);
+        Assert.Contains(Path.Combine(result.SearchRootPath, "brid", "54394536_brid_sample.gml"), result.SupportedFilePaths, StringComparer.OrdinalIgnoreCase);
         Assert.DoesNotContain(result.SupportedFilePaths, path => path.IndexOf("metadata", StringComparison.OrdinalIgnoreCase) >= 0);
     }
 

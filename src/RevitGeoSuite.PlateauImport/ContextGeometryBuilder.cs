@@ -3,7 +3,9 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using NetTopologySuite.Algorithm.Locate;
 using NetTopologySuite.Geometries;
+using NetTopologySuite.Triangulate.Polygon;
 using RevitGeoSuite.Core.Coordinates;
 using RevitGeoSuite.Core.Mesh;
 using RevitGeoSuite.Core.Plateau.Dem;
@@ -18,6 +20,8 @@ public sealed class ContextGeometryBuilder
     private const double MetersToFeet = 1.0 / 0.3048d;
     private const double BridgePlanAreaEpsilon = 1e-6d;
     private const double BridgeMinorComponentAreaRatio = 0.05d;
+    private const double MinimumUsableBuildingHeightMeters = 0.01d;
+    private const double DegenerateTrianglePlanAreaTwice = 1e-12d;
     private readonly ICoordinateTransformer coordinateTransformer;
 
     public ContextGeometryBuilder(ICoordinateTransformer? coordinateTransformer = null)
@@ -63,11 +67,33 @@ public sealed class ContextGeometryBuilder
         List<ResolvedContextFeature> resolvedFeatures = ResolveFeatures(scanResult);
         HashSet<PlateauFeatureType> selectedTypes = CreateSelectedTypeSet(resolvedFeatures, selectedFeatureTypes);
         HashSet<string> selectedTiles = CreateSelectedTileSet(resolvedFeatures, selectedTileIds);
+        Dictionary<PlateauFeatureType, HashSet<string>> tilesByFeatureType = BuildTilesByFeatureType(resolvedFeatures);
         Dictionary<PlateauCityModel, TransformStrategy> transformStrategies = CreateTransformStrategies(scanResult.CityModels, referenceContext);
         Geometry? landUseClipRegion = BuildLandUseClipRegion(selectedTiles, referenceContext);
 
         List<ContextShapePlan> shapes = new List<ContextShapePlan>(resolvedFeatures.Count);
         List<string> warnings = new List<string>(scanResult.WarningMessages);
+        var skipped = new List<(string TileId, PlateauFeatureType Type)>();
+        // A rejected ring has no usable coordinates. Protect every selected child
+        // that depends on its parent for that kind, keeping other tiles independent.
+        foreach (PlateauCityModel model in scanResult.CityModels)
+        {
+            string tile = model.FileTileId ?? Path.GetFileNameWithoutExtension(model.SourcePath) ?? string.Empty;
+            if (!IsTileSelected(tile, selectedTiles)) continue;
+            foreach (var kind in model.RejectedFeatureTypes)
+            {
+                if (!selectedTypes.Contains(kind)) continue;
+                var affected = IsParentFallbackTile(tile, selectedTiles)
+                    ? GetUncoveredSelectedChildren(tile, kind, selectedTiles, tilesByFeatureType)
+                    : new[] { tile };
+                foreach (string id in affected)
+                {
+                    skipped.Add((id, kind));
+                    warnings.Add($"Kept existing {kind} in tile {id} because a source feature has no usable geometry.");
+                }
+            }
+        }
+        ParentFallbackScope parentScope = new ParentFallbackScope(this, referenceContext, skipped);
         int sourceFeatureCount = 0;
         int preparedSurfaceCount = 0;
         int preparedTriangleCount = 0;
@@ -75,7 +101,7 @@ public sealed class ContextGeometryBuilder
         DemSampler? reliefSampler = null;
         if (geometryImportMode == PlateauGeometryImportMode.LightweightMassOnRelief)
         {
-            reliefSampler = TryBuildReliefSampler(resolvedFeatures, selectedTypes, selectedTiles, transformStrategies, referenceContext, warnings);
+            reliefSampler = TryBuildReliefSampler(resolvedFeatures, selectedTypes, selectedTiles, tilesByFeatureType, transformStrategies, referenceContext, warnings);
         }
 
         foreach (ResolvedContextFeature resolvedFeature in resolvedFeatures)
@@ -88,22 +114,59 @@ public sealed class ContextGeometryBuilder
                 continue;
             }
 
+            // A 6-digit parent file stands in for the selected 8-digit children that have no file of
+            // their own for this type. Everything it yields belongs to one of those children.
+            IReadOnlyList<string>? uncoveredChildren = null;
+            if (IsParentFallbackTile(tileId, selectedTiles))
+            {
+                uncoveredChildren = GetUncoveredSelectedChildren(tileId, feature.FeatureType, selectedTiles, tilesByFeatureType);
+                if (uncoveredChildren.Count == 0)
+                {
+                    continue;
+                }
+            }
+
             sourceFeatureCount++;
             TransformStrategy transformStrategy = transformStrategies[cityModel];
             if (geometryImportMode == PlateauGeometryImportMode.DetailedDirectShape)
             {
-                if (TryBuildDetailedShape(feature, cityModel.SourcePath, transformStrategy, referenceContext, tileId, warnings, out ContextShapePlan? shape))
+                if (uncoveredChildren is not null)
+                {
+                    foreach (ContextShapePlan childShape in BuildParentFallbackDetailedShapes(feature, cityModel.SourcePath, transformStrategy, referenceContext, tileId, uncoveredChildren, parentScope, warnings))
+                    {
+                        shapes.Add(childShape);
+                        preparedSurfaceCount += childShape.SurfaceCount;
+                        preparedTriangleCount += childShape.Triangles.Count;
+                    }
+
+                    continue;
+                }
+
+                if (TryBuildDetailedShape(feature, cityModel.SourcePath, transformStrategy, referenceContext, tileId, warnings, null, out ContextShapePlan? shape))
                 {
                     shapes.Add(shape!);
                     preparedSurfaceCount += shape!.SurfaceCount;
                     preparedTriangleCount += shape.Triangles.Count;
                 }
 
+                if (shape is null || shape.SurfaceCount < feature.GeometrySurfaces.Count)
+                {
+                    skipped.Add((tileId, feature.FeatureType));
+                }
+
                 continue;
             }
 
             if (feature.FeatureType == PlateauFeatureType.Bridge
-                && TryBuildBridgeFootprintShapes(feature, cityModel, transformStrategy, referenceContext, tileId, warnings, out IReadOnlyCollection<ContextShapePlan> bridgeShapes))
+                && TryBuildBridgeFootprintShapes(
+                    feature,
+                    cityModel,
+                    transformStrategy,
+                    referenceContext,
+                    tileId,
+                    uncoveredChildren is null ? null : footprint => parentScope.ResolveOwner(RepresentativePoint(footprint), uncoveredChildren, feature.FeatureType),
+                    warnings,
+                    out IReadOnlyCollection<ContextShapePlan> bridgeShapes))
             {
                 shapes.AddRange(bridgeShapes);
                 continue;
@@ -112,6 +175,7 @@ public sealed class ContextGeometryBuilder
             PlateauCoordinate3D[] ring = NormalizeRing(feature.ExteriorRing);
             if (ring.Length < 3)
             {
+                RecordFailedFeature(feature, transformStrategy, tileId, uncoveredChildren, parentScope, skipped);
                 continue;
             }
 
@@ -121,12 +185,60 @@ public sealed class ContextGeometryBuilder
                 transformedRing[index] = TransformPoint(ring[index], transformStrategy);
             }
 
-            IReadOnlyList<PlateauCoordinate3D[]> clippedRings = ShouldClipToTileGrid(feature.FeatureType)
-                ? ClipLandUseRing(transformedRing, landUseClipRegion)
-                : new[] { transformedRing };
-            if (clippedRings.Count == 0)
+            List<PlateauCoordinate3D[]> transformedInteriorRings = TransformInteriorRings(
+                feature.InteriorRings,
+                transformStrategy);
+
+            List<(string TileId, ClippedFootprintPart Part)> placedParts = new List<(string TileId, ClippedFootprintPart Part)>();
+            if (uncoveredChildren is not null)
             {
-                continue;
+                if (ShouldClipParentMeshFeature(feature.FeatureType))
+                {
+                    Geometry? polygon = TryBuildNtsPolygon(new GeometryFactory(), transformedRing, transformedInteriorRings);
+                    if (polygon is null || polygon.IsEmpty)
+                    {
+                        RecordFailedFeature(feature, transformStrategy, tileId, uncoveredChildren, parentScope, skipped);
+                        continue;
+                    }
+
+                    foreach (ChildClipRegion region in parentScope.Regions(uncoveredChildren, feature.FeatureType))
+                    {
+                        if (!TryIntersectParts(polygon, region.Region, transformedRing, out List<ClippedFootprintPart> childParts))
+                        {
+                            parentScope.Protect(region.TileId, feature.FeatureType);
+                            continue;
+                        }
+
+                        placedParts.AddRange(childParts.Select(part => (region.TileId, part)));
+                    }
+                }
+                else
+                {
+                    string? owner = parentScope.ResolveOwner(RepresentativePoint(transformedRing), uncoveredChildren, feature.FeatureType);
+                    if (owner is not null)
+                    {
+                        placedParts.Add((owner, new ClippedFootprintPart(transformedRing, transformedInteriorRings)));
+                    }
+                }
+
+                // Parts outside every uncovered child belong to other meshes: excluded, not skipped.
+                if (placedParts.Count == 0)
+                {
+                    continue;
+                }
+            }
+            else
+            {
+                IReadOnlyList<ClippedFootprintPart> clippedParts = ShouldClipToTileGrid(feature.FeatureType)
+                    ? ClipPolygonRings(transformedRing, transformedInteriorRings, landUseClipRegion)
+                    : new[] { new ClippedFootprintPart(transformedRing, transformedInteriorRings) };
+                if (clippedParts.Count == 0)
+                {
+                    skipped.Add((tileId, feature.FeatureType));
+                    continue;
+                }
+
+                placedParts.AddRange(clippedParts.Select(part => (tileId, part)));
             }
 
             (double minimumHeightMeters, double defaultHeightMeters) = GetHeightParameters(feature.FeatureType);
@@ -164,17 +276,21 @@ public sealed class ContextGeometryBuilder
             }
 
             int clippedPartIndex = 0;
-            foreach (PlateauCoordinate3D[] partRing in clippedRings)
+            foreach ((string partTileId, ClippedFootprintPart part) in placedParts)
             {
                 clippedPartIndex++;
+                PlateauCoordinate3D[] partRing = part.ExteriorRing;
                 (double XFeet, double YFeet)[] footprintPointsFeet = new (double XFeet, double YFeet)[partRing.Length];
                 for (int index = 0; index < partRing.Length; index++)
                 {
                     footprintPointsFeet[index] = ToLocalFeet(partRing[index], referenceContext);
                 }
 
+                IReadOnlyCollection<IReadOnlyCollection<(double XFeet, double YFeet)>> interiorFootprintRingsFeet =
+                    ConvertInteriorRingsToLocalFeet(part.InteriorRings, referenceContext);
+
                 string sourceFeatureId = string.IsNullOrWhiteSpace(feature.Id) ? Guid.NewGuid().ToString("N") : feature.Id;
-                if (clippedRings.Count > 1)
+                if (placedParts.Count > 1)
                 {
                     sourceFeatureId = string.Concat(sourceFeatureId, ":part", clippedPartIndex.ToString(CultureInfo.InvariantCulture));
                 }
@@ -184,10 +300,11 @@ public sealed class ContextGeometryBuilder
                     DisplayName = string.IsNullOrWhiteSpace(feature.Name) ? feature.Id : feature.Name,
                     SourceFeatureId = sourceFeatureId,
                     FeatureType = feature.FeatureType,
-                    TileId = tileId,
+                    TileId = partTileId,
                     SourceFilePath = cityModel.SourcePath,
                     GeometryMode = PlateauGeometryImportMode.LightweightExtrusion,
                     FootprintPointsFeet = footprintPointsFeet,
+                    InteriorFootprintRingsFeet = interiorFootprintRingsFeet,
                     BaseElevationFeet = ToLocalElevationFeet(baseElevationMeters, referenceContext),
                     HeightFeet = heightMeters * MetersToFeet,
                     ClassCode = feature.ClassCode,
@@ -206,6 +323,8 @@ public sealed class ContextGeometryBuilder
             SelectedTileIds = selectedTiles.OrderBy(tileId => tileId, StringComparer.Ordinal).ToArray(),
             Shapes = shapes,
             WarningMessages = warnings,
+            IncompleteScan = scanResult.WarningMessages.Count > 0,
+            SkippedFeatures = skipped,
             SourceFeatureCount = sourceFeatureCount,
             PreparedSurfaceCount = preparedSurfaceCount,
             PreparedTriangleCount = preparedTriangleCount
@@ -231,9 +350,10 @@ public sealed class ContextGeometryBuilder
 
         List<ResolvedContextFeature> resolvedFeatures = ResolveFeatures(scanResult);
         HashSet<string> selectedTiles = CreateSelectedTileSet(resolvedFeatures, selectedTileIds);
+        Dictionary<PlateauFeatureType, HashSet<string>> tilesByFeatureType = BuildTilesByFeatureType(resolvedFeatures);
         Dictionary<PlateauCityModel, TransformStrategy> transformStrategies = CreateTransformStrategies(scanResult.CityModels, referenceContext);
         HashSet<PlateauFeatureType> reliefOnly = new HashSet<PlateauFeatureType> { PlateauFeatureType.Relief };
-        return TryBuildReliefSampler(resolvedFeatures, reliefOnly, selectedTiles, transformStrategies, referenceContext, warnings);
+        return TryBuildReliefSampler(resolvedFeatures, reliefOnly, selectedTiles, tilesByFeatureType, transformStrategies, referenceContext, warnings);
     }
 
     private const int MaxReliefTriangles = 10_000_000;
@@ -301,11 +421,14 @@ public sealed class ContextGeometryBuilder
         IReadOnlyList<ResolvedContextFeature> resolvedFeatures,
         ISet<PlateauFeatureType> selectedTypes,
         ISet<string> selectedTiles,
+        IReadOnlyDictionary<PlateauFeatureType, HashSet<string>> tilesByFeatureType,
         IReadOnlyDictionary<PlateauCityModel, TransformStrategy> transformStrategies,
         PlateauImportReferenceContext referenceContext,
         ICollection<string> warnings)
     {
-        (double MinX, double MinY, double MaxX, double MaxY)? clipBounds = ComputeSelectedTileBounds(selectedTiles, referenceContext);
+        (double MinX, double MinY, double MaxX, double MaxY)? defaultClipBounds = ComputeSelectedTileBounds(selectedTiles, referenceContext);
+        List<(string TileId, PlateauFeatureType Type)> unbuildableRegions = new List<(string TileId, PlateauFeatureType Type)>();
+        ParentFallbackScope parentScope = new ParentFallbackScope(this, referenceContext, unbuildableRegions);
 
         int totalCount = 0;
         foreach (ResolvedContextFeature resolvedFeature in resolvedFeatures)
@@ -313,6 +436,11 @@ public sealed class ContextGeometryBuilder
             PlateauContextFeature feature = resolvedFeature.Feature;
             if (feature.FeatureType != PlateauFeatureType.Relief) continue;
             if (!selectedTypes.Contains(feature.FeatureType) || !IsTileSelected(resolvedFeature.TileId, selectedTiles)) continue;
+            if (IsParentFallbackTile(resolvedFeature.TileId, selectedTiles)
+                && GetUncoveredSelectedChildren(resolvedFeature.TileId, PlateauFeatureType.Relief, selectedTiles, tilesByFeatureType).Count == 0)
+            {
+                continue;
+            }
 
             foreach (PlateauGeometrySurface surface in feature.GeometrySurfaces)
             {
@@ -333,13 +461,32 @@ public sealed class ContextGeometryBuilder
         List<(Vector3d A, Vector3d B, Vector3d C)> triangles = new List<(Vector3d, Vector3d, Vector3d)>(capacity);
         int emitted = 0;
         int skippedOutside = 0;
+        int failedClips = 0;
         int cursor = 0;
+        List<(Point3 A, Point3 B, Point3 C)> clippedTriangles = new List<(Point3 A, Point3 B, Point3 C)>();
 
         foreach (ResolvedContextFeature resolvedFeature in resolvedFeatures)
         {
             PlateauContextFeature feature = resolvedFeature.Feature;
             if (feature.FeatureType != PlateauFeatureType.Relief) continue;
             if (!selectedTypes.Contains(feature.FeatureType) || !IsTileSelected(resolvedFeature.TileId, selectedTiles)) continue;
+
+            // Parent relief is clipped to each uncovered child, so it never overlaps a child's own DEM.
+            IReadOnlyList<ChildClipRegion>? childRegions = null;
+            if (IsParentFallbackTile(resolvedFeature.TileId, selectedTiles))
+            {
+                IReadOnlyList<string> uncoveredChildren = GetUncoveredSelectedChildren(
+                    resolvedFeature.TileId,
+                    PlateauFeatureType.Relief,
+                    selectedTiles,
+                    tilesByFeatureType);
+                if (uncoveredChildren.Count == 0)
+                {
+                    continue;
+                }
+
+                childRegions = parentScope.Regions(uncoveredChildren, PlateauFeatureType.Relief);
+            }
 
             TransformStrategy transformStrategy = transformStrategies[resolvedFeature.CityModel];
             foreach (PlateauGeometrySurface surface in feature.GeometrySurfaces)
@@ -356,12 +503,44 @@ public sealed class ContextGeometryBuilder
 
                 for (int i = 1; i < transformed.Length - 1; i++)
                 {
-                    if (clipBounds.HasValue)
+                    if (childRegions is not null)
+                    {
+                        if (cursor++ % stride != 0)
+                        {
+                            continue;
+                        }
+
+                        int before = triangles.Count;
+                        foreach (ChildClipRegion region in childRegions)
+                        {
+                            clippedTriangles.Clear();
+                            if (!TryClipTriangle(ToPoint3(transformed[0]), ToPoint3(transformed[i]), ToPoint3(transformed[i + 1]), region, clippedTriangles))
+                            {
+                                failedClips++;
+                                continue;
+                            }
+
+                            foreach ((Point3 a, Point3 b, Point3 c) in clippedTriangles)
+                            {
+                                triangles.Add((ToVector3d(a), ToVector3d(b), ToVector3d(c)));
+                            }
+                        }
+
+                        emitted += triangles.Count - before;
+                        if (triangles.Count == before)
+                        {
+                            skippedOutside++;
+                        }
+
+                        continue;
+                    }
+
+                    if (defaultClipBounds.HasValue)
                     {
                         double cx = (transformed[0].X + transformed[i].X + transformed[i + 1].X) / 3.0;
                         double cy = (transformed[0].Y + transformed[i].Y + transformed[i + 1].Y) / 3.0;
-                        if (cx < clipBounds.Value.MinX || cx > clipBounds.Value.MaxX ||
-                            cy < clipBounds.Value.MinY || cy > clipBounds.Value.MaxY)
+                        if (cx < defaultClipBounds.Value.MinX || cx > defaultClipBounds.Value.MaxX ||
+                            cy < defaultClipBounds.Value.MinY || cy > defaultClipBounds.Value.MaxY)
                         {
                             skippedOutside++;
                             continue;
@@ -376,6 +555,22 @@ public sealed class ContextGeometryBuilder
                     cursor++;
                 }
             }
+        }
+
+        foreach (string tileId in unbuildableRegions.Select(region => region.TileId).Distinct(StringComparer.Ordinal))
+        {
+            warnings.Add(string.Format(
+                CultureInfo.InvariantCulture,
+                "Could not compute the extent of mesh {0}; its parent-mesh relief was not used.",
+                tileId));
+        }
+
+        if (failedClips > 0)
+        {
+            warnings.Add(string.Format(
+                CultureInfo.InvariantCulture,
+                "Could not clip {0:N0} parent-mesh relief triangles to their selected mesh; they were left out.",
+                failedClips));
         }
 
         if (stride > 1)
@@ -411,6 +606,7 @@ public sealed class ContextGeometryBuilder
         TransformStrategy transformStrategy,
         PlateauImportReferenceContext referenceContext,
         string tileId,
+        Func<Geometry, string?>? resolveParentOwner,
         ICollection<string> warnings,
         out IReadOnlyCollection<ContextShapePlan> shapes)
     {
@@ -438,7 +634,8 @@ public sealed class ContextGeometryBuilder
                 transformedRing[index] = TransformPoint(ring[index], transformStrategy);
             }
 
-            Geometry? polygon = CreateBridgeSurfacePolygon(geometryFactory, transformedRing);
+            List<PlateauCoordinate3D[]> transformedInteriors = TransformInteriorRings(surface.InteriorRings, transformStrategy);
+            Geometry? polygon = CreateBridgeSurfacePolygon(geometryFactory, transformedRing, transformedInteriors);
             if (polygon is null || polygon.IsEmpty)
             {
                 continue;
@@ -472,6 +669,18 @@ public sealed class ContextGeometryBuilder
         }
 
         footprintPolygons.Sort(CompareBridgeFootprintPolygons);
+
+        // A bridge from a parent mesh stays whole and belongs to the child that holds its largest deck.
+        if (resolveParentOwner is not null)
+        {
+            string? owner = resolveParentOwner(footprintPolygons[0]);
+            if (owner is null)
+            {
+                return true;
+            }
+
+            tileId = owner;
+        }
         double largestArea = footprintPolygons[0].Area;
         List<Polygon> selectedPolygons = new List<Polygon>(footprintPolygons.Count);
         for (int index = 0; index < footprintPolygons.Count; index++)
@@ -513,6 +722,9 @@ public sealed class ContextGeometryBuilder
                 continue;
             }
 
+            IReadOnlyCollection<IReadOnlyCollection<(double XFeet, double YFeet)>> interiorFootprintRingsFeet =
+                BuildInteriorFootprintRingsFeet(polygon, referenceContext);
+
             string sourceFeatureId = string.IsNullOrWhiteSpace(feature.Id) ? Guid.NewGuid().ToString("N") : feature.Id;
             string displayName = string.IsNullOrWhiteSpace(feature.Name) ? sourceFeatureId : feature.Name;
             if (needsSuffix)
@@ -530,6 +742,7 @@ public sealed class ContextGeometryBuilder
                 SourceFilePath = cityModel.SourcePath,
                 GeometryMode = PlateauGeometryImportMode.LightweightExtrusion,
                 FootprintPointsFeet = footprintPointsFeet,
+                InteriorFootprintRingsFeet = interiorFootprintRingsFeet,
                 BaseElevationFeet = ToLocalElevationFeet(baseElevationMeters, referenceContext),
                 HeightFeet = heightMeters * MetersToFeet,
                 ClassCode = feature.ClassCode,
@@ -548,13 +761,16 @@ public sealed class ContextGeometryBuilder
         PlateauImportReferenceContext referenceContext,
         string tileId,
         ICollection<string> warnings,
+        List<int>? triangleSurfaceOrdinals,
         out ContextShapePlan? shape)
     {
         shape = null;
         List<ContextShapeTriangle> triangles = new List<ContextShapeTriangle>();
         int importedSurfaceCount = 0;
+        int surfaceOrdinal = -1;
         foreach (PlateauGeometrySurface surface in feature.GeometrySurfaces)
         {
+            surfaceOrdinal++;
             PlateauCoordinate3D[] normalizedRing = NormalizeRing(surface.ExteriorRing);
             if (normalizedRing.Length < 3)
             {
@@ -607,6 +823,7 @@ public sealed class ContextGeometryBuilder
             }
 
             triangles.AddRange(surfaceTriangles);
+            triangleSurfaceOrdinals?.AddRange(Enumerable.Repeat(surfaceOrdinal, surfaceTriangles.Count));
             importedSurfaceCount++;
         }
 
@@ -666,16 +883,27 @@ public sealed class ContextGeometryBuilder
                 baseElevationMeters = buildingFeature.BaseElevationMeters.Value;
             }
 
-            if (buildingFeature.TopElevationMeters.HasValue)
-            {
-                topElevationMeters = Math.Max(buildingFeature.TopElevationMeters.Value, baseElevationMeters);
-            }
+            // Ring relief is not a roof. Without an observed top, defer to measuredHeight.
+            topElevationMeters = buildingFeature.TopElevationMeters ?? baseElevationMeters;
         }
 
-        double heightMeters = Math.Max(minimumHeightMeters, topElevationMeters - baseElevationMeters);
-        if (heightMeters <= minimumHeightMeters)
+        double derivedHeightMeters = Math.Max(0d, topElevationMeters - baseElevationMeters);
+        if (feature.FeatureType == PlateauFeatureType.Building)
         {
-            heightMeters = defaultHeightMeters;
+            if (derivedHeightMeters > MinimumUsableBuildingHeightMeters)
+            {
+                return (baseElevationMeters, derivedHeightMeters);
+            }
+
+            if (feature is PlateauBuildingFeature measuredBuilding
+                && measuredBuilding.MeasuredHeightMeters.HasValue
+                && !double.IsNaN(measuredBuilding.MeasuredHeightMeters.Value)
+                && !double.IsInfinity(measuredBuilding.MeasuredHeightMeters.Value)
+                && measuredBuilding.MeasuredHeightMeters.Value > MinimumUsableBuildingHeightMeters)
+            {
+                return (baseElevationMeters, measuredBuilding.MeasuredHeightMeters.Value);
+            }
+
             if (feature is PlateauBuildingFeature)
             {
                 warnings.Add(string.Format(
@@ -685,6 +913,14 @@ public sealed class ContextGeometryBuilder
                     string.IsNullOrWhiteSpace(feature.Name) ? feature.Id : feature.Name,
                     Path.GetFileName(cityModel.SourcePath)));
             }
+
+            return (baseElevationMeters, defaultHeightMeters);
+        }
+
+        double heightMeters = Math.Max(minimumHeightMeters, derivedHeightMeters);
+        if (heightMeters <= minimumHeightMeters)
+        {
+            heightMeters = defaultHeightMeters;
         }
 
         return (baseElevationMeters, heightMeters);
@@ -942,39 +1178,111 @@ public sealed class ContextGeometryBuilder
         return featureType == PlateauFeatureType.LandUse || featureType == PlateauFeatureType.Relief;
     }
 
-    private static IReadOnlyList<PlateauCoordinate3D[]> ClipLandUseRing(
+    private static bool ShouldClipParentMeshFeature(PlateauFeatureType featureType)
+    {
+        return featureType == PlateauFeatureType.LandUse
+            || featureType == PlateauFeatureType.Relief
+            || featureType == PlateauFeatureType.Road
+            || featureType == PlateauFeatureType.Sidewalk;
+    }
+
+    private List<PlateauCoordinate3D[]> TransformInteriorRings(
+        IReadOnlyCollection<IReadOnlyCollection<PlateauCoordinate3D>> interiorRings,
+        TransformStrategy transformStrategy)
+    {
+        List<PlateauCoordinate3D[]> transformed = new List<PlateauCoordinate3D[]>();
+        if (interiorRings is null || interiorRings.Count == 0)
+        {
+            return transformed;
+        }
+
+        foreach (IReadOnlyCollection<PlateauCoordinate3D> interiorRing in interiorRings)
+        {
+            PlateauCoordinate3D[] normalized = NormalizeRing(interiorRing);
+            if (normalized.Length < 3)
+            {
+                continue;
+            }
+
+            PlateauCoordinate3D[] transformedRing = new PlateauCoordinate3D[normalized.Length];
+            for (int index = 0; index < normalized.Length; index++)
+            {
+                transformedRing[index] = TransformPoint(normalized[index], transformStrategy);
+            }
+
+            transformed.Add(transformedRing);
+        }
+
+        return transformed;
+    }
+
+    private static IReadOnlyCollection<IReadOnlyCollection<(double XFeet, double YFeet)>> ConvertInteriorRingsToLocalFeet(
+        IReadOnlyList<PlateauCoordinate3D[]> interiorRings,
+        PlateauImportReferenceContext referenceContext)
+    {
+        if (interiorRings.Count == 0)
+        {
+            return Array.Empty<IReadOnlyCollection<(double XFeet, double YFeet)>>();
+        }
+
+        List<IReadOnlyCollection<(double XFeet, double YFeet)>> localRings =
+            new List<IReadOnlyCollection<(double XFeet, double YFeet)>>(interiorRings.Count);
+        foreach (PlateauCoordinate3D[] ring in interiorRings)
+        {
+            if (ring.Length < 3)
+            {
+                continue;
+            }
+
+            (double XFeet, double YFeet)[] pointsFeet = new (double XFeet, double YFeet)[ring.Length];
+            for (int index = 0; index < ring.Length; index++)
+            {
+                pointsFeet[index] = ToLocalFeet(ring[index], referenceContext);
+            }
+
+            localRings.Add(pointsFeet);
+        }
+
+        return localRings.Count == 0
+            ? Array.Empty<IReadOnlyCollection<(double XFeet, double YFeet)>>()
+            : localRings.ToArray();
+    }
+
+    private static IReadOnlyList<ClippedFootprintPart> ClipPolygonRings(
         PlateauCoordinate3D[] transformedRing,
+        IReadOnlyList<PlateauCoordinate3D[]> transformedInteriorRings,
         Geometry? clipRegion)
     {
         if (clipRegion is null || clipRegion.IsEmpty)
         {
-            return new[] { transformedRing };
+            return new[] { new ClippedFootprintPart(transformedRing, transformedInteriorRings) };
         }
 
-        GeometryFactory geometryFactory = clipRegion.Factory;
-        Coordinate[] ringCoords = new Coordinate[transformedRing.Length + 1];
-        for (int index = 0; index < transformedRing.Length; index++)
+        Geometry? polygon = TryBuildNtsPolygon(clipRegion.Factory, transformedRing, transformedInteriorRings);
+        if (polygon is null
+            || polygon.IsEmpty
+            || !TryIntersectParts(polygon, clipRegion, transformedRing, out List<ClippedFootprintPart> parts))
         {
-            ringCoords[index] = new Coordinate(transformedRing[index].X, transformedRing[index].Y);
+            return Array.Empty<ClippedFootprintPart>();
         }
-        ringCoords[transformedRing.Length] = new Coordinate(transformedRing[0].X, transformedRing[0].Y);
 
-        Polygon polygon;
-        try
+        return parts;
+    }
+
+    /// <summary>
+    /// Intersects a footprint with a clip region. Returns false only when the overlay itself fails;
+    /// an empty <paramref name="parts"/> means the footprint lies outside the region.
+    /// </summary>
+    private static bool TryIntersectParts(
+        Geometry polygon,
+        Geometry clipRegion,
+        PlateauCoordinate3D[] sourceRing,
+        out List<ClippedFootprintPart> parts)
+    {
+        parts = new List<ClippedFootprintPart>();
+        if (!polygon.EnvelopeInternal.Intersects(clipRegion.EnvelopeInternal))
         {
-            LinearRing shell = geometryFactory.CreateLinearRing(ringCoords);
-            polygon = geometryFactory.CreatePolygon(shell);
-            if (!polygon.IsValid)
-            {
-                if (polygon.Buffer(0d) is Polygon repaired)
-                {
-                    polygon = repaired;
-                }
-            }
-        }
-        catch (Exception ex) when (ex is ArgumentException || ex is TopologyException)
-        {
-            return Array.Empty<PlateauCoordinate3D[]>();
+            return true;
         }
 
         Geometry intersection;
@@ -984,54 +1292,251 @@ public sealed class ContextGeometryBuilder
         }
         catch (Exception ex) when (ex is TopologyException || ex is ArgumentException || ex is InvalidOperationException)
         {
-            return Array.Empty<PlateauCoordinate3D[]>();
+            return false;
         }
 
-        if (intersection.IsEmpty)
-        {
-            return Array.Empty<PlateauCoordinate3D[]>();
-        }
-
-        List<PlateauCoordinate3D[]> rings = new List<PlateauCoordinate3D[]>();
-        ExtractRings(intersection, transformedRing, rings);
-        return rings;
+        ExtractClippedParts(intersection, sourceRing, parts);
+        return true;
     }
 
-    private static void ExtractRings(Geometry geometry, PlateauCoordinate3D[] sourceRing, List<PlateauCoordinate3D[]> rings)
+    private static Geometry? TryBuildNtsPolygon(
+        GeometryFactory geometryFactory,
+        PlateauCoordinate3D[] exteriorRing,
+        IReadOnlyList<PlateauCoordinate3D[]>? interiorRings)
     {
-        if (geometry.IsEmpty)
+        LinearRing? shell = CreateNtsLinearRing(geometryFactory, exteriorRing);
+        if (shell is null)
         {
-            return;
+            return null;
         }
 
-        if (geometry is Polygon polygon)
+        List<LinearRing> holes = new List<LinearRing>();
+        if (interiorRings is not null)
+        {
+            foreach (PlateauCoordinate3D[] interiorRing in interiorRings)
+            {
+                LinearRing? hole = CreateNtsLinearRing(geometryFactory, interiorRing);
+                if (hole is not null)
+                {
+                    holes.Add(hole);
+                }
+            }
+        }
+
+        Polygon polygon;
+        try
+        {
+            polygon = holes.Count > 0
+                ? geometryFactory.CreatePolygon(shell, holes.ToArray())
+                : geometryFactory.CreatePolygon(shell);
+        }
+        catch (Exception ex) when (ex is ArgumentException || ex is TopologyException)
+        {
+            try
+            {
+                polygon = geometryFactory.CreatePolygon(shell);
+            }
+            catch (Exception fallbackEx) when (fallbackEx is ArgumentException || fallbackEx is TopologyException)
+            {
+                return null;
+            }
+        }
+
+        if (polygon.IsValid)
+        {
+            return polygon;
+        }
+
+        try
+        {
+            Geometry repaired = polygon.Buffer(0d);
+            return repaired.IsEmpty ? null : repaired;
+        }
+        catch (Exception ex) when (ex is ArgumentException || ex is TopologyException)
+        {
+            return null;
+        }
+    }
+
+    private static LinearRing? CreateNtsLinearRing(GeometryFactory geometryFactory, PlateauCoordinate3D[] ring)
+    {
+        if (ring.Length < 3)
+        {
+            return null;
+        }
+
+        List<Coordinate> coordinates = new List<Coordinate>(ring.Length + 1);
+        for (int index = 0; index < ring.Length; index++)
+        {
+            Coordinate coordinate = new Coordinate(ring[index].X, ring[index].Y);
+            if (coordinates.Count == 0 || !SameCoordinate(coordinates[coordinates.Count - 1], coordinate))
+            {
+                coordinates.Add(coordinate);
+            }
+        }
+
+        while (coordinates.Count > 1 && SameCoordinate(coordinates[0], coordinates[coordinates.Count - 1]))
+        {
+            coordinates.RemoveAt(coordinates.Count - 1);
+        }
+
+        if (coordinates.Count < 3)
+        {
+            return null;
+        }
+
+        coordinates.Add(new Coordinate(coordinates[0]));
+        try
+        {
+            return geometryFactory.CreateLinearRing(coordinates.ToArray());
+        }
+        catch (Exception ex) when (ex is ArgumentException || ex is TopologyException)
+        {
+            return null;
+        }
+    }
+
+    private static void ExtractClippedParts(Geometry geometry, PlateauCoordinate3D[] sourceRing, List<ClippedFootprintPart> parts)
+    {
+        double averageZ = 0d;
+        for (int i = 0; i < sourceRing.Length; i++)
+        {
+            averageZ += sourceRing[i].Z;
+        }
+        averageZ /= Math.Max(1, sourceRing.Length);
+
+        foreach (Polygon polygon in CollectAreaPolygons(geometry))
         {
             if (polygon.ExteriorRing is null || polygon.ExteriorRing.NumPoints < 4)
             {
-                return;
+                continue;
             }
 
-            double averageZ = 0d;
-            for (int i = 0; i < sourceRing.Length; i++)
+            PlateauCoordinate3D[]? exterior = BuildOpenRingFromLineString(polygon.ExteriorRing, averageZ);
+            if (exterior is null)
             {
-                averageZ += sourceRing[i].Z;
+                continue;
             }
-            averageZ /= sourceRing.Length;
 
-            Coordinate[] coords = polygon.ExteriorRing.Coordinates;
-            PlateauCoordinate3D[] ring = new PlateauCoordinate3D[coords.Length];
-            for (int index = 0; index < coords.Length; index++)
+            List<PlateauCoordinate3D[]> interiors = new List<PlateauCoordinate3D[]>(polygon.NumInteriorRings);
+            for (int holeIndex = 0; holeIndex < polygon.NumInteriorRings; holeIndex++)
             {
-                ring[index] = new PlateauCoordinate3D(coords[index].X, coords[index].Y, averageZ);
+                PlateauCoordinate3D[]? hole = BuildOpenRingFromLineString(polygon.GetInteriorRingN(holeIndex), averageZ);
+                if (hole is not null)
+                {
+                    interiors.Add(hole);
+                }
             }
-            rings.Add(ring);
-            return;
+
+            parts.Add(new ClippedFootprintPart(exterior, interiors));
         }
+    }
 
-        for (int index = 0; index < geometry.NumGeometries; index++)
+    /// <summary>
+    /// Returns the polygons with area in <paramref name="geometry"/>, descending only into geometry
+    /// collections. Points and lines (whose GetGeometryN(0) is themselves) and degenerate polygons
+    /// are dropped.
+    /// </summary>
+    internal static List<Polygon> CollectAreaPolygons(Geometry geometry)
+    {
+        List<Polygon> polygons = new List<Polygon>();
+        Stack<Geometry> pending = new Stack<Geometry>();
+        pending.Push(geometry);
+        while (pending.Count > 0)
         {
-            ExtractRings(geometry.GetGeometryN(index), sourceRing, rings);
+            Geometry current = pending.Pop();
+            if (current is Polygon polygon)
+            {
+                if (!polygon.IsEmpty && polygon.Area > 0d)
+                {
+                    polygons.Add(polygon);
+                }
+            }
+            else if (current is GeometryCollection collection)
+            {
+                for (int index = collection.NumGeometries - 1; index >= 0; index--)
+                {
+                    pending.Push(collection.GetGeometryN(index));
+                }
+            }
         }
+
+        return polygons;
+    }
+
+    private static PlateauCoordinate3D[]? BuildOpenRingFromLineString(LineString lineString, double z)
+    {
+        Coordinate[] coords = lineString.Coordinates;
+        int count = coords.Length;
+        if (count > 1 && SameCoordinate(coords[0], coords[count - 1]))
+        {
+            count--;
+        }
+
+        if (count < 3)
+        {
+            return null;
+        }
+
+        PlateauCoordinate3D[] ring = new PlateauCoordinate3D[count];
+        for (int index = 0; index < count; index++)
+        {
+            ring[index] = new PlateauCoordinate3D(coords[index].X, coords[index].Y, z);
+        }
+
+        return ring;
+    }
+
+    private static Dictionary<PlateauFeatureType, HashSet<string>> BuildTilesByFeatureType(IReadOnlyCollection<ResolvedContextFeature> resolvedFeatures)
+    {
+        Dictionary<PlateauFeatureType, HashSet<string>> tilesByType = new Dictionary<PlateauFeatureType, HashSet<string>>();
+        foreach (ResolvedContextFeature resolved in resolvedFeatures)
+        {
+            if (!tilesByType.TryGetValue(resolved.Feature.FeatureType, out HashSet<string>? tiles))
+            {
+                tiles = new HashSet<string>(StringComparer.Ordinal);
+                tilesByType[resolved.Feature.FeatureType] = tiles;
+            }
+
+            tiles.Add(resolved.TileId);
+        }
+
+        return tilesByType;
+    }
+
+    private static bool IsParentFallbackTile(string tileId, ISet<string> selectedTileIds)
+    {
+        return tileId.Length == 6 && !selectedTileIds.Contains(tileId);
+    }
+
+    private static IReadOnlyList<string> GetUncoveredSelectedChildren(
+        string parentTileId,
+        PlateauFeatureType featureType,
+        ISet<string> selectedTileIds,
+        IReadOnlyDictionary<PlateauFeatureType, HashSet<string>> tilesByFeatureType)
+    {
+        tilesByFeatureType.TryGetValue(featureType, out HashSet<string>? availableTilesForType);
+        List<string> uncovered = new List<string>();
+        foreach (string selectedTileId in selectedTileIds)
+        {
+            if (selectedTileId.Length <= parentTileId.Length
+                || !selectedTileId.StartsWith(parentTileId, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            bool hasFinerCoverage = availableTilesForType is not null
+                && availableTilesForType.Any(availableTileId =>
+                    availableTileId.Length >= selectedTileId.Length
+                    && availableTileId.StartsWith(selectedTileId, StringComparison.Ordinal));
+            if (!hasFinerCoverage)
+            {
+                uncovered.Add(selectedTileId);
+            }
+        }
+
+        uncovered.Sort(StringComparer.Ordinal);
+        return uncovered;
     }
 
     private static HashSet<string> CreateSelectedTileSet(
@@ -1066,7 +1571,10 @@ public sealed class ContextGeometryBuilder
                 && selectedTileId.StartsWith(tileId, StringComparison.Ordinal));
         }
 
-        return false;
+        return selectedTileIds.Any(selectedTileId =>
+            selectedTileId.Length == 6
+            && tileId.Length > selectedTileId.Length
+            && tileId.StartsWith(selectedTileId, StringComparison.Ordinal));
     }
 
     private static (double XFeet, double YFeet) ToLocalFeet(PlateauCoordinate3D point, PlateauImportReferenceContext referenceContext)
@@ -1113,13 +1621,65 @@ public sealed class ContextGeometryBuilder
         return highest;
     }
 
-    private static Geometry? CreateBridgeSurfacePolygon(GeometryFactory geometryFactory, IReadOnlyList<PlateauCoordinate3D> ring)
+    private static Geometry? CreateBridgeSurfacePolygon(
+        GeometryFactory geometryFactory,
+        IReadOnlyList<PlateauCoordinate3D> ring,
+        IReadOnlyList<PlateauCoordinate3D[]>? interiorRings = null)
     {
         if (ring.Count < 3)
         {
             return null;
         }
 
+        LinearRing? shell = CreateBridgeLinearRing(geometryFactory, ring);
+        if (shell is null)
+        {
+            return null;
+        }
+
+        List<LinearRing> holes = new List<LinearRing>();
+        if (interiorRings is not null)
+        {
+            foreach (PlateauCoordinate3D[] interiorRing in interiorRings)
+            {
+                LinearRing? hole = CreateBridgeLinearRing(geometryFactory, interiorRing);
+                if (hole is not null)
+                {
+                    holes.Add(hole);
+                }
+            }
+        }
+
+        try
+        {
+            Polygon polygon;
+            try
+            {
+                polygon = holes.Count > 0
+                    ? geometryFactory.CreatePolygon(shell, holes.ToArray())
+                    : geometryFactory.CreatePolygon(shell);
+            }
+            catch (Exception ex) when (ex is TopologyException || ex is ArgumentException || ex is InvalidOperationException)
+            {
+                polygon = geometryFactory.CreatePolygon(shell);
+            }
+
+            if (polygon.IsEmpty || polygon.Area <= BridgePlanAreaEpsilon)
+            {
+                return null;
+            }
+
+            Geometry geometry = polygon.IsValid ? polygon : polygon.Buffer(0d);
+            return geometry.IsEmpty || geometry.Area <= BridgePlanAreaEpsilon ? null : geometry;
+        }
+        catch (Exception ex) when (ex is TopologyException || ex is ArgumentException || ex is InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
+    private static LinearRing? CreateBridgeLinearRing(GeometryFactory geometryFactory, IReadOnlyList<PlateauCoordinate3D> ring)
+    {
         List<Coordinate> coordinates = new List<Coordinate>(ring.Count + 1);
         for (int index = 0; index < ring.Count; index++)
         {
@@ -1143,16 +1703,9 @@ public sealed class ContextGeometryBuilder
         coordinates.Add(new Coordinate(coordinates[0]));
         try
         {
-            Polygon polygon = geometryFactory.CreatePolygon(geometryFactory.CreateLinearRing(coordinates.ToArray()));
-            if (polygon.IsEmpty || polygon.Area <= BridgePlanAreaEpsilon)
-            {
-                return null;
-            }
-
-            Geometry geometry = polygon.IsValid ? polygon : polygon.Buffer(0d);
-            return geometry.IsEmpty || geometry.Area <= BridgePlanAreaEpsilon ? null : geometry;
+            return geometryFactory.CreateLinearRing(coordinates.ToArray());
         }
-        catch (Exception ex) when (ex is TopologyException || ex is ArgumentException || ex is InvalidOperationException)
+        catch (Exception ex) when (ex is TopologyException || ex is ArgumentException)
         {
             return null;
         }
@@ -1160,31 +1713,17 @@ public sealed class ContextGeometryBuilder
 
     private static void AddPolygonalGeometries(Geometry geometry, ICollection<Geometry> polygons)
     {
-        if (geometry is Polygon polygon)
+        foreach (Polygon polygon in CollectAreaPolygons(geometry))
         {
             polygons.Add(polygon);
-            return;
-        }
-
-        for (int index = 0; index < geometry.NumGeometries; index++)
-        {
-            Geometry child = geometry.GetGeometryN(index);
-            AddPolygonalGeometries(child, polygons);
         }
     }
 
     private static void AddPolygons(Geometry geometry, ICollection<Polygon> polygons)
     {
-        if (geometry is Polygon polygon)
+        foreach (Polygon polygon in CollectAreaPolygons(geometry))
         {
             polygons.Add(polygon);
-            return;
-        }
-
-        for (int index = 0; index < geometry.NumGeometries; index++)
-        {
-            Geometry child = geometry.GetGeometryN(index);
-            AddPolygons(child, polygons);
         }
     }
 
@@ -1195,7 +1734,37 @@ public sealed class ContextGeometryBuilder
             return Array.Empty<(double XFeet, double YFeet)>();
         }
 
-        Coordinate[] coordinates = polygon.ExteriorRing.Coordinates;
+        return BuildRingPointsFeet(polygon.ExteriorRing, referenceContext);
+    }
+
+    private static IReadOnlyCollection<IReadOnlyCollection<(double XFeet, double YFeet)>> BuildInteriorFootprintRingsFeet(
+        Polygon polygon,
+        PlateauImportReferenceContext referenceContext)
+    {
+        if (polygon.NumInteriorRings == 0)
+        {
+            return Array.Empty<IReadOnlyCollection<(double XFeet, double YFeet)>>();
+        }
+
+        List<IReadOnlyCollection<(double XFeet, double YFeet)>> interiors =
+            new List<IReadOnlyCollection<(double XFeet, double YFeet)>>(polygon.NumInteriorRings);
+        for (int holeIndex = 0; holeIndex < polygon.NumInteriorRings; holeIndex++)
+        {
+            (double XFeet, double YFeet)[] holePoints = BuildRingPointsFeet(polygon.GetInteriorRingN(holeIndex), referenceContext);
+            if (holePoints.Length >= 3)
+            {
+                interiors.Add(holePoints);
+            }
+        }
+
+        return interiors.Count == 0
+            ? Array.Empty<IReadOnlyCollection<(double XFeet, double YFeet)>>()
+            : interiors.ToArray();
+    }
+
+    private static (double XFeet, double YFeet)[] BuildRingPointsFeet(LineString lineString, PlateauImportReferenceContext referenceContext)
+    {
+        Coordinate[] coordinates = lineString.Coordinates;
         int count = coordinates.Length;
         if (count > 1 && SameCoordinate(coordinates[0], coordinates[count - 1]))
         {
@@ -1319,6 +1888,506 @@ public sealed class ContextGeometryBuilder
             default:
                 return (3.0d, 10.0d);
         }
+    }
+
+    private void RecordFailedFeature(
+        PlateauContextFeature feature,
+        TransformStrategy transformStrategy,
+        string tileId,
+        IReadOnlyList<string>? uncoveredChildren,
+        ParentFallbackScope parentScope,
+        ICollection<(string TileId, PlateauFeatureType Type)> skipped)
+    {
+        if (uncoveredChildren is null)
+        {
+            skipped.Add((tileId, feature.FeatureType));
+        }
+        else
+        {
+            parentScope.ProtectTouched(FeatureExtent(feature, transformStrategy), uncoveredChildren, feature.FeatureType);
+        }
+    }
+
+    /// <summary>The plan extent of every source point of <paramref name="feature"/>, or null when none can be placed.</summary>
+    private Envelope? FeatureExtent(PlateauContextFeature feature, TransformStrategy transformStrategy)
+    {
+        Envelope extent = new Envelope();
+        try
+        {
+            IEnumerable<IReadOnlyCollection<PlateauCoordinate3D>> rings = new[] { feature.ExteriorRing }
+                .Concat((feature.GeometrySurfaces ?? Array.Empty<PlateauGeometrySurface>()).Select(surface => surface.ExteriorRing));
+            foreach (IReadOnlyCollection<PlateauCoordinate3D>? ring in rings)
+            {
+                if (ring is null)
+                {
+                    continue;
+                }
+
+                foreach (PlateauCoordinate3D point in ring)
+                {
+                    PlateauCoordinate3D transformed = TransformPoint(point, transformStrategy);
+                    extent.ExpandToInclude(transformed.X, transformed.Y);
+                }
+            }
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return null;
+        }
+
+        return extent.IsNull ? null : extent;
+    }
+
+    private IReadOnlyList<ContextShapePlan> BuildParentFallbackDetailedShapes(
+        PlateauContextFeature feature,
+        string sourcePath,
+        TransformStrategy transformStrategy,
+        PlateauImportReferenceContext referenceContext,
+        string parentTileId,
+        IReadOnlyList<string> uncoveredChildren,
+        ParentFallbackScope parentScope,
+        ICollection<string> warnings)
+    {
+        if (!ShouldClipParentMeshFeature(feature.FeatureType))
+        {
+            string? owner = parentScope.ResolveOwner(DetailedRepresentativePoint(feature, transformStrategy), uncoveredChildren, feature.FeatureType);
+            if (owner is null)
+            {
+                return Array.Empty<ContextShapePlan>();
+            }
+
+            bool built = TryBuildDetailedShape(feature, sourcePath, transformStrategy, referenceContext, owner, warnings, null, out ContextShapePlan? whole);
+            if (!built || whole!.SurfaceCount < feature.GeometrySurfaces.Count)
+            {
+                parentScope.Protect(owner, feature.FeatureType);
+            }
+
+            return built ? new[] { whole! } : Array.Empty<ContextShapePlan>();
+        }
+
+        // Most of a parent mesh lies in other children: skip it before triangulating.
+        Envelope? extent = FeatureExtent(feature, transformStrategy);
+        IReadOnlyList<ChildClipRegion> projectedRegions = parentScope.Regions(uncoveredChildren, feature.FeatureType);
+        if (extent is not null && !projectedRegions.Any(region => region.Envelope.Intersects(extent)))
+        {
+            return Array.Empty<ContextShapePlan>();
+        }
+
+        List<int> surfaceOrdinals = new List<int>();
+        if (!TryBuildDetailedShape(feature, sourcePath, transformStrategy, referenceContext, parentTileId, warnings, surfaceOrdinals, out ContextShapePlan? source))
+        {
+            parentScope.ProtectTouched(extent, uncoveredChildren, feature.FeatureType);
+            return Array.Empty<ContextShapePlan>();
+        }
+
+        if (source!.SurfaceCount < feature.GeometrySurfaces.Count)
+        {
+            // A surface that failed to triangulate is somewhere within the feature's extent.
+            parentScope.ProtectTouched(extent, uncoveredChildren, feature.FeatureType);
+        }
+
+        ContextShapeTriangle[] sourceTriangles = source.Triangles as ContextShapeTriangle[] ?? source.Triangles.ToArray();
+        List<ContextShapePlan> childShapes = new List<ContextShapePlan>();
+        List<(Point3 A, Point3 B, Point3 C)> clipped = new List<(Point3 A, Point3 B, Point3 C)>();
+        foreach (ChildClipRegion projectedRegion in projectedRegions)
+        {
+            ChildClipRegion region = projectedRegion.InLocalFeet(referenceContext);
+            List<ContextShapeTriangle> childTriangles = new List<ContextShapeTriangle>();
+            HashSet<int> childSurfaces = new HashSet<int>();
+            bool failed = false;
+            for (int index = 0; index < sourceTriangles.Length; index++)
+            {
+                ContextShapeTriangle triangle = sourceTriangles[index];
+                clipped.Clear();
+                if (!TryClipTriangle(ToPoint3(triangle.A), ToPoint3(triangle.B), ToPoint3(triangle.C), region, clipped))
+                {
+                    failed = true;
+                    break;
+                }
+
+                if (clipped.Count == 0)
+                {
+                    continue;
+                }
+
+                childSurfaces.Add(surfaceOrdinals[index]);
+                foreach ((Point3 a, Point3 b, Point3 c) in clipped)
+                {
+                    childTriangles.Add(new ContextShapeTriangle(ToShapePoint(a), ToShapePoint(b), ToShapePoint(c)));
+                }
+            }
+
+            if (failed)
+            {
+                parentScope.Protect(region.TileId, feature.FeatureType);
+                continue;
+            }
+
+            if (childTriangles.Count == 0)
+            {
+                continue;
+            }
+
+            childShapes.Add(new ContextShapePlan
+            {
+                DisplayName = source.DisplayName,
+                SourceFeatureId = source.SourceFeatureId,
+                FeatureType = source.FeatureType,
+                TileId = region.TileId,
+                SourceFilePath = source.SourceFilePath,
+                GeometryMode = PlateauGeometryImportMode.DetailedDirectShape,
+                SurfaceCount = childSurfaces.Count,
+                Triangles = childTriangles,
+                ClassCode = source.ClassCode,
+                ClassName = source.ClassName
+            });
+        }
+
+        if (childShapes.Count > 1)
+        {
+            for (int index = 0; index < childShapes.Count; index++)
+            {
+                childShapes[index].SourceFeatureId = string.Concat(source.SourceFeatureId, ":part", (index + 1).ToString(CultureInfo.InvariantCulture));
+            }
+        }
+
+        return childShapes;
+    }
+
+    private Coordinate? DetailedRepresentativePoint(PlateauContextFeature feature, TransformStrategy transformStrategy)
+    {
+        PlateauCoordinate3D[] ring = NormalizeRing(feature.ExteriorRing);
+        if (ring.Length >= 3)
+        {
+            return RepresentativePoint(ring.Select(point => TransformPoint(point, transformStrategy)).ToArray());
+        }
+
+        Envelope envelope = new Envelope();
+        foreach (PlateauGeometrySurface surface in feature.GeometrySurfaces)
+        {
+            foreach (PlateauCoordinate3D point in NormalizeRing(surface.ExteriorRing))
+            {
+                PlateauCoordinate3D transformed = TransformPoint(point, transformStrategy);
+                envelope.ExpandToInclude(transformed.X, transformed.Y);
+            }
+        }
+
+        return envelope.IsNull ? null : envelope.Centre;
+    }
+
+    private static Coordinate? RepresentativePoint(PlateauCoordinate3D[] transformedRing)
+    {
+        if (transformedRing.Length == 0)
+        {
+            return null;
+        }
+
+        Geometry? polygon = TryBuildNtsPolygon(new GeometryFactory(), transformedRing, null);
+        Coordinate? interior = polygon is null || polygon.IsEmpty ? null : RepresentativePoint(polygon);
+        if (interior is not null)
+        {
+            return interior;
+        }
+
+        double x = 0d;
+        double y = 0d;
+        foreach (PlateauCoordinate3D point in transformedRing)
+        {
+            x += point.X;
+            y += point.Y;
+        }
+
+        return new Coordinate(x / transformedRing.Length, y / transformedRing.Length);
+    }
+
+    private static Coordinate? RepresentativePoint(Geometry footprint)
+    {
+        try
+        {
+            Point point = footprint.InteriorPoint;
+            return point is null || point.IsEmpty ? null : point.Coordinate;
+        }
+        catch (Exception ex) when (ex is TopologyException || ex is ArgumentException || ex is InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Clips a planar triangle to a region, appending the pieces inside it with Z interpolated on the
+    /// triangle's own plane and its winding kept. Returns false only when the overlay fails.
+    /// </summary>
+    private static bool TryClipTriangle(Point3 a, Point3 b, Point3 c, ChildClipRegion region, List<(Point3 A, Point3 B, Point3 C)> output)
+    {
+        Envelope envelope = new Envelope(Math.Min(a.X, Math.Min(b.X, c.X)), Math.Max(a.X, Math.Max(b.X, c.X)), Math.Min(a.Y, Math.Min(b.Y, c.Y)), Math.Max(a.Y, Math.Max(b.Y, c.Y)));
+        if (!region.Envelope.Intersects(envelope))
+        {
+            return true;
+        }
+
+        if (region.Locate(a.X, a.Y) == Location.Interior
+            && region.Locate(b.X, b.Y) == Location.Interior
+            && region.Locate(c.X, c.Y) == Location.Interior)
+        {
+            output.Add((a, b, c));
+            return true;
+        }
+
+        double cross = ((b.X - a.X) * (c.Y - a.Y)) - ((c.X - a.X) * (b.Y - a.Y));
+        if (Math.Abs(cross) <= DegenerateTrianglePlanAreaTwice)
+        {
+            // A vertical face has no plan area to clip; it goes whole to the region holding its centroid.
+            if (region.Locate((a.X + b.X + c.X) / 3d, (a.Y + b.Y + c.Y) / 3d) == Location.Interior)
+            {
+                output.Add((a, b, c));
+            }
+
+            return true;
+        }
+
+        try
+        {
+            GeometryFactory factory = region.Region.Factory;
+            Coordinate start = new Coordinate(a.X, a.Y);
+            Polygon triangle = factory.CreatePolygon(new[] { start, new Coordinate(b.X, b.Y), new Coordinate(c.X, c.Y), new Coordinate(start) });
+            foreach (Polygon piece in CollectAreaPolygons(triangle.Intersection(region.Region)))
+            {
+                foreach (Polygon part in CollectAreaPolygons(PolygonTriangulator.Triangulate(piece)))
+                {
+                    Coordinate[] corners = part.ExteriorRing.Coordinates;
+                    Point3 p0 = LiftToPlane(corners[0], a, b, c, cross);
+                    Point3 p1 = LiftToPlane(corners[1], a, b, c, cross);
+                    Point3 p2 = LiftToPlane(corners[2], a, b, c, cross);
+                    double partCross = ((p1.X - p0.X) * (p2.Y - p0.Y)) - ((p2.X - p0.X) * (p1.Y - p0.Y));
+                    output.Add(Math.Sign(partCross) == Math.Sign(cross) ? (p0, p1, p2) : (p0, p2, p1));
+                }
+            }
+
+            return true;
+        }
+        catch (Exception ex) when (ex is TopologyException || ex is ArgumentException || ex is InvalidOperationException)
+        {
+            return false;
+        }
+    }
+
+    private static Point3 LiftToPlane(Coordinate point, Point3 a, Point3 b, Point3 c, double cross)
+    {
+        double wb = (((point.X - a.X) * (c.Y - a.Y)) - ((c.X - a.X) * (point.Y - a.Y))) / cross;
+        double wc = (((b.X - a.X) * (point.Y - a.Y)) - ((point.X - a.X) * (b.Y - a.Y))) / cross;
+        return new Point3(point.X, point.Y, a.Z + (wb * (b.Z - a.Z)) + (wc * (c.Z - a.Z)));
+    }
+
+    private static Point3 ToPoint3(Vector3d vector) => new Point3(vector.X, vector.Y, vector.Z);
+
+    private static Point3 ToPoint3(ContextShapePoint3D point) => new Point3(point.XFeet, point.YFeet, point.ZFeet);
+
+    private static Vector3d ToVector3d(Point3 point) => new Vector3d(point.X, point.Y, point.Z);
+
+    private static ContextShapePoint3D ToShapePoint(Point3 point) => new ContextShapePoint3D(point.X, point.Y, point.Z);
+
+    private readonly struct Point3
+    {
+        public Point3(double x, double y, double z)
+        {
+            X = x;
+            Y = y;
+            Z = z;
+        }
+
+        public double X { get; }
+
+        public double Y { get; }
+
+        public double Z { get; }
+    }
+
+    /// <summary>One selected 8-digit mesh as a plan polygon, with a fast point locator.</summary>
+    private sealed class ChildClipRegion
+    {
+        private readonly IPointOnGeometryLocator locator;
+        private ChildClipRegion? localFeet;
+
+        public ChildClipRegion(string tileId, Geometry region)
+        {
+            TileId = tileId;
+            Region = region;
+            Envelope = region.EnvelopeInternal;
+            locator = new IndexedPointInAreaLocator(region);
+        }
+
+        public string TileId { get; }
+
+        public Geometry Region { get; }
+
+        public Envelope Envelope { get; }
+
+        public Location Locate(double x, double y) => locator.Locate(new Coordinate(x, y));
+
+        /// <summary>The same region in the Revit frame; one reference context is used per plan.</summary>
+        public ChildClipRegion InLocalFeet(PlateauImportReferenceContext referenceContext)
+        {
+            if (localFeet is null)
+            {
+                Geometry local = Region.Copy();
+                local.Apply(new LocalFeetFilter(referenceContext));
+                local.GeometryChanged();
+                localFeet = new ChildClipRegion(TileId, local);
+            }
+
+            return localFeet;
+        }
+    }
+
+    private sealed class LocalFeetFilter : ICoordinateSequenceFilter
+    {
+        private readonly PlateauImportReferenceContext referenceContext;
+
+        public LocalFeetFilter(PlateauImportReferenceContext referenceContext)
+        {
+            this.referenceContext = referenceContext;
+        }
+
+        public bool Done => false;
+
+        public bool GeometryChanged => true;
+
+        public void Filter(CoordinateSequence seq, int i)
+        {
+            (double xFeet, double yFeet) = PlateauReferenceFrame.ToLocalFeet(seq.GetX(i), seq.GetY(i), referenceContext);
+            seq.SetOrdinate(i, 0, xFeet);
+            seq.SetOrdinate(i, 1, yFeet);
+        }
+    }
+
+    /// <summary>
+    /// Places parent-mesh geometry in the selected children it stands in for, and records the child
+    /// partitions whose previous import must be protected because placement failed.
+    /// </summary>
+    private sealed class ParentFallbackScope
+    {
+        private readonly ContextGeometryBuilder builder;
+        private readonly PlateauImportReferenceContext referenceContext;
+        private readonly ICollection<(string TileId, PlateauFeatureType Type)> skipped;
+        private readonly HashSet<(string TileId, PlateauFeatureType Type)> protectedPartitions = new HashSet<(string TileId, PlateauFeatureType Type)>();
+        private readonly Dictionary<string, ChildClipRegion?> regions = new Dictionary<string, ChildClipRegion?>(StringComparer.Ordinal);
+        private readonly JapanMeshCalculator meshCalculator = new JapanMeshCalculator();
+
+        public ParentFallbackScope(
+            ContextGeometryBuilder builder,
+            PlateauImportReferenceContext referenceContext,
+            ICollection<(string TileId, PlateauFeatureType Type)> skipped)
+        {
+            this.builder = builder;
+            this.referenceContext = referenceContext;
+            this.skipped = skipped;
+        }
+
+        public void Protect(string tileId, PlateauFeatureType featureType)
+        {
+            if (protectedPartitions.Add((tileId, featureType)))
+            {
+                skipped.Add((tileId, featureType));
+            }
+        }
+
+        public void ProtectAll(IEnumerable<string> tileIds, PlateauFeatureType featureType)
+        {
+            foreach (string tileId in tileIds)
+            {
+                Protect(tileId, featureType);
+            }
+        }
+
+        /// <summary>
+        /// Protects the children whose extent <paramref name="extent"/> touches: failed geometry may lie
+        /// anywhere within it. Without an extent every child is protected.
+        /// </summary>
+        public void ProtectTouched(Envelope? extent, IReadOnlyList<string> children, PlateauFeatureType featureType)
+        {
+            if (extent is null)
+            {
+                ProtectAll(children, featureType);
+                return;
+            }
+
+            foreach (ChildClipRegion region in Regions(children, featureType))
+            {
+                if (region.Envelope.Intersects(extent))
+                {
+                    Protect(region.TileId, featureType);
+                }
+            }
+        }
+
+        /// <summary>The regions of <paramref name="children"/>; a child whose extent cannot be computed is protected.</summary>
+        public IReadOnlyList<ChildClipRegion> Regions(IReadOnlyList<string> children, PlateauFeatureType featureType)
+        {
+            List<ChildClipRegion> result = new List<ChildClipRegion>(children.Count);
+            foreach (string child in children)
+            {
+                if (!regions.TryGetValue(child, out ChildClipRegion? region))
+                {
+                    Geometry? geometry = builder.BuildLandUseClipRegion(new[] { child }, referenceContext);
+                    region = geometry is null || geometry.IsEmpty ? null : new ChildClipRegion(child, geometry);
+                    regions[child] = region;
+                }
+
+                if (region is null)
+                {
+                    Protect(child, featureType);
+                }
+                else
+                {
+                    result.Add(region);
+                }
+            }
+
+            return result;
+        }
+
+        /// <summary>
+        /// The one child holding <paramref name="point"/>, by its 8-digit mesh code, so a whole feature
+        /// lands in the same child however the selection changes. Null when it lies in another mesh,
+        /// or when the point cannot be located (then every child is protected).
+        /// </summary>
+        public string? ResolveOwner(Coordinate? point, IReadOnlyList<string> children, PlateauFeatureType featureType)
+        {
+            if (point is null)
+            {
+                ProtectAll(children, featureType);
+                return null;
+            }
+
+            string code;
+            try
+            {
+                GeographicCoordinate geographic = builder.coordinateTransformer.Unproject(new ProjectedCoordinate(point.X, point.Y), referenceContext.ProjectCrs);
+                code = meshCalculator.Calculate(geographic.Latitude, geographic.Longitude, JapanMeshLevel.Tertiary).Value;
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                ProtectAll(children, featureType);
+                return null;
+            }
+
+            return children.FirstOrDefault(child => string.Equals(child, code, StringComparison.Ordinal));
+        }
+    }
+
+    private sealed class ClippedFootprintPart
+    {
+        public ClippedFootprintPart(
+            PlateauCoordinate3D[] exteriorRing,
+            IReadOnlyList<PlateauCoordinate3D[]> interiorRings)
+        {
+            ExteriorRing = exteriorRing;
+            InteriorRings = interiorRings;
+        }
+
+        public PlateauCoordinate3D[] ExteriorRing { get; }
+
+        public IReadOnlyList<PlateauCoordinate3D[]> InteriorRings { get; }
     }
 
     private sealed class ResolvedContextFeature

@@ -128,7 +128,8 @@ public sealed class OsmBuildingsImportHandler : IRpcHandler
                 capturedDocumentId,
                 "OSM Buildings import",
                 doc => new PlateauTilesImporter()
-                    .ImportAll(doc, "Import OSM Buildings", new[] { buildings }, PlateauOnlineGeometryMode.Lod2Untextured)[0],
+                    .ImportAll(doc, "Import OSM Buildings", new[] { buildings }, PlateauOnlineGeometryMode.Lod2Untextured,
+                        ct, new[] { downloader.Warnings.Count == 0 })[0],
                 capturedDocument).ConfigureAwait(false);
 
             progress.Report(new JobProgress { Phase = "completed", Percent = 100, Message = "OSM Buildings import complete" });

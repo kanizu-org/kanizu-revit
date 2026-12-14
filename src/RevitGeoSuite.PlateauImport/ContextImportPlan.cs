@@ -20,6 +20,11 @@ public sealed class ContextImportPlan
 
     public IReadOnlyCollection<string> WarningMessages { get; set; } = new string[0];
 
+    // Omitted geometry must not turn an incomplete import into evidence for deleting prior features.
+    internal bool IncompleteScan { get; set; }
+    internal IReadOnlyCollection<(string TileId, PlateauFeatureType Type)> SkippedFeatures { get; set; }
+        = new (string, PlateauFeatureType)[0];
+
     public int SourceFeatureCount { get; set; }
 
     public int PreparedSurfaceCount { get; set; }

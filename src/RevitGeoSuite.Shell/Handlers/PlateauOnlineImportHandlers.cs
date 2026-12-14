@@ -604,7 +604,8 @@ public sealed class PlateauOnlineImportHandler : IRpcHandler
                 downloads,
                 PlateauOnlineGeometryMode.Lod2Untextured,
                 capturedDocumentId,
-                capturedDocument).ConfigureAwait(false);
+                capturedDocument,
+                ct).ConfigureAwait(false);
             int importedElements = areaResults.Sum(result => result.ImportedElements);
             int groups = areaResults.Sum(result => result.Groups);
             string[] warnings = areaResults.SelectMany(result => result.Warnings).ToArray();
@@ -1111,7 +1112,9 @@ public sealed class PlateauOnlineImportHandler : IRpcHandler
             buildings.Lod,
             buildings.Texture,
             buildings.AreaCode,
-            features);
+            features,
+            selectedGridIds,
+            buildings.OmittedRegions);
     }
 
     private static bool FeatureTouchesSelectedGrid(
@@ -1211,15 +1214,19 @@ public sealed class PlateauOnlineImportHandler : IRpcHandler
         IReadOnlyList<AreaDownloadResult> downloads,
         PlateauOnlineGeometryMode mode,
         string expectedDocumentId,
-        Document expectedDocument)
+        Document expectedDocument,
+        CancellationToken ct)
     {
         return RevitContext.Instance.InvokeWithExpectedDocumentAsync(expectedDocumentId, "PLATEAU Online import", doc =>
         {
+            // A failed tile can contain another part of a building present in the surviving tiles.
             IReadOnlyList<PlateauTilesImporterResult> imported = new PlateauTilesImporter().ImportAll(
                 doc,
                 "Import PLATEAU Online",
                 downloads.Select(download => download.Buildings).ToList(),
-                mode);
+                mode,
+                ct,
+                downloads.Select(download => download.DownloadWarnings.Length == 0).ToList());
             return downloads.Zip(imported, (download, result) => new PlateauOnlineImportAreaResult
             {
                 AreaCode = download.Area.Code,

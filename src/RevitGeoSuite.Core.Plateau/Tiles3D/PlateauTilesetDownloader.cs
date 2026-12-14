@@ -65,6 +65,7 @@ public sealed class PlateauTilesetDownloader
         CancellationToken cancellationToken)
     {
         if (tilesetUrl is null) throw new ArgumentNullException(nameof(tilesetUrl));
+        warnings.Clear();
 
         string datasetFolder = Path.Combine(
             cache.GetDatasetFolder("ion", sourceLabel.Replace(' ', '-').ToLowerInvariant(), null, null));
@@ -99,34 +100,8 @@ public sealed class PlateauTilesetDownloader
             TilesetLeaf leaf = leaves[i];
             progress?.Report(new PlateauTilesetDownloadProgress(i, leaves.Count, leaf.B3dmUrl.AbsoluteUri));
 
-            byte[] b3dmBytes;
-            if (cache.TryGet(datasetFolder, leaf.B3dmUrl, out string cachePath))
-            {
-                b3dmBytes = File.ReadAllBytes(cachePath);
-            }
-            else
-            {
-                b3dmBytes = await http.GetBytesAsync(leaf.B3dmUrl, cancellationToken).ConfigureAwait(false);
-                cache.Store(cachePath, b3dmBytes);
-            }
-
-            B3dmContents b3dm;
-            IReadOnlyList<PlateauTilesetFeatureMesh> meshes;
-            try
-            {
-                b3dm = B3dmParser.Parse(b3dmBytes);
-                meshes = meshDecoder.Decode(b3dm);
-            }
-            catch (DracoDecoderUnavailableException)
-            {
-                throw;
-            }
-            catch (Exception ex)
-            {
-                warnings.Add($"Skipped {leaf.B3dmUrl.AbsoluteUri}: {ex.Message}");
-                continue;
-            }
-
+            var meshes = await ReadMeshesAsync(datasetFolder, leaf.B3dmUrl, cancellationToken).ConfigureAwait(false);
+            if (meshes is null) continue;
             ProjectFeatures(leaf.Id, leaf.Transform, meshes, emptySelectedMeshIds, meshCalculator, byId);
         }
 
@@ -152,25 +127,38 @@ public sealed class PlateauTilesetDownloader
         CancellationToken cancellationToken)
     {
         if (entry is null) throw new ArgumentNullException(nameof(entry));
+        warnings.Clear();
         string? sourceUrl = entry.PreferredUrl ?? throw new InvalidOperationException("Dataset entry has no URL.");
         Uri tilesetUri = new Uri(sourceUrl);
         string datasetFolder = cache.GetDatasetFolder(areaCode, entry.TypeEn ?? "unknown", entry.Lod, entry.Texture);
 
         IReadOnlyList<SelectedMeshBounds> selectedBounds = BuildSelectedMeshBounds(selectedMeshIds);
-        Func<TilesetRegion, bool>? regionFilter = selectedBounds.Count > 0
-            ? region => selectedBounds.Any(bounds => region.IntersectsDegrees(
-                bounds.WestLongitude,
-                bounds.SouthLatitude,
-                bounds.EastLongitude,
-                bounds.NorthLatitude))
-            : null;
-
-        IReadOnlyList<TilesetLeaf> leaves = await walker.WalkAsync(tilesetUri, regionFilter, cancellationToken).ConfigureAwait(false);
-        if (selectedBounds.Count > 0)
+        // Record the extents we did not read. Neither the selected grid list nor the
+        // bounds of a surviving fragment prove that all leaves of a building arrived.
+        var omitted = new List<(double, double, double, double)>();
+        bool IncludeRegion(TilesetRegion region)
         {
-            leaves = leaves
-                .Where(leaf => ShouldDownloadLeaf(leaf, selectedBounds))
-                .ToArray();
+            if (selectedBounds.Any(bounds => region.IntersectsDegrees(
+                bounds.WestLongitude, bounds.SouthLatitude, bounds.EastLongitude, bounds.NorthLatitude))) return true;
+
+            Vector3d Project(double lat, double lon) => ecefTransformer.TransformGeographicToProject(
+                lat, lon, inputDatum: ecefTransformer.OutputVerticalDatum);
+            var corners = new[]
+            {
+                Project(region.SouthDegrees, region.WestDegrees),
+                Project(region.SouthDegrees, region.EastDegrees),
+                Project(region.NorthDegrees, region.WestDegrees),
+                Project(region.NorthDegrees, region.EastDegrees)
+            };
+            omitted.Add((corners.Min(p => p.X), corners.Min(p => p.Y), corners.Max(p => p.X), corners.Max(p => p.Y)));
+            return false;
+        }
+
+        Func<TilesetRegion, bool>? regionFilter = selectedBounds.Count > 0 ? IncludeRegion : null;
+        IReadOnlyList<TilesetLeaf> leaves = await walker.WalkAsync(tilesetUri, regionFilter, cancellationToken).ConfigureAwait(false);
+        if (regionFilter is not null)
+        {
+            leaves = leaves.Where(leaf => leaf.BoundingRegion is not TilesetRegion region || IncludeRegion(region)).ToArray();
         }
 
         Dictionary<string, PlateauTilesetFeatureBuilder> byId = new(StringComparer.Ordinal);
@@ -185,34 +173,8 @@ public sealed class PlateauTilesetDownloader
             TilesetLeaf leaf = leaves[i];
             progress?.Report(new PlateauTilesetDownloadProgress(i, leaves.Count, leaf.B3dmUrl.AbsoluteUri));
 
-            byte[] b3dmBytes;
-            if (cache.TryGet(datasetFolder, leaf.B3dmUrl, out string cachePath))
-            {
-                b3dmBytes = File.ReadAllBytes(cachePath);
-            }
-            else
-            {
-                b3dmBytes = await http.GetBytesAsync(leaf.B3dmUrl, cancellationToken).ConfigureAwait(false);
-                cache.Store(cachePath, b3dmBytes);
-            }
-
-            B3dmContents b3dm;
-            IReadOnlyList<PlateauTilesetFeatureMesh> meshes;
-            try
-            {
-                b3dm = B3dmParser.Parse(b3dmBytes);
-                meshes = meshDecoder.Decode(b3dm);
-            }
-            catch (DracoDecoderUnavailableException)
-            {
-                throw; // Propagate so the UI can show the install instructions clearly.
-            }
-            catch (Exception ex)
-            {
-                warnings.Add($"Skipped {leaf.B3dmUrl.AbsoluteUri}: {ex.Message}");
-                continue;
-            }
-
+            var meshes = await ReadMeshesAsync(datasetFolder, leaf.B3dmUrl, cancellationToken).ConfigureAwait(false);
+            if (meshes is null) continue;
             ProjectFeatures(leaf.Id, leaf.Transform, meshes, selectedMeshIdSet, meshCalculator, byId);
         }
 
@@ -227,7 +189,41 @@ public sealed class PlateauTilesetDownloader
                 pair.Value.Triangles,
                 pair.Value.GridId ?? pair.Value.FallbackLeafId));
         }
-        return new PlateauTilesetModel(sourceUrl, entry.TypeEn ?? string.Empty, entry.Lod, entry.Texture, areaCode, features);
+        return new PlateauTilesetModel(sourceUrl, entry.TypeEn ?? string.Empty, entry.Lod, entry.Texture, areaCode, features, selectedMeshIds, omitted);
+    }
+
+    private async Task<IReadOnlyList<PlateauTilesetFeatureMesh>?> ReadMeshesAsync(
+        string folder, Uri uri, CancellationToken cancellationToken)
+    {
+        if (cache.TryGet(folder, uri, out string path))
+        {
+            try
+            {
+                return meshDecoder.Decode(B3dmParser.Parse(File.ReadAllBytes(path)));
+            }
+            catch (Exception ex) when (ex is not DracoDecoderUnavailableException and not OperationCanceledException)
+            {
+                // Older versions cached responses before decoding. Retry once without
+                // modifying a legacy entry or treating a successful retry as a skipped tile.
+            }
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        byte[] bytes = await http.GetBytesAsync(uri, cancellationToken).ConfigureAwait(false);
+        IReadOnlyList<PlateauTilesetFeatureMesh> meshes;
+        try
+        {
+            meshes = meshDecoder.Decode(B3dmParser.Parse(bytes));
+        }
+        catch (Exception ex) when (ex is not DracoDecoderUnavailableException and not OperationCanceledException)
+        {
+            warnings.Add($"Skipped {uri.AbsoluteUri}: {ex.Message}");
+            return null;
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        cache.Store(cache.GetFilePath(folder, uri), bytes);
+        return meshes;
     }
 
     private static IReadOnlyList<SelectedMeshBounds> BuildSelectedMeshBounds(IReadOnlyCollection<string>? selectedMeshIds)
@@ -278,22 +274,6 @@ public sealed class PlateauTilesetDownloader
             bbox.SouthLatitude,
             bbox.EastLongitude,
             bbox.NorthLatitude);
-    }
-
-    private static bool ShouldDownloadLeaf(TilesetLeaf leaf, IReadOnlyList<SelectedMeshBounds> selectedBounds)
-    {
-        if (leaf.BoundingRegion is not TilesetRegion region)
-        {
-            // Some tilesets only expose box/sphere bounds. Keep those leaves and let the post-download
-            // feature filter enforce the selected mesh set instead of accidentally dropping data.
-            return true;
-        }
-
-        return selectedBounds.Any(bounds => region.IntersectsDegrees(
-            bounds.WestLongitude,
-            bounds.SouthLatitude,
-            bounds.EastLongitude,
-            bounds.NorthLatitude));
     }
 
     private void ProjectFeatures(

@@ -15,5 +15,7 @@ public sealed class PlateauCityModel
 
     public IReadOnlyCollection<PlateauContextFeature> Features { get; set; } = new PlateauContextFeature[0];
 
+    internal IReadOnlyCollection<PlateauFeatureType> RejectedFeatureTypes { get; set; } = System.Array.Empty<PlateauFeatureType>();
+
     public IReadOnlyCollection<PlateauBuildingFeature> Buildings => Features.OfType<PlateauBuildingFeature>().ToArray();
 }

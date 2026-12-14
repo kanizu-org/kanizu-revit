@@ -20,6 +20,8 @@ public sealed class ContextShapePlan
 
     public IReadOnlyCollection<(double XFeet, double YFeet)> FootprintPointsFeet { get; set; } = new (double XFeet, double YFeet)[0];
 
+    public IReadOnlyCollection<IReadOnlyCollection<(double XFeet, double YFeet)>> InteriorFootprintRingsFeet { get; set; } = new IReadOnlyCollection<(double XFeet, double YFeet)>[0];
+
     public double BaseElevationFeet { get; set; }
 
     public double HeightFeet { get; set; }

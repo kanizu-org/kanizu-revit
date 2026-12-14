@@ -29,6 +29,19 @@ public sealed class PlateauImportTilesHandler : IRpcHandler
 
     public string Method => "plateau.importTiles";
 
+    // Terrain has its own ground importer. Skip large DEM files before parsing and
+    // exclude relief again when a file contains several feature types.
+    private static readonly PlateauFeatureType[] ContextTypes = Enum.GetValues(typeof(PlateauFeatureType))
+        .Cast<PlateauFeatureType>()
+        .Where(type => type != PlateauFeatureType.Relief)
+        .ToArray();
+
+    internal static PlateauFolderScanResult ScanLocalContextFolder(
+        string path,
+        Action<PlateauScanProgress>? progress,
+        IReadOnlyCollection<string> selectedTileIds) =>
+        new PlateauFolderScanService(new CityGmlParser()).ScanFolder(path, progress, selectedTileIds, ContextTypes);
+
     public Task<object?> HandleAsync(object? payload)
     {
         var jobj = payload as JObject;
@@ -80,8 +93,7 @@ public sealed class PlateauImportTilesHandler : IRpcHandler
             //    selected tiles' files are parsed, so parse memory scales with the selection instead
             //    of the whole municipality — parsing everything is what crashed large 3D imports.
             progress.Report(new JobProgress { Phase = "scanning", Percent = 10, Message = "Scanning folder…" });
-            var scanService = new PlateauFolderScanService(new CityGmlParser());
-            var scanResult = scanService.ScanFolder(
+            var scanResult = ScanLocalContextFolder(
                 path!,
                 p =>
                 {
@@ -102,7 +114,7 @@ public sealed class PlateauImportTilesHandler : IRpcHandler
             ContextImportPlan plan = new ContextGeometryBuilder(transformer).BuildPlan(
                 scanResult,
                 prep.ReferenceContext,
-                selectedFeatureTypes: null,
+                selectedFeatureTypes: ContextTypes,
                 selectedTileIds: tileIds,
                 PlateauGeometryImportMode.LightweightExtrusion);
 

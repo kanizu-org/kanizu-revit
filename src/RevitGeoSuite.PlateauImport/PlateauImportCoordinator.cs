@@ -65,16 +65,19 @@ public sealed class PlateauImportCoordinator
         {
             List<string> warnings = new List<string>(plan.WarningMessages ?? Array.Empty<string>());
 
-            // 1) One delete pass for all overlapping prior imports before creating anything.
-            using (Transaction deleteTransaction = new Transaction(revitDocument, "Replace PLATEAU Imports"))
-            {
-                deleteTransaction.Start();
-                contextImporter.DeleteExistingImports(revitDocument, plan.Shapes);
-                deleteTransaction.Commit();
-            }
+            // Stage → validate → swap. Snapshot prior imports, create every replacement tile, and only
+            // then delete old geometry whose replacement exists. A failed, empty or cancelled import
+            // never removes good geometry; the group rollback undoes any partial staging.
+            IReadOnlyList<(long ElementId, PlateauImportedElementMetadata Metadata)> existingImports =
+                PlateauContextImporter.ReadExistingImports(revitDocument);
+            PlateauReplacementLedger ledger = PlateauContextImporter.PlanLedger(plan);
+            var replacing = new HashSet<string>(
+                PlateauContextImporter.ClassifyExisting(existingImports, ledger).Select(item => item.Partition),
+                StringComparer.Ordinal);
 
             // Shared across per-tile transactions so newly created group names stay unique.
             ISet<string> existingGroupNames = contextImporter.GetImportGroupNames(revitDocument);
+            PlateauImportMaterialFactory materials = new PlateauImportMaterialFactory();
 
             List<IGrouping<string, ContextShapePlan>> tileBatches = plan.Shapes
                 .GroupBy(shape => shape.TileId, StringComparer.Ordinal)
@@ -88,15 +91,32 @@ public sealed class PlateauImportCoordinator
                 ct.ThrowIfCancellationRequested();
 
                 IGrouping<string, ContextShapePlan> tileBatch = tileBatches[index];
-                ContextShapePlan[] tileShapes = tileBatch.ToArray();
-
-                using (Transaction tileTransaction = new Transaction(revitDocument, $"Import PLATEAU tile {tileBatch.Key}"))
+                foreach (var partition in tileBatch.GroupBy(PlateauContextImporter.PartitionOf))
                 {
-                    tileTransaction.Start();
-                    (int tileImported, int tileGroups) = contextImporter.ImportShapeBatch(revitDocument, tileShapes, warnings, existingGroupNames);
-                    tileTransaction.Commit();
-                    importedCount += tileImported;
-                    createdGroupCount += tileGroups;
+                    ct.ThrowIfCancellationRequested();
+                    using Transaction transaction = new Transaction(revitDocument, $"Import PLATEAU {partition.Key}");
+                    transaction.Start();
+                    (int imported, int groups) = contextImporter.ImportShapeBatch(
+                        revitDocument, partition.ToArray(), warnings, existingGroupNames, materials, ledger);
+
+                    // Keep the prior partition intact. Committing the surviving pieces alongside
+                    // it would create duplicates, particularly when bridge parts change order.
+                    if (replacing.Contains(partition.Key) && !ledger.IsPartitionComplete(partition.Key))
+                    {
+                        if (transaction.RollBack() != TransactionStatus.RolledBack)
+                        {
+                            throw new InvalidOperationException("Revit could not undo the incomplete PLATEAU replacement.");
+                        }
+
+                        // The rolled-back material IDs and newly reserved group names are no longer valid.
+                        materials = new PlateauImportMaterialFactory();
+                        existingGroupNames = contextImporter.GetImportGroupNames(revitDocument);
+                        continue;
+                    }
+
+                    RequireCommitted(transaction.Commit(), transaction.GetName());
+                    importedCount += imported;
+                    createdGroupCount += groups;
                 }
 
                 onProgress?.Invoke(index + 1, tileBatches.Count, $"Importing tile {tileBatch.Key} ({index + 1}/{tileBatches.Count})…");
@@ -104,7 +124,15 @@ public sealed class PlateauImportCoordinator
 
             if (importedCount == 0)
             {
-                throw new InvalidOperationException("None of the filtered PLATEAU features could be converted into valid Revit context geometry. Review the warnings list and adjust the folder or filters before importing again.");
+                throw new InvalidOperationException("No PLATEAU geometry could be imported safely. Existing geometry was kept. Check for incomplete source files or invalid shapes and try again.");
+            }
+
+            ct.ThrowIfCancellationRequested();
+            using (Transaction swapTransaction = new Transaction(revitDocument, "Replace PLATEAU Imports"))
+            {
+                swapTransaction.Start();
+                PlateauContextImporter.SupersedeReplacedImports(revitDocument, existingImports, ledger, warnings);
+                RequireCommitted(swapTransaction.Commit(), swapTransaction.GetName());
             }
 
             PlateauContextImportExecutionResult execution = new PlateauContextImportExecutionResult
@@ -116,15 +144,16 @@ public sealed class PlateauImportCoordinator
 
             PlateauImportState updatedState = BuildUpdatedState(existingState, plan, execution, referenceSource);
 
-            // 2) Persist import state, then assimilate so the whole import collapses to one undo step.
+            // Persist import state, then assimilate so the whole import collapses to one undo step.
             using (Transaction stateTransaction = new Transaction(revitDocument, "Record PLATEAU Import State"))
             {
                 stateTransaction.Start();
                 stateService.Save(handle, updatedState);
-                stateTransaction.Commit();
+                RequireCommitted(stateTransaction.Commit(), stateTransaction.GetName());
             }
 
-            transactionGroup.Assimilate();
+            ct.ThrowIfCancellationRequested();
+            RequireCommitted(transactionGroup.Assimilate(), "Import PLATEAU Context");
 
             return new PlateauImportResult
             {
@@ -153,6 +182,15 @@ public sealed class PlateauImportCoordinator
             }
 
             throw new InvalidOperationException("PLATEAU context import failed. Revit rolled back the transaction. " + ex.Message, ex);
+        }
+    }
+
+    // Revit's failure handling can roll a commit back and report it only through the returned status.
+    private static void RequireCommitted(TransactionStatus status, string operation)
+    {
+        if (status != TransactionStatus.Committed)
+        {
+            throw new InvalidOperationException($"Revit did not commit '{operation}' (status: {status}).");
         }
     }
 
