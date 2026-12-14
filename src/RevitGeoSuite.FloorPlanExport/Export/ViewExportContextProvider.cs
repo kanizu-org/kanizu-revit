@@ -4,8 +4,10 @@ using System.Linq;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.DB.Architecture;
 using RevitGeoSuite.FloorPlanExport.Core.Geometry;
+using RevitGeoSuite.FloorPlanExport.Core.Handover;
 using RevitGeoSuite.FloorPlanExport.Core.Models;
 using RevitGeoSuite.FloorPlanExport.Extractors;
+using RevitGeoSuite.RevitInterop.Storage;
 
 namespace RevitGeoSuite.FloorPlanExport.Export;
 
@@ -106,6 +108,8 @@ public sealed class ViewExportContextProvider
                 ? () => fallbackScope.GetOrCreateView(capturedView)
                 : null;
 
+            List<FamilyInstance> openingInstances =
+                CollectOpeningInstancesInView(view.Id, acceptedOpeningFamilies, clipRegion, hostStandardVersion);
             contexts.Add(
                 new ViewExportContext(
                     view,
@@ -115,7 +119,7 @@ public sealed class ViewExportContextProvider
                     CollectRoomsInView(view.Id, clipRegion),
                     CollectStairsForLevel(view, level, clipRegion, hostVerticalIndex, viewVisibility),
                     CollectFamilyUnitsForLevel(view, level, zoneCatalog, overrides, clipRegion, hostVerticalIndex, viewVisibility),
-                    CollectOpeningInstancesInView(view.Id, acceptedOpeningFamilies, clipRegion, hostStandardVersion),
+                    openingInstances,
                     CollectUnsupportedOpeningInstancesInView(view.Id, acceptedOpeningFamilies, clipRegion, hostStandardVersion),
                     CollectDetailCurvesInView(view.Id, clipRegion),
                     CollectLinkedSourcesInView(
@@ -134,7 +138,8 @@ public sealed class ViewExportContextProvider
                     geometryView: explicitGeometryView,
                     columns: CollectColumnsInView(view.Id, zoneCatalog, overrides, clipRegion),
                     nonParametricStairs: CollectNonParametricStairsForLevel(view, level, clipRegion, hostVerticalIndex, viewVisibility),
-                    verticalFallbackGeometryViewFactory: verticalFallbackFactory));
+                    verticalFallbackGeometryViewFactory: verticalFallbackFactory,
+                    wallCuts: CollectKanizuWallCutsForLevel(level, clipRegion, hostVerticalIndex, viewVisibility, openingInstances)));
         }
 
         return contexts;
@@ -245,6 +250,75 @@ public sealed class ViewExportContextProvider
 
         return openingsById.Values.ToList();
     }
+
+    /// <summary>
+    /// The wall cuts a v2 handover sync built for hosted openings on this level (build mode <c>HostedWallCut</c>), so
+    /// the export keeps them as openings. Other wall cuts are not openings. Phase, design option, workset and hidden
+    /// elements follow the view, for the cut and its wall; the wall-opening category does not, as for slab openings.
+    /// </summary>
+    private static List<Opening> CollectKanizuWallCutsForLevel(
+        Level level,
+        ClipRegion2D? clipRegion,
+        DocumentVerticalIndex hostIndex,
+        ViewVisibilityFilterState viewVisibility,
+        IReadOnlyList<FamilyInstance> openingInstances)
+    {
+        return SelectKanizuWallCuts(
+            hostIndex.KanizuWallCuts.Where(cut =>
+                cut.Host is Wall wall &&
+                wall.LevelId == level.Id &&
+                viewVisibility.IsHostElementVisible(cut, checkCategoryVisibility: false) &&
+                viewVisibility.IsHostElementVisible(wall, checkCategoryVisibility: false) &&
+                IsElementInClipRegion(cut, clipRegion)),
+            openingInstances);
+    }
+
+    private static List<Opening> CollectKanizuWallCutsInLink(
+        DocumentVerticalIndex linkedIndex,
+        Transform linkTransform,
+        Level hostLevel,
+        ClipRegion2D? clipRegion,
+        ViewVisibilityFilterState viewVisibility,
+        ElementId? linkedPhaseId,
+        IReadOnlyList<FamilyInstance> linkedOpeningInstances)
+    {
+        return SelectKanizuWallCuts(
+            linkedIndex.KanizuWallCuts.Where(cut =>
+                cut.Host is Wall wall &&
+                wall.Document.GetElement(wall.LevelId) is Level wallLevel &&
+                ProjectedHandoverV2WallCutExport.IsOnLevel(
+                    linkTransform.OfPoint(new XYZ(0d, 0d, wallLevel.ProjectElevation)).Z,
+                    hostLevel.ProjectElevation) &&
+                viewVisibility.IsLinkedElementVisible(cut, linkedPhaseId, checkCategoryVisibility: false) &&
+                viewVisibility.IsLinkedElementVisible(wall, linkedPhaseId, checkCategoryVisibility: false) &&
+                IsLinkedElementInClipRegion(cut, linkTransform, clipRegion)),
+            linkedOpeningInstances);
+    }
+
+    private static List<Opening> SelectKanizuWallCuts(IEnumerable<Opening> cuts, IReadOnlyList<FamilyInstance> openingInstances)
+    {
+        HashSet<string> doorLinkKeys = new(StringComparer.Ordinal);
+        foreach (FamilyInstance door in openingInstances)
+        {
+            if (KanizuElementOwnershipStorage.TryRead(door, out _, out string? doorKey) && !string.IsNullOrWhiteSpace(doorKey))
+            {
+                doorLinkKeys.Add(doorKey!.Trim());
+            }
+        }
+
+        return ProjectedHandoverV2WallCutExport
+            .Select(cuts, cut => cut.Id.Value, ReadOwnershipKey, doorLinkKeys)
+            .ToList();
+    }
+
+    private static string? ReadOwnershipKey(Element element) =>
+        KanizuElementOwnershipStorage.TryRead(element, out _, out string? linkKey) ? linkKey : null;
+
+    private static bool IsKanizuWallCut(Opening opening) =>
+        opening.Host is Wall &&
+        opening.IsRectBoundary &&
+        KanizuElementOwnershipStorage.TryRead(opening, out string? owner, out string? linkKey) &&
+        ProjectedHandoverV2WallCutExport.IsKanizuWallCut(owner, linkKey);
 
     private List<Room> CollectRoomsInView(ElementId viewId, ClipRegion2D? clipRegion)
     {
@@ -499,6 +573,8 @@ public sealed class ViewExportContextProvider
                 int? linkedStandardVersion = GisStandardStateReader.ReadStandardVersion(linkedDocument);
                 bool isLinkVisible = viewVisibility.IsLinkInstanceVisible(linkInstance);
                 ElementId? linkedPhaseId = viewVisibility.ResolveLinkedPhaseId(linkInstance, linkedDocument);
+                List<FamilyInstance> linkedOpeningInstances =
+                    CollectOpeningInstancesInLinkView(viewId, linkInstance.Id, acceptedOpeningFamilies, linkTransform, clipRegion, linkedStandardVersion);
 
                 linkedSources.Add(
                     new LinkedViewSourceContext(
@@ -513,7 +589,7 @@ public sealed class ViewExportContextProvider
                             ? CollectStairsInLink(linkedIndex, linkTransform, hostLevel, clipRegion, viewVisibility, linkedPhaseId)
                             : new List<Stairs>(),
                         CollectFamilyUnitsInLinkView(viewId, linkInstance.Id, linkedIndex, hostLevel, zoneCatalog, overrides, linkTransform, clipRegion, viewVisibility, linkedPhaseId, isLinkVisible),
-                        CollectOpeningInstancesInLinkView(viewId, linkInstance.Id, acceptedOpeningFamilies, linkTransform, clipRegion, linkedStandardVersion),
+                        linkedOpeningInstances,
                         CollectUnsupportedOpeningInstancesInLinkView(viewId, linkInstance.Id, acceptedOpeningFamilies, linkTransform, clipRegion, linkedStandardVersion),
                         CollectDetailCurvesInLinkView(viewId, linkInstance.Id, linkTransform, clipRegion),
                         CollectColumnsInLinkView(viewId, linkInstance.Id, zoneCatalog, overrides, linkTransform, clipRegion),
@@ -522,7 +598,10 @@ public sealed class ViewExportContextProvider
                             : new List<Opening>(),
                         isLinkVisible
                             ? CollectNonParametricStairsInLink(linkedIndex, linkTransform, hostLevel, clipRegion, viewVisibility, linkedPhaseId)
-                            : new List<Element>()));
+                            : new List<Element>(),
+                        isLinkVisible
+                            ? CollectKanizuWallCutsInLink(linkedIndex, linkTransform, hostLevel, clipRegion, viewVisibility, linkedPhaseId, linkedOpeningInstances)
+                            : new List<Opening>()));
             }
             catch (Exception ex)
             {
@@ -1292,13 +1371,16 @@ public sealed class ViewExportContextProvider
                                UnitExtractor.IsMovingCirculationFamilyInstance(instance, zoneCatalog, overrides))
             .ToList();
 
-        List<Opening> slabOpenings = new FilteredElementCollector(document)
+        List<Opening> openings = new FilteredElementCollector(document)
             .OfClass(typeof(Opening))
             .WhereElementIsNotElementType()
             .Cast<Opening>()
-            .Where(opening => (opening.Host is Floor || opening.Host == null) &&
-                              !RevitShowcaseElementFilter.IsShowcaseElement(opening))
+            .Where(opening => !RevitShowcaseElementFilter.IsShowcaseElement(opening))
             .ToList();
+        List<Opening> slabOpenings = openings
+            .Where(opening => opening.Host is Floor || opening.Host == null)
+            .ToList();
+        List<Opening> kanizuWallCuts = openings.Where(IsKanizuWallCut).ToList();
 
         List<Element> nonParametricStairs = new();
         foreach (DirectShape ds in new FilteredElementCollector(document)
@@ -1325,7 +1407,7 @@ public sealed class ViewExportContextProvider
             }
         }
 
-        return new DocumentVerticalIndex(stairs, movingCirculation, slabOpenings, nonParametricStairs);
+        return new DocumentVerticalIndex(stairs, movingCirculation, slabOpenings, nonParametricStairs, kanizuWallCuts);
     }
 
     private sealed class DocumentVerticalIndex
@@ -1334,12 +1416,14 @@ public sealed class ViewExportContextProvider
             IReadOnlyList<Stairs> stairs,
             IReadOnlyList<FamilyInstance> movingCirculation,
             IReadOnlyList<Opening> slabOpenings,
-            IReadOnlyList<Element> nonParametricStairs)
+            IReadOnlyList<Element> nonParametricStairs,
+            IReadOnlyList<Opening> kanizuWallCuts)
         {
             Stairs = stairs;
             MovingCirculation = movingCirculation;
             SlabOpenings = slabOpenings;
             NonParametricStairs = nonParametricStairs;
+            KanizuWallCuts = kanizuWallCuts;
         }
 
         public IReadOnlyList<Stairs> Stairs { get; }
@@ -1349,6 +1433,9 @@ public sealed class ViewExportContextProvider
         public IReadOnlyList<Opening> SlabOpenings { get; }
 
         public IReadOnlyList<Element> NonParametricStairs { get; }
+
+        /// <summary>Wall cuts a v2 handover sync built for hosted openings, on every level.</summary>
+        public IReadOnlyList<Opening> KanizuWallCuts { get; }
     }
 
     /// <summary>

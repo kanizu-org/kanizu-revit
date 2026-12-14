@@ -7,6 +7,7 @@ using Autodesk.Revit.DB.Architecture;
 using NetTopologySuite.Geometries;
 using RevitGeoSuite.FloorPlanExport.Core;
 using RevitGeoSuite.FloorPlanExport.Core.Geometry;
+using RevitGeoSuite.FloorPlanExport.Core.Handover;
 using RevitGeoSuite.FloorPlanExport.Core.Models;
 using RevitGeoSuite.FloorPlanExport.Core.Schema;
 using RevitGeoSuite.FloorPlanExport.Core.Standards;
@@ -116,7 +117,8 @@ public sealed class OpeningExtractor
         IReadOnlyDictionary<long, IReadOnlyList<StairStoreyVisibilityResult>>? stairVisibilityResults,
         IReadOnlyList<NonParametricStairVisibilityResult>? nonParametricStairResults,
         bool emitStairMouthOpenings,
-        IReadOnlyList<EscalatorVisibilityResult>? escalatorVisibilityResults = null)
+        IReadOnlyList<EscalatorVisibilityResult>? escalatorVisibilityResults = null,
+        IReadOnlyList<Opening>? wallCuts = null)
     {
         if (level is null)
         {
@@ -193,6 +195,38 @@ public sealed class OpeningExtractor
                 GetOpeningCategory(opening),
                 levelId,
                 OpeningFamilyClassifier.GetFamilyName(opening),
+                viewName,
+                warnings);
+        }
+
+        foreach (Opening cut in wallCuts ?? Array.Empty<Opening>())
+        {
+            if (!TryExtractWallCutLine(cut, out LineString2D lineString))
+            {
+                warnings.Add($"Opening {cut.Id.Value} (a Kanizu wall cut) geometry could not be extracted.");
+                continue;
+            }
+
+            SnapResult snapResult = SnapToClosestOutline(lineString, snapSegments, GetSnapDistance(lineString, snapSegments, isElevatorDoor: false));
+            lineString = snapResult.Line;
+            if (GetLineLength(lineString) < _geometryRepairOptions.MinimumOpeningLengthMeters)
+            {
+                geometryRepair.DroppedOpenings++;
+                warnings.Add($"Opening {cut.Id.Value} was dropped because its final length was below the configured minimum.");
+                continue;
+            }
+
+            AddFeature(
+                features,
+                seenGeometryKeys,
+                cut,
+                lineString,
+                snapResult.WasSnapped,
+                isElevatorDoor: false,
+                _metadataProvider.GetElementMetadata(cut, warnings),
+                OpeningFamilyRules.ResolveOpeningCategory(null, null, null, _standardVersion),
+                levelId,
+                ProjectedHandoverV2WallCutExport.SourceLabel,
                 viewName,
                 warnings);
         }
@@ -881,7 +915,7 @@ public sealed class OpeningExtractor
     private void AddFeature(
         ICollection<ExportLineString> target,
         ISet<string> seenGeometryKeys,
-        FamilyInstance sourceElement,
+        Element sourceElement,
         LineString2D lineString,
         bool wasSnappedToOutline,
         bool isElevatorDoor,
@@ -983,6 +1017,27 @@ public sealed class OpeningExtractor
         }
 
         return TryCreateLineString(new[] { startPoint, endPoint }, out lineString);
+    }
+
+    /// <summary>The cut's width along its wall, at its bottom, from the rectangle Revit cut.</summary>
+    private bool TryExtractWallCutLine(Opening cut, out LineString2D lineString)
+    {
+        lineString = null!;
+        if (!cut.IsRectBoundary || cut.BoundaryRect is not { Count: 2 } corners ||
+            ProjectedHandoverV2WallCutExport.Centerline(
+                new LocalPoint3DFeet(corners[0].X, corners[0].Y, corners[0].Z),
+                new LocalPoint3DFeet(corners[1].X, corners[1].Y, corners[1].Z)) is not WallCutCenterline line)
+        {
+            return false;
+        }
+
+        return TryCreateLineString(
+            new[]
+            {
+                new XYZ(line.Start.XFeet, line.Start.YFeet, line.Start.ZFeet),
+                new XYZ(line.End.XFeet, line.End.YFeet, line.End.ZFeet),
+            },
+            out lineString);
     }
 
     private bool TryExtractFromCurve(Curve curve, out LineString2D lineString)

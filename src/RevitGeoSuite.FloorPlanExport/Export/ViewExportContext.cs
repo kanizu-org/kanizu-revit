@@ -25,7 +25,8 @@ public sealed class ViewExportContext
         View3D? geometryView = null,
         IReadOnlyList<FamilyInstance>? columns = null,
         IReadOnlyList<Element>? nonParametricStairs = null,
-        Func<View3D?>? verticalFallbackGeometryViewFactory = null)
+        Func<View3D?>? verticalFallbackGeometryViewFactory = null,
+        IReadOnlyList<Opening>? wallCuts = null)
     {
         View = view ?? throw new ArgumentNullException(nameof(view));
         Level = level ?? throw new ArgumentNullException(nameof(level));
@@ -42,6 +43,7 @@ public sealed class ViewExportContext
         _verticalFallbackGeometryViewFactory = verticalFallbackGeometryViewFactory;
         Columns = columns ?? Array.Empty<FamilyInstance>();
         NonParametricStairs = nonParametricStairs ?? Array.Empty<Element>();
+        WallCuts = wallCuts ?? Array.Empty<Opening>();
     }
 
     public ViewPlan View { get; }
@@ -82,6 +84,9 @@ public sealed class ViewExportContext
     public IReadOnlyList<FamilyInstance> Openings { get; }
 
     public IReadOnlyList<FamilyInstance> UnsupportedOpenings { get; }
+
+    /// <summary>Wall cuts a v2 handover sync built in place of hosted doors; the export keeps them as openings.</summary>
+    public IReadOnlyList<Opening> WallCuts { get; }
 
     public IReadOnlyList<CurveElement> DetailCurves { get; }
 
