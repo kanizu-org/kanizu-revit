@@ -609,6 +609,278 @@ public sealed class VerticalImportPlannerTests
         Assert.Equal("down", esc.Direction);
     }
 
+    [Fact]
+    public void ElevatorShaft_DisambiguatesCollidingShortNamesWithFullNameAndRoundTripsThroughExport()
+    {
+        VerticalImportTargetLevel[] targets =
+        {
+            new(1, "lvl-north-1f", "North 1F", 0.0, gisLevelId: "north-1f", shortName: "1F", ordinal: 0),
+            new(2, "lvl-south-1f", "South 1F", 0.0, gisLevelId: "south-1f", shortName: "1f", ordinal: 0),
+            new(3, "lvl-second", "Second", 4.0, gisLevelId: "second-2f", shortName: "2F", ordinal: 1),
+        };
+        VerticalCirculationLevel[] kanizuLevels =
+        {
+            new("north-1f", "main", 0, "North 1F", 0.0, 10.0, "set"),
+            new("south-1f", "main", 0, "South 1F", 0.0, 10.0, "set"),
+            new("second-2f", "main", 1, "Second", 4.0, 14.0, "set"),
+        };
+        VerticalCirculationShaft shaft = new(
+            id: "shaft:elevator:north-1f:ev1",
+            buildingKey: "main",
+            name: "EV North",
+            stopLevelIds: new[] { "north-1f", "second-2f" },
+            minZMeters: 0.0,
+            maxZMeters: 4.0,
+            obb: new VerticalCirculationObb(new Vec2D(10.0, 5.0), null, new Vec2D(1.0, 0.0), new Vec2D(0.0, 1.0), 1.0, 1.0),
+            outlineRingXy: Rect(9.0, 4.0, 11.0, 6.0),
+            outlineRingWgs84: Array.Empty<Vec2D>(),
+            doorFacingXy: new Vec2D(-1.0, 0.0),
+            stopDoors: Array.Empty<VerticalCirculationStopDoor>(),
+            sourceUnitIds: new[] { "ev_n1", "ev_s2" },
+            sourceRevitKeys: Array.Empty<string>());
+
+        VerticalCirculationDocument doc = new(
+            VerticalCirculationDocument.ExpectedSchema,
+            VerticalCirculationDocument.SupportedSchemaVersion,
+            "Sample Station",
+            "EPSG:4326",
+            "enu_meters",
+            DefaultOrigin,
+            10.0,
+            kanizuLevels,
+            Array.Empty<VerticalCirculationFlight>(),
+            new[] { shaft },
+            Array.Empty<VerticalCirculationVoid>());
+
+        VerticalImportPlan plan = VerticalImportPlanner.Plan(doc, targets);
+        ElevatorShaftPlan ev = Assert.Single(plan.Elevators);
+
+        Assert.Equal("North 1F,2F", ev.GisLevelsServedValue);
+        Assert.Equal("North 1F,2F", ev.Metadata.GisLevelsServed);
+        Assert.DoesNotContain("verticalImport.warn.elevatorStopLevelTokenAmbiguous", ev.WarningKeys);
+
+        // Round-trip through FloorPlanExport's VerticalCirculation.ResolveLevelsServed with both 1F levels present.
+        ElevatorStop[] exportStops =
+        {
+            new("lv-north", "North 1F", "1F", 0.0),
+            new("lv-south", "South 1F", "1f", 0.0),
+            new("lv-second", "Second", "2F", 4.0),
+        };
+        List<string> unknown = new();
+        List<string> ambiguous = new();
+        IReadOnlyList<string> resolved = VerticalCirculation.ResolveLevelsServed(
+            exportStops,
+            new[] { new ElevatorCar(1, 9.0, 4.0, 11.0, 6.0, ev.BaseElevationMeters, ev.BaseElevationMeters + ev.HeightMeters) },
+            ev.GisLevelsServedValue,
+            unknown,
+            ambiguous);
+
+        Assert.Equal(new[] { "lv-north", "lv-second" }, resolved);
+        Assert.Empty(unknown);
+        Assert.Empty(ambiguous);
+    }
+
+    [Fact]
+    public void ElevatorShaft_RoundTripsCaseTrimmedAliasesAndSameLevelDuplicates()
+    {
+        // Case + trimmed cross-field collision (North's short " 1F " collides with South's full " 1f "),
+        // plus same-level alias duplicate (Second has Name " 2F " and ShortName "2f"),
+        // plus duplicate target level entry (same ElementId) and duplicate stopLevelId on the shaft.
+        VerticalImportTargetLevel[] targets =
+        {
+            new(1, "lvl-north-1f", "  North 1F  ", 0.0, gisLevelId: "north-1f", shortName: " 1F ", ordinal: 0),
+            new(2, "lvl-south-1f", " 1f ", 0.0, gisLevelId: "south-1f", shortName: null, ordinal: 0),
+            new(3, "lvl-second", " 2F ", 4.0, gisLevelId: "second-2f", shortName: "2f", ordinal: 1),
+            new(3, "lvl-second", " 2F ", 4.0, gisLevelId: "second-2f", shortName: "2f", ordinal: 1),
+        };
+        VerticalCirculationLevel[] kanizuLevels =
+        {
+            new("north-1f", "main", 0, "North 1F", 0.0, 10.0, "set"),
+            new("second-2f", "main", 1, "Second", 4.0, 14.0, "set"),
+        };
+        VerticalCirculationShaft shaft = new(
+            id: "shaft:elevator:trimmed:ev1",
+            buildingKey: "main",
+            name: "EV Trimmed",
+            stopLevelIds: new[] { "north-1f", "north-1f", "second-2f" },
+            minZMeters: 0.0,
+            maxZMeters: 4.0,
+            obb: new VerticalCirculationObb(new Vec2D(10.0, 5.0), null, new Vec2D(1.0, 0.0), new Vec2D(0.0, 1.0), 1.0, 1.0),
+            outlineRingXy: Rect(9.0, 4.0, 11.0, 6.0),
+            outlineRingWgs84: Array.Empty<Vec2D>(),
+            doorFacingXy: new Vec2D(-1.0, 0.0),
+            stopDoors: Array.Empty<VerticalCirculationStopDoor>(),
+            sourceUnitIds: new[] { "ev_t1", "ev_t2" },
+            sourceRevitKeys: Array.Empty<string>());
+
+        VerticalCirculationDocument doc = new(
+            VerticalCirculationDocument.ExpectedSchema,
+            VerticalCirculationDocument.SupportedSchemaVersion,
+            "Sample Station",
+            "EPSG:4326",
+            "enu_meters",
+            DefaultOrigin,
+            10.0,
+            kanizuLevels,
+            Array.Empty<VerticalCirculationFlight>(),
+            new[] { shaft },
+            Array.Empty<VerticalCirculationVoid>());
+
+        VerticalImportPlan plan = VerticalImportPlanner.Plan(doc, targets);
+        ElevatorShaftPlan ev = Assert.Single(plan.Elevators);
+
+        Assert.Equal("North 1F,2f", ev.GisLevelsServedValue);
+        Assert.DoesNotContain("verticalImport.warn.elevatorStopLevelTokenAmbiguous", ev.WarningKeys);
+
+        // Round-trip on export including duplicate ElevatorStop entries for the same ExportId.
+        ElevatorStop[] exportStops =
+        {
+            new("lv-north", "  North 1F  ", " 1F ", 0.0),
+            new("lv-south", " 1f ", null, 0.0),
+            new("lv-second", " 2F ", "2f", 4.0),
+            new("lv-second", " 2F ", "2f", 4.0),
+        };
+        List<string> unknown = new();
+        List<string> ambiguous = new();
+        IReadOnlyList<string> resolved = VerticalCirculation.ResolveLevelsServed(
+            exportStops,
+            new[] { new ElevatorCar(1, 9.0, 4.0, 11.0, 6.0, ev.BaseElevationMeters, ev.BaseElevationMeters + ev.HeightMeters) },
+            ev.GisLevelsServedValue,
+            unknown,
+            ambiguous);
+
+        Assert.Equal(new[] { "lv-north", "lv-second" }, resolved);
+        Assert.Empty(unknown);
+        Assert.Empty(ambiguous);
+    }
+
+    [Fact]
+    public void ElevatorShaft_WarnsWhenNeitherShortNameNorFullNameIsUnique()
+    {
+        VerticalImportTargetLevel[] targets =
+        {
+            new(1, "lvl-a", "North 1F", 0.0, gisLevelId: "north-1f", shortName: "1F", ordinal: 0),
+            new(2, "lvl-b", "north 1f", 0.5, gisLevelId: "south-1f", shortName: "1f", ordinal: 0),
+            new(3, "lvl-second", "Second", 4.0, gisLevelId: "second-2f", shortName: "2F", ordinal: 1),
+        };
+        VerticalCirculationLevel[] kanizuLevels =
+        {
+            new("north-1f", "main", 0, "North", 0.0, 10.0, "set"),
+            new("second-2f", "main", 1, "Second", 4.0, 14.0, "set"),
+        };
+        VerticalCirculationShaft shaft = new(
+            id: "shaft:elevator:ambig:ev1",
+            buildingKey: "main",
+            name: "EV Ambiguous",
+            stopLevelIds: new[] { "north-1f", "second-2f" },
+            minZMeters: 0.0,
+            maxZMeters: 4.0,
+            obb: new VerticalCirculationObb(new Vec2D(10.0, 5.0), null, new Vec2D(1.0, 0.0), new Vec2D(0.0, 1.0), 1.0, 1.0),
+            outlineRingXy: Rect(9.0, 4.0, 11.0, 6.0),
+            outlineRingWgs84: Array.Empty<Vec2D>(),
+            doorFacingXy: new Vec2D(-1.0, 0.0),
+            stopDoors: Array.Empty<VerticalCirculationStopDoor>(),
+            sourceUnitIds: new[] { "ev_a1", "ev_a2" },
+            sourceRevitKeys: Array.Empty<string>());
+
+        VerticalCirculationDocument doc = new(
+            VerticalCirculationDocument.ExpectedSchema,
+            VerticalCirculationDocument.SupportedSchemaVersion,
+            "Sample Station",
+            "EPSG:4326",
+            "enu_meters",
+            DefaultOrigin,
+            10.0,
+            kanizuLevels,
+            Array.Empty<VerticalCirculationFlight>(),
+            new[] { shaft },
+            Array.Empty<VerticalCirculationVoid>());
+
+        VerticalImportPlan plan = VerticalImportPlanner.Plan(doc, targets);
+        ElevatorShaftPlan ev = Assert.Single(plan.Elevators);
+
+        Assert.Contains("verticalImport.warn.elevatorStopLevelTokenAmbiguous", ev.WarningKeys);
+        Assert.Contains(plan.Warnings, w => w.Code == "VI-EV-004" && w.ItemId == shaft.Id);
+
+        // Cross-swapped collision (Level A's Name == Level B's ShortName and vice versa) also warns.
+        VerticalImportTargetLevel[] swappedTargets =
+        {
+            new(1, "lvl-a", "1F", 0.0, gisLevelId: "north-1f", shortName: "Level 1", ordinal: 0),
+            new(2, "lvl-b", "level 1", 0.5, gisLevelId: "south-1f", shortName: "1f", ordinal: 0),
+            new(3, "lvl-second", "Second", 4.0, gisLevelId: "second-2f", shortName: "2F", ordinal: 1),
+        };
+        VerticalImportPlan swappedPlan = VerticalImportPlanner.Plan(doc, swappedTargets);
+        ElevatorShaftPlan swappedEv = Assert.Single(swappedPlan.Elevators);
+        Assert.Contains("verticalImport.warn.elevatorStopLevelTokenAmbiguous", swappedEv.WarningKeys);
+        Assert.Contains(swappedPlan.Warnings, w => w.Code == "VI-EV-004" && w.ItemId == shaft.Id);
+
+        // On export, the ambiguous token is rejected into ambiguousNames rather than silently picking a floor.
+        ElevatorStop[] exportStops =
+        {
+            new("lv-a", "North 1F", "1F", 0.0),
+            new("lv-b", "north 1f", "1f", 0.5),
+            new("lv-second", "Second", "2F", 4.0),
+        };
+        List<string> unknown = new();
+        List<string> ambiguous = new();
+        IReadOnlyList<string> resolved = VerticalCirculation.ResolveLevelsServed(
+            exportStops,
+            new[] { new ElevatorCar(1, 9.0, 4.0, 11.0, 6.0, ev.BaseElevationMeters, ev.BaseElevationMeters + ev.HeightMeters) },
+            ev.GisLevelsServedValue,
+            unknown,
+            ambiguous);
+
+        Assert.Equal(new[] { "lv-second" }, resolved);
+        Assert.Empty(unknown);
+        Assert.Single(ambiguous);
+    }
+
+    [Theory]
+    [InlineData("、")]
+    [InlineData(",")]
+    [InlineData("，")]
+    [InlineData(";")]
+    [InlineData("；")]
+    [InlineData("\n")]
+    public void ElevatorStopLabelCannotAddOtherLevelsOnExport(string separator)
+    {
+        string name = "1F" + separator + "2F";
+        VerticalCirculationShaft shaft = new(
+            id: "express",
+            buildingKey: "main",
+            name: "Express",
+            stopLevelIds: new[] { "b1f", "2f" },
+            minZMeters: -4.0, maxZMeters: 4.0,
+            obb: new VerticalCirculationObb(new Vec2D(10, 5), null, new Vec2D(1, 0), new Vec2D(0, 1), 1, 1),
+            outlineRingXy: Rect(9, 4, 11, 6),
+            outlineRingWgs84: Array.Empty<Vec2D>(),
+            doorFacingXy: new Vec2D(-1, 0),
+            stopDoors: Array.Empty<VerticalCirculationStopDoor>(),
+            sourceUnitIds: new[] { "car" },
+            sourceRevitKeys: Array.Empty<string>());
+        var doc = MakeDoc(shafts: new[] { shaft });
+        var targets = StandardTargetLevels().ToList();
+        targets[0] = new(1, "lvl-b1f", name, -4, gisLevelId: "b1f", shortName: "L", ordinal: -1);
+        targets.Add(new(4, "other", "Annex", 8, gisLevelId: "other", shortName: "l", ordinal: 2));
+
+        var ev = Assert.Single(VerticalImportPlanner.Plan(doc, targets).Elevators);
+        var stops = targets.Select(level => new ElevatorStop(level.ElementId.ToString(),
+            level.Name, level.ShortName, 0)).ToArray();
+        List<string> ambiguous = new();
+        List<string> unknown = new();
+        var resolved = VerticalCirculation.ResolveLevelsServed(stops, Array.Empty<ElevatorCar>(),
+            ev.GisLevelsServedValue, unknown, ambiguous);
+        Assert.Equal(new[] { "3" }, resolved);
+        Assert.Equal(new[] { "L" }, ambiguous);
+        Assert.Empty(unknown);
+
+        // Neither label can represent one stop. An empty value would serve every floor the car spans.
+        targets[0] = new(1, "lvl-b1f", name, -4, gisLevelId: "b1f", shortName: name, ordinal: -1);
+        var skipped = VerticalImportPlanner.Plan(doc, targets);
+        Assert.Equal(VerticalImportElementAction.SkipInvalid, Assert.Single(skipped.Elevators).Action);
+        Assert.Contains(skipped.Warnings, w => w.Code == "VI-EV-005" && w.ItemId == shaft.Id);
+    }
+
     private static VerticalCirculationDocument MakeDoc(
         IReadOnlyList<VerticalCirculationFlight>? flights = null,
         IReadOnlyList<VerticalCirculationShaft>? shafts = null,

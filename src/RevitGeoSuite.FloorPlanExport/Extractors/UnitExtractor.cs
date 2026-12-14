@@ -57,6 +57,7 @@ public sealed class UnitExtractor
 
     // Elevator warnings already given in this export: the views each have their own warning list.
     private readonly HashSet<string> _reportedLevelsServed = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _reportedAmbiguousLevelsServed = new(StringComparer.Ordinal);
     private readonly HashSet<long> _reportedLoneShafts = new();
     private readonly FloorCategoryResolver _floorCategoryResolver;
     private readonly RoomCategoryResolver _roomCategoryResolver;
@@ -1599,12 +1600,18 @@ public sealed class UnitExtractor
             objects.Select(other => Trimmed(other.LookupParameter(GisSharedParameters.GisLevelsServed)?.AsString())).FirstOrDefault(value => value != null) ??
             objects.Select(other => Trimmed(other.Symbol?.LookupParameter(GisSharedParameters.GisLevelsServed)?.AsString())).FirstOrDefault(value => value != null);
         List<string> unknown = new();
-        IReadOnlyList<string> stops = VerticalCirculation.ResolveLevelsServed(levels, shaft, levelsServed, unknown);
+        List<string> ambiguous = new();
+        IReadOnlyList<string> stops = VerticalCirculation.ResolveLevelsServed(levels, shaft, levelsServed, unknown, ambiguous);
         long shaftId = shaft.Count == 0 ? elevator.Id.Value : shaft.Min(car => car.Id);
         string label = $"Elevator {shaftId} ({GetFamilyName(elevator)})";
         if (unknown.Count > 0 && _reportedLevelsServed.Add(levelsServed!))
         {
             warnings.Add($"gis_levels_served '{levelsServed}' (first on {label}) names {string.Join(", ", unknown)}, which match no level name or short_name in this export.");
+        }
+
+        if (ambiguous.Count > 0 && _reportedAmbiguousLevelsServed.Add(levelsServed!))
+        {
+            warnings.Add($"gis_levels_served '{levelsServed}' (first on {label}) names {string.Join(", ", ambiguous)}, which ambiguously match multiple levels in this export; skipped.");
         }
 
         if (stops.Count == 0)

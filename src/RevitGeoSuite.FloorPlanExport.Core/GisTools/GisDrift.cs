@@ -29,9 +29,45 @@ public sealed class GisDriftRow
         bool conflict,
         string gdbCategory = "",
         string gdbRestriction = "")
+        : this(
+            revitKey,
+            uniqueId,
+            layer,
+            field,
+            parameter,
+            guid,
+            binding,
+            label,
+            revit,
+            gdb,
+            @base,
+            conflict,
+            gdbCategory,
+            gdbRestriction,
+            suppliedUniqueId: uniqueId)
+    {
+    }
+
+    internal GisDriftRow(
+        string revitKey,
+        string uniqueId,
+        string layer,
+        string field,
+        string parameter,
+        string guid,
+        string binding,
+        string label,
+        string revit,
+        string gdb,
+        string @base,
+        bool conflict,
+        string gdbCategory,
+        string gdbRestriction,
+        string suppliedUniqueId)
     {
         RevitKey = revitKey;
         UniqueId = uniqueId;
+        SuppliedUniqueId = suppliedUniqueId ?? string.Empty;
         Layer = layer;
         Field = field;
         Parameter = parameter;
@@ -49,6 +85,9 @@ public sealed class GisDriftRow
     public string RevitKey { get; }
 
     public string UniqueId { get; }
+
+    /// <summary>The exact uniqueId supplied before any :ms&lt;BaseLevelId&gt; stripping, for qualifier validation.</summary>
+    internal string SuppliedUniqueId { get; }
 
     /// <summary>unit, fixture, level, ...</summary>
     public string Layer { get; }
@@ -139,6 +178,39 @@ public sealed class GisDriftShape
         string gdbAltName = "",
         string gdbCategory = "",
         string gdbRestriction = "")
+        : this(
+            edit,
+            revitKey,
+            uniqueId,
+            layer,
+            label,
+            levelId,
+            group,
+            keeps,
+            outline,
+            gdbName,
+            gdbAltName,
+            gdbCategory,
+            gdbRestriction,
+            suppliedUniqueId: uniqueId)
+    {
+    }
+
+    internal GisDriftShape(
+        string edit,
+        string revitKey,
+        string uniqueId,
+        string layer,
+        string label,
+        string levelId,
+        string group,
+        bool keeps,
+        IReadOnlyList<IReadOnlyList<IReadOnlyList<(double X, double Y)>>> outline,
+        string gdbName,
+        string gdbAltName,
+        string gdbCategory,
+        string gdbRestriction,
+        string suppliedUniqueId)
     {
         GdbName = gdbName;
         GdbAltName = gdbAltName;
@@ -147,6 +219,7 @@ public sealed class GisDriftShape
         Edit = edit;
         RevitKey = revitKey;
         UniqueId = uniqueId;
+        SuppliedUniqueId = suppliedUniqueId ?? string.Empty;
         Layer = layer;
         Label = label;
         LevelId = levelId;
@@ -162,6 +235,9 @@ public sealed class GisDriftShape
     public string RevitKey { get; }
 
     public string UniqueId { get; }
+
+    /// <summary>The exact uniqueId supplied before any :ms&lt;BaseLevelId&gt; stripping, for qualifier validation.</summary>
+    internal string SuppliedUniqueId { get; }
 
     public string Layer { get; }
 
@@ -342,77 +418,116 @@ public static class GisDrift
             // Dates stay text: a label or version that looks like a date must read back as written.
             using JsonTextReader reader = new(new StringReader(text ?? string.Empty)) { DateParseHandling = DateParseHandling.None };
             data = JToken.ReadFrom(reader);
+            if (reader.Read())
+            {
+                throw new FormatException("The drift file has trailing content after its JSON root.");
+            }
         }
         catch (JsonException error)
         {
             throw new FormatException($"The drift file is not JSON: {error.Message}", error);
         }
 
-        if (data is not JObject root || (string?)(root["schema"] as JValue) != Schema)
+        if (data is not JObject root || root["schema"] is not JValue { Type: JTokenType.String } schemaToken || (string?)schemaToken.Value != Schema)
         {
             throw new FormatException($"The file is not a Kanizu drift file (schema {Schema}).");
         }
 
         JToken? version = root["version"];
         // Kanizu writes the version as an integer (a u32); a number equal to it, such as 1.0, is the same version.
-        if (version is not JValue { Type: JTokenType.Integer or JTokenType.Float } number || Convert.ToDouble(number.Value, CultureInfo.InvariantCulture) != Version)
+        if (version is not JValue { Type: JTokenType.Integer or JTokenType.Float } number ||
+            !TryFiniteDouble(number, out double versionNumber) ||
+            versionNumber != Version)
         {
             throw new FormatException($"The drift file is version {version}; this tool reads version {Version}. Update Kanizu Revit.");
         }
 
+        string model = StringField(root, "model", "root");
+        string appliedVersion = StringField(root, "appliedVersion", "root");
+        int epsg = OptionalEpsg(root);
+        ValidateStringArray(root, "notPlaced");
+        ValidateNotPlacedStops(root);
+        ValidateStringArray(root, "gdbs");
+
         List<GisDriftRow> rows = new();
-        if (root["rows"] is JArray entries)
+        JProperty? rowsProperty = root.Property("rows");
+        if (rowsProperty is not null)
         {
-            foreach (JObject entry in entries.OfType<JObject>())
+            if (rowsProperty.Value is not JArray entries)
             {
-                string revitKey = Text(entry["revitKey"]);
-                string uniqueId = Text(entry["uniqueId"]);
-                string resolvedUniqueId = RevitKey.BaseUniqueIdOf(uniqueId.Length > 0 ? uniqueId : UniqueIdOf(revitKey));
+                throw new FormatException("The drift file's rows field must be a JSON array.");
+            }
+
+            for (int index = 0; index < entries.Count; index++)
+            {
+                if (entries[index] is not JObject entry)
+                {
+                    throw new FormatException($"The drift file's rows[{index}] must be a JSON object.");
+                }
+
+                string context = $"rows[{index}]";
+                string revitKey = StringField(entry, "revitKey", context);
+                string uniqueId = StringField(entry, "uniqueId", context);
+                string resolvedUniqueId = ResolveParsedUniqueId(revitKey, uniqueId);
+                _ = StringField(entry, "levelId", context);
                 rows.Add(new GisDriftRow(
                     revitKey,
                     resolvedUniqueId,
-                    Text(entry["layer"]),
-                    Text(entry["field"]),
-                    Text(entry["parameter"]),
-                    Text(entry["guid"]),
-                    Text(entry["binding"]),
-                    Text(entry["label"]),
-                    Text(entry["revit"]),
-                    Text(entry["gdb"]),
-                    Text(entry["base"]),
-                    Truthy(entry["conflict"]),
-                    Text(entry["gdbCategory"]),
-                    Text(entry["gdbRestriction"])));
+                    StringField(entry, "layer", context),
+                    StringField(entry, "field", context),
+                    StringField(entry, "parameter", context),
+                    StringField(entry, "guid", context),
+                    StringField(entry, "binding", context),
+                    StringField(entry, "label", context),
+                    OptionalStringField(entry, "revit", context),
+                    OptionalStringField(entry, "gdb", context),
+                    OptionalStringField(entry, "base", context),
+                    BoolField(entry, "conflict", context),
+                    OptionalStringField(entry, "gdbCategory", context),
+                    OptionalStringField(entry, "gdbRestriction", context),
+                    suppliedUniqueId: uniqueId));
             }
         }
 
         List<GisDriftShape> shapes = new();
-        if (root["shapes"] is JArray shapeEntries)
+        JProperty? shapesProperty = root.Property("shapes");
+        if (shapesProperty is not null)
         {
-            foreach (JObject entry in shapeEntries.OfType<JObject>())
+            if (shapesProperty.Value is not JArray shapeEntries)
             {
-                string revitKey = Text(entry["revitKey"]);
-                string uniqueId = Text(entry["uniqueId"]);
-                string resolvedUniqueId = RevitKey.BaseUniqueIdOf(uniqueId.Length > 0 ? uniqueId : UniqueIdOf(revitKey));
+                throw new FormatException("The drift file's shapes field must be a JSON array.");
+            }
+
+            for (int index = 0; index < shapeEntries.Count; index++)
+            {
+                if (shapeEntries[index] is not JObject entry)
+                {
+                    throw new FormatException($"The drift file's shapes[{index}] must be a JSON object.");
+                }
+
+                string context = $"shapes[{index}]";
+                string revitKey = StringField(entry, "revitKey", context);
+                string uniqueId = StringField(entry, "uniqueId", context);
+                string resolvedUniqueId = ResolveParsedUniqueId(revitKey, uniqueId);
                 shapes.Add(new GisDriftShape(
-                    Text(entry["edit"]),
+                    StringField(entry, "edit", context),
                     revitKey,
                     resolvedUniqueId,
-                    Text(entry["layer"]),
-                    Text(entry["label"]),
-                    Text(entry["levelId"]),
-                    Text(entry["group"]),
-                    Truthy(entry["keeps"]),
-                    Polygons(entry["outline"]),
-                    Text(entry["gdbName"]),
-                    Text(entry["gdbAltName"]),
-                    Text(entry["gdbCategory"]),
-                    Text(entry["gdbRestriction"])));
+                    StringField(entry, "layer", context),
+                    StringField(entry, "label", context),
+                    StringField(entry, "levelId", context),
+                    StringField(entry, "group", context),
+                    BoolField(entry, "keeps", context),
+                    Polygons(entry["outline"], context),
+                    OptionalStringField(entry, "gdbName", context),
+                    OptionalStringField(entry, "gdbAltName", context),
+                    OptionalStringField(entry, "gdbCategory", context),
+                    OptionalStringField(entry, "gdbRestriction", context),
+                    suppliedUniqueId: uniqueId));
             }
         }
 
-        int epsg = root["epsg"] is JValue { Type: JTokenType.Integer } code ? Convert.ToInt32(code.Value, CultureInfo.InvariantCulture) : 0;
-        return new GisDriftFile(Text(root["model"]), Text(root["appliedVersion"]), rows, epsg, shapes);
+        return new GisDriftFile(model, appliedVersion, rows, epsg, shapes);
     }
 
     /// <summary>Reads a drift file, with or without a byte order mark.</summary>
@@ -444,11 +559,22 @@ public static class GisDrift
         Func<string, string, string, string?> current,
         GisToolStandard standard)
     {
-        List<(GisDriftRow Row, string Parameter, string Binding, string OldValue, string NewValue, List<GisDriftRow> Rows)> planned = new();
         List<string> problems = new();
-        Dictionary<(string, string, string), List<GisDriftRow>> rowsByTarget = new();
+        List<(string UniqueId, string Parameter, string Binding)> groupOrder = new();
+        Dictionary<(string UniqueId, string Parameter, string Binding), List<(GisDriftRow Row, string NewValue, string OldValue)>> groups = new();
         foreach (GisDriftRow row in driftFile.Rows)
         {
+            bool hasValidKey = RevitKey.TryParse(row.RevitKey, out _, out string keyUniqueId, out _);
+            if (hasValidKey && !UniqueIdMatchesKey(row.SuppliedUniqueId, keyUniqueId))
+            {
+                string named = (row.SuppliedUniqueId ?? string.Empty).Trim();
+                problems.Add($"{row.Describe()}: its uniqueId {named} is not the element its key names ({keyUniqueId.Trim()}). Nothing is written here.");
+                continue;
+            }
+
+            string lookupUniqueId = hasValidKey
+                ? RevitKey.BaseUniqueIdOf(row.UniqueId)
+                : (row.UniqueId ?? string.Empty).Trim();
             (string Parameter, string Binding)? target = Target(row);
             if (target is null)
             {
@@ -464,7 +590,7 @@ public static class GisDrift
                 if (row.GdbRestriction.Length > 0)
                 {
                     // Spelled as the export spells it, so RACHI_GAI agrees with rachi_gai.
-                    string restriction = ImdfRestrictionNormalizer.FloorTypeRestriction(current(row.UniqueId, RestrictionParameter, Type)) ?? string.Empty;
+                    string restriction = ImdfRestrictionNormalizer.FloorTypeRestriction(current(lookupUniqueId, RestrictionParameter, Type)) ?? string.Empty;
                     if (restriction != row.GdbRestriction)
                     {
                         problems.Add(
@@ -482,35 +608,94 @@ public static class GisDrift
                 continue;
             }
 
-            string? old = current(row.UniqueId, parameter, binding);
+            string? old = current(lookupUniqueId, parameter, binding);
             if (old is null)
             {
                 problems.Add($"{row.Describe()}: the element or its {parameter} parameter is not in this model.");
                 continue;
             }
 
-            if (Same(parameter, old, value!))
+            GisDriftRow plannedRow = string.Equals(lookupUniqueId, row.UniqueId, StringComparison.Ordinal)
+                ? row
+                : new GisDriftRow(
+                    row.RevitKey,
+                    lookupUniqueId,
+                    row.Layer,
+                    row.Field,
+                    row.Parameter,
+                    row.Guid,
+                    row.Binding,
+                    row.Label,
+                    row.Revit,
+                    row.Gdb,
+                    row.Base,
+                    row.Conflict,
+                    row.GdbCategory,
+                    row.GdbRestriction,
+                    row.SuppliedUniqueId);
+
+            (string UniqueId, string Parameter, string Binding) targetKey = (lookupUniqueId, parameter, binding);
+            if (!groups.TryGetValue(targetKey, out List<(GisDriftRow Row, string NewValue, string OldValue)>? entries))
             {
-                continue;
+                entries = new List<(GisDriftRow Row, string NewValue, string OldValue)>();
+                groups[targetKey] = entries;
+                groupOrder.Add(targetKey);
             }
 
-            (string, string, string) targetKey = (row.UniqueId, parameter, binding);
-            if (rowsByTarget.TryGetValue(targetKey, out List<GisDriftRow>? existingRows))
-            {
-                // A split feature can carry several GDB rows for one element and parameter: keep every
-                // row attached to the collapsed change so "Keep Revit's" records an answer for each GDB value.
-                existingRows.Add(row);
-                continue;
-            }
-
-            List<GisDriftRow> group = new() { row };
-            rowsByTarget[targetKey] = group;
-            planned.Add((row, parameter, binding, old, value!, group));
+            entries.Add((plannedRow, value!, old));
         }
 
-        List<GisDriftChange> changes = planned
-            .Select(item => new GisDriftChange(item.Row, item.Parameter, item.Binding, item.OldValue, item.NewValue, item.Rows.AsReadOnly()))
-            .ToList();
+        List<GisDriftChange> changes = new();
+        foreach ((string lookupUniqueId, string parameter, string binding) in groupOrder)
+        {
+            List<(GisDriftRow Row, string NewValue, string OldValue)> entries = groups[(lookupUniqueId, parameter, binding)];
+            List<string> distinctValues = new();
+            foreach ((_, string candidateNew, _) in entries)
+            {
+                if (!distinctValues.Any(existing => Same(parameter, existing, candidateNew)))
+                {
+                    distinctValues.Add(candidateNew);
+                }
+            }
+
+            if (distinctValues.Count > 1)
+            {
+                List<string> shown = distinctValues
+                    .Select(v =>
+                    {
+                        string normalized = GisToolStandard.Normalize(v);
+                        return normalized.Length > 0 ? normalized : "(empty)";
+                    })
+                    .OrderBy(v => v, StringComparer.Ordinal)
+                    .ToList();
+                bool hasConflict = entries.Any(item => item.Row.Conflict);
+                string describe = entries.Select(item => item.Row.Describe()).OrderBy(d => d, StringComparer.Ordinal).First();
+                string conflictNote = hasConflict ? " (also changed in Revit since the last apply)" : string.Empty;
+                problems.Add(
+                    $"{describe}: multiple differing GDB values ({string.Join(", ", shown)}) target the same Revit parameter {parameter} on {lookupUniqueId}{conflictNote}; change it in Revit by hand. Nothing is written here.");
+                continue;
+            }
+
+            string agreedNew = entries[0].NewValue;
+            if (entries.Count > 1 && entries.Skip(1).Any(item => !string.Equals(item.NewValue, agreedNew, StringComparison.Ordinal)))
+            {
+                agreedNew = GisToolStandard.Normalize(agreedNew);
+            }
+
+            if (Same(parameter, entries[0].OldValue, agreedNew))
+            {
+                continue;
+            }
+
+            changes.Add(new GisDriftChange(
+                entries[0].Row,
+                parameter,
+                binding,
+                entries[0].OldValue,
+                agreedNew,
+                entries.Select(item => item.Row).ToList().AsReadOnly()));
+        }
+
         return (changes, problems);
     }
 
@@ -578,58 +763,254 @@ public static class GisDrift
         return GisToolStandard.Normalize(old) == GisToolStandard.Normalize(value);
     }
 
-    /// <summary>A GeoJSON Polygon or MultiPolygon as polygons of rings; anything else as none.</summary>
-    private static IReadOnlyList<IReadOnlyList<IReadOnlyList<(double X, double Y)>>> Polygons(JToken? geometry)
+    /// <summary>A GeoJSON Polygon or MultiPolygon as polygons of rings; null/absent as none; malformed fails closed.</summary>
+    private static IReadOnlyList<IReadOnlyList<IReadOnlyList<(double X, double Y)>>> Polygons(JToken? geometry, string context)
     {
-        static IReadOnlyList<IReadOnlyList<(double X, double Y)>> Rings(JToken? rings) =>
-            (rings as JArray)?.OfType<JArray>()
-                .Select(ring => (IReadOnlyList<(double X, double Y)>)ring.OfType<JArray>()
-                    .Where(point => point.Count >= 2)
-                    .Select(point => ((double)point[0], (double)point[1]))
-                    .ToList())
-                .ToList()
-            ?? new List<IReadOnlyList<(double X, double Y)>>();
-
-        if (geometry is not JObject shape)
+        if (geometry is null || geometry.Type == JTokenType.Null)
         {
             return Array.Empty<IReadOnlyList<IReadOnlyList<(double X, double Y)>>>();
         }
 
-        return Text(shape["type"]) switch
+        if (geometry is not JObject shape)
         {
-            "Polygon" => new[] { Rings(shape["coordinates"]) },
-            "MultiPolygon" => (shape["coordinates"] as JArray)?.Select(Rings).ToList()
-                ?? new List<IReadOnlyList<IReadOnlyList<(double X, double Y)>>>(),
-            _ => Array.Empty<IReadOnlyList<IReadOnlyList<(double X, double Y)>>>(),
-        };
+            throw new FormatException($"The drift file's {context}.outline must be a GeoJSON object or null.");
+        }
+
+        string outlineContext = $"{context}.outline";
+        string geometryType = StringField(shape, "type", outlineContext);
+        JToken? coordinates = shape["coordinates"];
+        if (geometryType == "Polygon")
+        {
+            return new[] { Rings(coordinates, $"{outlineContext}.coordinates") };
+        }
+
+        if (geometryType == "MultiPolygon")
+        {
+            if (coordinates is not JArray polygonTokens)
+            {
+                throw new FormatException($"The drift file's {outlineContext}.coordinates must be a JSON array.");
+            }
+
+            List<IReadOnlyList<IReadOnlyList<(double X, double Y)>>> polygons = new(polygonTokens.Count);
+            for (int index = 0; index < polygonTokens.Count; index++)
+            {
+                polygons.Add(Rings(polygonTokens[index], $"{outlineContext}.coordinates[{index}]"));
+            }
+
+            return polygons;
+        }
+
+        throw new FormatException($"The drift file's {outlineContext} has unsupported geometry type '{geometryType}'.");
     }
 
-    private static string UniqueIdOf(string revitKey)
+    private static IReadOnlyList<IReadOnlyList<(double X, double Y)>> Rings(JToken? ringsToken, string context)
     {
-        string[] parts = revitKey.Split('|');
-        return parts.Length >= 3 ? RevitKey.BaseUniqueIdOf(parts[1]) : string.Empty;
+        if (ringsToken is not JArray ringTokens)
+        {
+            throw new FormatException($"The drift file's {context} must be a JSON array of rings.");
+        }
+
+        List<IReadOnlyList<(double X, double Y)>> rings = new(ringTokens.Count);
+        for (int ringIndex = 0; ringIndex < ringTokens.Count; ringIndex++)
+        {
+            if (ringTokens[ringIndex] is not JArray pointTokens)
+            {
+                throw new FormatException($"The drift file's {context}[{ringIndex}] must be a JSON array of points.");
+            }
+
+            List<(double X, double Y)> ring = new(pointTokens.Count);
+            for (int pointIndex = 0; pointIndex < pointTokens.Count; pointIndex++)
+            {
+                if (pointTokens[pointIndex] is not JArray point ||
+                    point.Count < 2 ||
+                    !TryFiniteDouble(point[0], out double x) ||
+                    !TryFiniteDouble(point[1], out double y))
+                {
+                    throw new FormatException($"The drift file's {context}[{ringIndex}][{pointIndex}] must be a finite [x, y] coordinate pair.");
+                }
+
+                ring.Add((x, y));
+            }
+
+            rings.Add(ring);
+        }
+
+        return rings;
     }
 
-    private static string Text(JToken? token)
+    /// <summary>
+    /// Checks a supplied uniqueId against the key's UniqueId segment BEFORE stripping :ms&lt;BaseLevelId&gt;.
+    /// Accepts empty/omitted, exact match (including exact :ms qualifier), or bare base UniqueId without :ms.
+    /// </summary>
+    internal static bool UniqueIdMatchesKey(string? suppliedUniqueId, string? keyUniqueId)
     {
-        if (token is null || token.Type == JTokenType.Null)
+        string named = (suppliedUniqueId ?? string.Empty).Trim();
+        if (named.Length == 0)
+        {
+            return true;
+        }
+
+        string trimmedKeyUniqueId = (keyUniqueId ?? string.Empty).Trim();
+        if (string.Equals(named, trimmedKeyUniqueId, StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        return !RevitKey.TrySplitMultistoryUniqueId(named, out _, out _) &&
+               string.Equals(named, RevitKey.BaseUniqueIdOf(trimmedKeyUniqueId), StringComparison.Ordinal);
+    }
+
+    private static string ResolveParsedUniqueId(string revitKey, string rawUniqueId)
+    {
+        string trimmedRaw = (rawUniqueId ?? string.Empty).Trim();
+        bool hasValidKey = RevitKey.TryParse(revitKey, out _, out string keyUniqueId, out _);
+        if (trimmedRaw.Length == 0)
+        {
+            return hasValidKey ? RevitKey.BaseUniqueIdOf(keyUniqueId) : string.Empty;
+        }
+
+        if (hasValidKey && UniqueIdMatchesKey(trimmedRaw, keyUniqueId))
+        {
+            return RevitKey.BaseUniqueIdOf(keyUniqueId);
+        }
+
+        return trimmedRaw;
+    }
+
+    private static string StringField(JObject obj, string field, string context)
+    {
+        JProperty? property = obj.Property(field);
+        if (property is null)
         {
             return string.Empty;
         }
 
-        return token.Type switch
+        if (property.Value is not JValue { Type: JTokenType.String } value)
         {
-            JTokenType.String => (string)token!,
-            JTokenType.Integer or JTokenType.Float or JTokenType.Boolean => Convert.ToString(((JValue)token).Value, CultureInfo.InvariantCulture) ?? string.Empty,
-            _ => token.ToString(Formatting.None),
-        };
+            throw new FormatException($"The drift file's {context}.{field} must be a string.");
+        }
+
+        return (string)value.Value!;
     }
 
-    private static bool Truthy(JToken? token) => token?.Type switch
+    private static string OptionalStringField(JObject obj, string field, string context)
     {
-        JTokenType.Boolean => (bool)token,
-        JTokenType.Integer => (long)token != 0,
-        JTokenType.String => ((string)token!).Length > 0,
-        _ => false,
-    };
+        JProperty? property = obj.Property(field);
+        if (property is null || property.Value.Type == JTokenType.Null)
+        {
+            return string.Empty;
+        }
+
+        if (property.Value is not JValue { Type: JTokenType.String } value)
+        {
+            throw new FormatException($"The drift file's {context}.{field} must be a string or null.");
+        }
+
+        return (string)value.Value!;
+    }
+
+    private static bool BoolField(JObject obj, string field, string context)
+    {
+        JProperty? property = obj.Property(field);
+        if (property is null)
+        {
+            return false;
+        }
+
+        if (property.Value is not JValue { Type: JTokenType.Boolean } value)
+        {
+            throw new FormatException($"The drift file's {context}.{field} must be a boolean.");
+        }
+
+        return (bool)value.Value!;
+    }
+
+    private static int OptionalEpsg(JObject root)
+    {
+        JProperty? property = root.Property("epsg");
+        if (property is null || property.Value.Type == JTokenType.Null)
+        {
+            return 0;
+        }
+
+        if (property.Value is not JValue { Type: JTokenType.Integer } value ||
+            !long.TryParse(Convert.ToString(value.Value, CultureInfo.InvariantCulture), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out long parsed) ||
+            parsed < 0 ||
+            parsed > int.MaxValue)
+        {
+            throw new FormatException("The drift file's epsg must be a non-negative integer.");
+        }
+
+        return (int)parsed;
+    }
+
+    private static void ValidateStringArray(JObject root, string field)
+    {
+        JProperty? property = root.Property(field);
+        if (property is null)
+        {
+            return;
+        }
+
+        if (property.Value is not JArray items)
+        {
+            throw new FormatException($"The drift file's {field} field must be a JSON array of strings.");
+        }
+
+        for (int index = 0; index < items.Count; index++)
+        {
+            if (items[index].Type != JTokenType.String)
+            {
+                throw new FormatException($"The drift file's {field}[{index}] must be a string.");
+            }
+        }
+    }
+
+    private static void ValidateNotPlacedStops(JObject root)
+    {
+        JProperty? property = root.Property("notPlacedStops");
+        if (property is null)
+        {
+            return;
+        }
+
+        if (property.Value is not JArray items)
+        {
+            throw new FormatException("The drift file's notPlacedStops field must be a JSON array.");
+        }
+
+        for (int index = 0; index < items.Count; index++)
+        {
+            if (items[index] is not JObject stop)
+            {
+                throw new FormatException($"The drift file's notPlacedStops[{index}] must be a JSON object.");
+            }
+
+            string context = $"notPlacedStops[{index}]";
+            _ = StringField(stop, "revitKey", context);
+            _ = StringField(stop, "layer", context);
+            _ = StringField(stop, "levelId", context);
+        }
+    }
+
+    private static bool TryFiniteDouble(JToken? token, out double result)
+    {
+        result = 0d;
+        if (token is not JValue { Type: JTokenType.Integer or JTokenType.Float } value)
+        {
+            return false;
+        }
+
+        string? text = Convert.ToString(value.Value, CultureInfo.InvariantCulture);
+        if (text is null ||
+            !double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double parsed) ||
+            double.IsNaN(parsed) ||
+            double.IsInfinity(parsed))
+        {
+            return false;
+        }
+
+        result = parsed;
+        return true;
+    }
 }

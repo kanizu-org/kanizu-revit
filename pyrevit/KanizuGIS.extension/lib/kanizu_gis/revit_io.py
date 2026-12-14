@@ -7,7 +7,7 @@ read with ElementId.Value, parameters are grouped with GroupTypeId.
 import System
 from Autodesk.Revit import DB
 
-from kanizu_gis import parameter_table, setup_plan, snapshot
+from kanizu_gis import drift, parameter_table, setup_plan, snapshot
 from kanizu_gis.standards import hex_to_rgb, normalize, parse_whole_number, rgb_to_hex
 
 FAMILY_CATEGORIES = [DB.BuiltInCategory.OST_GenericModel, DB.BuiltInCategory.OST_SpecialityEquipment]
@@ -454,8 +454,27 @@ def read_geo_project_info(doc):
         return None
 
 
+def host_model_key(doc, info=None):
+    """The host model key written into revit_key: lowercase ModelId, or doc:<documentKey>."""
+    if info is None:
+        info = read_geo_project_info(doc) or {}
+    model_id = info.get("ModelId") if isinstance(info, dict) else u""
+    path = normalize(getattr(doc, "PathName", u""))
+    if path:
+        try:
+            path = System.IO.Path.GetFullPath(path)
+        except Exception:
+            pass
+        document_key = u"path:" + path.upper()
+    else:
+        title = normalize(getattr(doc, "Title", u""))
+        document_key = u"title:" + title if title else u"title:<unsaved>"
+    return drift.create_model_key(model_id, document_key)
+
+
 def _drift_parameter(doc, unique_id, name, binding):
-    element = doc.GetElement(unique_id)
+    base_id = drift.base_unique_id(unique_id)
+    element = doc.GetElement(base_id) if base_id else None
     if element is None:
         return None
     if binding == "type":

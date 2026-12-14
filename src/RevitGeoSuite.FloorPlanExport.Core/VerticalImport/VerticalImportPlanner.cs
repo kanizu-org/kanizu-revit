@@ -126,7 +126,7 @@ public static class VerticalImportPlanner
 
         foreach (VerticalCirculationShaft shaft in document.Shafts)
         {
-            elevators.Add(PlanElevator(shaft, matchByKanizuId, projector, effectiveOptions, existingById, allWarnings));
+            elevators.Add(PlanElevator(shaft, matchByKanizuId, targetLevels, projector, effectiveOptions, existingById, allWarnings));
         }
 
         foreach (VerticalCirculationVoid voidOpening in document.VoidedOpenings)
@@ -1007,6 +1007,7 @@ public static class VerticalImportPlanner
     private static ElevatorShaftPlan PlanElevator(
         VerticalCirculationShaft shaft,
         Dictionary<string, VerticalImportLevelMatch> matchByKanizuId,
+        IReadOnlyList<VerticalImportTargetLevel> targetLevels,
         VerticalImportCoordinateProjector projector,
         VerticalImportPlanOptions options,
         Dictionary<string, VerticalImportLinkElement> existingById,
@@ -1136,12 +1137,8 @@ public static class VerticalImportPlanner
         // (which checks Top - MinimumCarHeightMeters >= levelElevation) round-trips cleanly.
         double heightM = Math.Max(DefaultElevatorMinHeightMeters, Math.Max(0.0d, topElevM - baseElevM) + DefaultElevatorMinHeightMeters);
 
-        string levelsServed = string.Join(
-            ",",
-            matchedStops
-                .Select(s => s.LevelMatch.TargetLevel!.LevelsServedToken)
-                .Where(t => !string.IsNullOrWhiteSpace(t))
-                .Distinct(StringComparer.Ordinal));
+        string? stopList = BuildLevelsServedValue(shaft.Id, matchedStops, targetLevels, AddWarn);
+        string levelsServed = stopList ?? string.Empty;
 
         if (matchedStops.Count == 1)
         {
@@ -1196,6 +1193,11 @@ public static class VerticalImportPlanner
                 VerticalImportWarningSeverity.Warning,
                 $"Elevator '{shaft.Id}' skipped because none of its stop levels matched any Revit level.");
         }
+        else if (stopList == null)
+        {
+            // An empty parameter would serve every level spanned by the car.
+            action = VerticalImportElementAction.SkipInvalid;
+        }
         else
         {
             (action, existingUid) = ResolveIdempotentAction(shaft.Id, hash, existingById, options);
@@ -1228,6 +1230,118 @@ public static class VerticalImportPlanner
             existingUid,
             Array.AsReadOnly(warningKeys.ToArray()),
             Array.AsReadOnly(warnings.ToArray()));
+    }
+
+    private static string? BuildLevelsServedValue(
+        string shaftId,
+        IReadOnlyList<ElevatorStopPlan> matchedStops,
+        IReadOnlyList<VerticalImportTargetLevel> targetLevels,
+        Action<string, string, VerticalImportWarningSeverity, string> addWarn)
+    {
+        List<VerticalImportTargetLevel> uniqueTargets = new();
+        HashSet<long> seenTargetIds = new();
+        foreach (VerticalImportTargetLevel target in targetLevels)
+        {
+            if (seenTargetIds.Add(target.ElementId))
+            {
+                uniqueTargets.Add(target);
+            }
+        }
+
+        List<string> tokens = new();
+        HashSet<long> seenStopTargetIds = new();
+        HashSet<string> seenTokens = new(StringComparer.OrdinalIgnoreCase);
+        foreach (ElevatorStopPlan stop in matchedStops)
+        {
+            VerticalImportTargetLevel target = stop.LevelMatch.TargetLevel!;
+            if (!seenStopTargetIds.Add(target.ElementId))
+            {
+                continue;
+            }
+
+            string shortCandidate = (target.ShortName ?? string.Empty).Trim();
+            string fullCandidate = (target.Name ?? string.Empty).Trim();
+            string chosen;
+            if (shortCandidate.Length > 0 && IsUniqueLevelsServedToken(shortCandidate, target, uniqueTargets))
+            {
+                chosen = shortCandidate;
+            }
+            else if (fullCandidate.Length > 0 && IsUniqueLevelsServedToken(fullCandidate, target, uniqueTargets))
+            {
+                chosen = fullCandidate;
+            }
+            else
+            {
+                // Retain a single ambiguous token for the exporter's diagnostics. Splitting
+                // a level name here could turn one stop into several unrelated floors.
+                chosen = IsSingleLevelToken(fullCandidate) ? fullCandidate : shortCandidate;
+                if (!IsSingleLevelToken(chosen))
+                {
+                    addWarn(
+                        "VI-EV-005",
+                        "verticalImport.warn.elevatorStopLevelTokenInvalid",
+                        VerticalImportWarningSeverity.Warning,
+                        $"Elevator '{shaftId}' skipped because level '{target.Name}' needs a name or short name without a list separator.");
+                    return null;
+                }
+
+                addWarn(
+                    "VI-EV-004",
+                    "verticalImport.warn.elevatorStopLevelTokenAmbiguous",
+                    VerticalImportWarningSeverity.Warning,
+                    $"Elevator '{shaftId}' stop level '{(fullCandidate.Length > 0 ? fullCandidate : shortCandidate)}' has neither a unique short name nor a unique full name across Revit levels; gis_levels_served may be rejected on export.");
+            }
+
+            if (chosen.Length > 0 && seenTokens.Add(chosen))
+            {
+                tokens.Add(chosen);
+            }
+        }
+
+        return string.Join(",", tokens);
+    }
+
+    private static bool TargetLevelAnswers(VerticalImportTargetLevel level, string token)
+    {
+        string trimmed = (token ?? string.Empty).Trim();
+        if (trimmed.Length == 0)
+        {
+            return false;
+        }
+
+        return string.Equals((level.Name ?? string.Empty).Trim(), trimmed, StringComparison.OrdinalIgnoreCase) ||
+               (!string.IsNullOrWhiteSpace(level.ShortName) &&
+                string.Equals(level.ShortName!.Trim(), trimmed, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static bool IsSingleLevelToken(string candidate) =>
+        !string.IsNullOrWhiteSpace(candidate) && !VerticalCirculation.ContainsLevelListSeparator(candidate);
+
+    private static bool IsUniqueLevelsServedToken(
+        string candidate,
+        VerticalImportTargetLevel target,
+        IReadOnlyList<VerticalImportTargetLevel> uniqueTargets)
+    {
+        if (!IsSingleLevelToken(candidate))
+        {
+            return false;
+        }
+
+        int matchCount = 0;
+        bool matchedSelf = false;
+        foreach (VerticalImportTargetLevel level in uniqueTargets)
+        {
+            if (TargetLevelAnswers(level, candidate))
+            {
+                matchCount++;
+                if (level.ElementId == target.ElementId)
+                {
+                    matchedSelf = true;
+                }
+            }
+        }
+
+        return matchedSelf && matchCount == 1;
     }
 
     private static void ComputeElevatorPose(

@@ -129,20 +129,41 @@ public static class VerticalCirculation
 
     private static readonly char[] LevelListSeparators = { ',', '、', '，', ';', '；', '\n' };
 
+    internal static bool ContainsLevelListSeparator(string? value) =>
+        !string.IsNullOrEmpty(value) && value!.IndexOfAny(LevelListSeparators) >= 0;
+
     /// <summary>Two elevator objects are one shaft when their plan footprints overlap by at least this share of the smaller one.</summary>
     public const double ShaftOverlapShare = 0.5d;
 
     /// <summary>
     /// The export ids of the levels a shaft's elevator stops at, lowest first. With <paramref name="levelsServed"/>
     /// (<c>gis_levels_served</c> on an object of the shaft: level names or short names) those levels, and names that
-    /// match no level go to <paramref name="unknownNames"/>. Without it, the levels each car in the shaft
-    /// stands on or spans, and nothing when that is fewer than two.
+    /// match no level (or ambiguously match multiple levels) go to <paramref name="unknownNames"/>. Without it, the
+    /// levels each car in the shaft stands on or spans, and nothing when that is fewer than two.
     /// </summary>
     public static IReadOnlyList<string> ResolveLevelsServed(
         IReadOnlyList<ElevatorStop> levels,
         IEnumerable<ElevatorCar> shaft,
         string? levelsServed,
         ICollection<string> unknownNames)
+    {
+        return ResolveLevelsServed(levels, shaft, levelsServed, unknownNames, ambiguousNames: null);
+    }
+
+    /// <summary>
+    /// The export ids of the levels a shaft's elevator stops at, lowest first. With <paramref name="levelsServed"/>
+    /// (<c>gis_levels_served</c> on an object of the shaft: level names or short names) those levels, names that
+    /// match no level go to <paramref name="unknownNames"/>, and names that ambiguously match multiple levels
+    /// (including case-insensitive collisions) never silently pick a floor and go to <paramref name="ambiguousNames"/>
+    /// (or <paramref name="unknownNames"/> when <paramref name="ambiguousNames"/> is null). Without it, the levels
+    /// each car in the shaft stands on or spans, and nothing when that is fewer than two.
+    /// </summary>
+    public static IReadOnlyList<string> ResolveLevelsServed(
+        IReadOnlyList<ElevatorStop> levels,
+        IEnumerable<ElevatorCar> shaft,
+        string? levelsServed,
+        ICollection<string> unknownNames,
+        ICollection<string>? ambiguousNames)
     {
         string[] names = (levelsServed ?? string.Empty)
             .Split(LevelListSeparators, StringSplitOptions.RemoveEmptyEntries)
@@ -155,14 +176,19 @@ public static class VerticalCirculation
             List<ElevatorStop> named = new();
             foreach (string name in names)
             {
-                ElevatorStop? match = levels.FirstOrDefault(level => level.Answers(name));
-                if (match == null)
+                List<ElevatorStop> matches = levels.Where(level => level.Answers(name)).ToList();
+                int distinctLevelCount = matches.Select(level => level.ExportId).Distinct(StringComparer.Ordinal).Count();
+                if (distinctLevelCount == 1)
+                {
+                    named.Add(matches[0]);
+                }
+                else if (distinctLevelCount == 0)
                 {
                     unknownNames.Add(name);
                 }
                 else
                 {
-                    named.Add(match);
+                    (ambiguousNames ?? unknownNames).Add(name);
                 }
             }
 
@@ -356,8 +382,14 @@ public sealed class ElevatorStop
 
     public bool Answers(string name)
     {
-        return string.Equals(Name.Trim(), name, StringComparison.OrdinalIgnoreCase) ||
-               (!string.IsNullOrWhiteSpace(ShortName) && string.Equals(ShortName!.Trim(), name, StringComparison.OrdinalIgnoreCase));
+        string trimmed = (name ?? string.Empty).Trim();
+        if (trimmed.Length == 0)
+        {
+            return false;
+        }
+
+        return string.Equals(Name.Trim(), trimmed, StringComparison.OrdinalIgnoreCase) ||
+               (!string.IsNullOrWhiteSpace(ShortName) && string.Equals(ShortName!.Trim(), trimmed, StringComparison.OrdinalIgnoreCase));
     }
 }
 

@@ -404,4 +404,72 @@ public sealed class GisDriftHostScopeTests
         Assert.Equal(2, scope.File.Rows.Count);
         Assert.Equal(2, scope.File.Shapes.Count);
     }
+
+    [Fact]
+    public void GisDriftParseAndHostScope_RejectMismatchedMultistoryQualifierWhileAcceptingExactAndBare()
+    {
+        string msKey = RevitKey.CreateForMultistory(Host, "u-stair", 101L)!;
+        string bareKey = HostKey("u-plain");
+        string linkedMsKey = RevitKey.CreateForMultistory(RevitKey.QualifyForLinkInstance(Host, LinkInstance), "u-stair", 101L)!;
+        string json = $$"""
+        {
+          "schema": "kanizu.gis-drift",
+          "version": 1,
+          "model": "{{Host}}",
+          "appliedVersion": "1",
+          "rows": [
+            { "revitKey": "{{msKey}}", "uniqueId": "u-stair:ms101", "layer": "unit", "field": "name", "revit": "Old", "gdb": "Exact MS OK" },
+            { "revitKey": "{{msKey}}", "uniqueId": "u-stair", "layer": "unit", "field": "alt_name", "revit": "", "gdb": "Bare OK" },
+            { "revitKey": "{{msKey}}", "layer": "unit", "field": "direction", "revit": "down", "gdb": "up" },
+            { "revitKey": "{{msKey}}", "uniqueId": "u-stair:ms202", "layer": "unit", "field": "name", "revit": "Old", "gdb": "Wrong MS" },
+            { "revitKey": "{{msKey}}", "uniqueId": "u-stair:ms-101", "layer": "unit", "field": "name", "revit": "Old", "gdb": "Wrong Sign MS" },
+            { "revitKey": "{{msKey}}", "uniqueId": "u-stair:ms0101", "layer": "unit", "field": "name", "revit": "Old", "gdb": "Leading Zero MS" },
+            { "revitKey": "{{msKey}}", "uniqueId": "u-stair:msabc", "layer": "unit", "field": "name", "revit": "Old", "gdb": "Malformed MS" },
+            { "revitKey": "{{bareKey}}", "uniqueId": "u-plain:ms202", "layer": "unit", "field": "name", "revit": "Old", "gdb": "Spurious MS" },
+            { "revitKey": "{{linkedMsKey}}", "uniqueId": "u-stair:ms101", "layer": "unit", "field": "name", "revit": "Old", "gdb": "Linked Exact" },
+            { "revitKey": "{{linkedMsKey}}", "uniqueId": "u-stair", "layer": "unit", "field": "name", "revit": "Old", "gdb": "Linked Bare" },
+            { "revitKey": "{{Host}}|u-stair:ms101|-1", "uniqueId": "u-stair:ms101", "layer": "unit", "field": "name", "revit": "Old", "gdb": "Malformed Neg Part" },
+            { "revitKey": "{{Host}}|u-stair:ms101|0|0", "layer": "unit", "field": "name", "revit": "Old", "gdb": "Malformed Four Parts" }
+          ],
+          "shapes": [
+            { "edit": "reshaped", "revitKey": "{{msKey}}", "uniqueId": "u-stair:ms101", "layer": "unit", "levelId": "L1" },
+            { "edit": "reshaped", "revitKey": "{{msKey}}", "uniqueId": "u-stair", "layer": "unit", "levelId": "L2" },
+            { "edit": "reshaped", "revitKey": "{{msKey}}", "uniqueId": "u-stair:ms202", "layer": "unit", "levelId": "L3" },
+            { "edit": "reshaped", "revitKey": "{{bareKey}}", "uniqueId": "u-plain:ms202", "layer": "unit", "levelId": "L4" },
+            { "edit": "reshaped", "revitKey": "{{linkedMsKey}}", "uniqueId": "u-stair:ms101", "layer": "unit", "levelId": "L5" }
+          ]
+        }
+        """;
+
+        GisDriftFile parsed = GisDrift.Parse(json);
+        GisDriftHostScope scope = GisDriftHostScope.Of(parsed, Host);
+
+        Assert.Equal(
+            new[] { ("u-stair", "Exact MS OK"), ("u-stair", "Bare OK"), ("u-stair", "up") },
+            scope.File.Rows.Select(r => (r.UniqueId, r.Gdb)));
+        Assert.Equal(
+            new[] { ("u-stair", "L1"), ("u-stair", "L2") },
+            scope.File.Shapes.Select(s => (s.UniqueId, s.LevelId)));
+        Assert.Equal(12, scope.Problems.Count);
+        Assert.Contains("u-stair:ms202", scope.Problems[0]);
+        Assert.Contains("u-stair:ms101", scope.Problems[0]);
+
+        // Unscoped GisDrift.Plan also refuses a parsed row with a mismatched uniqueId qualifier.
+        GisDriftFile singleMismatch = GisDrift.Parse($$"""
+        {
+          "schema": "kanizu.gis-drift",
+          "version": 1,
+          "model": "{{Host}}",
+          "appliedVersion": "1",
+          "rows": [
+            { "revitKey": "{{msKey}}", "uniqueId": "u-stair:ms202", "layer": "unit", "field": "name", "revit": "Old", "gdb": "Wrong MS" }
+          ]
+        }
+        """);
+        var (unscopedChanges, unscopedProblems) = GisDrift.Plan(singleMismatch, Model("u-stair"), Standard);
+        Assert.Empty(unscopedChanges);
+        string mismatchProblem = Assert.Single(unscopedProblems);
+        Assert.Contains("u-stair:ms202", mismatchProblem);
+        Assert.Contains("u-stair:ms101", mismatchProblem);
+    }
 }

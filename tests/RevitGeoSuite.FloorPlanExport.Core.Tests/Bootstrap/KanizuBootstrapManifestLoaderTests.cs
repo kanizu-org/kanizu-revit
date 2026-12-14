@@ -179,6 +179,16 @@ public sealed class KanizuBootstrapManifestLoaderTests : IDisposable
         Assert.Contains("Duplicate level name", ex.Message, StringComparison.OrdinalIgnoreCase);
     }
 
+    [Fact]
+    public void ParseAndValidate_CaseInsensitiveDuplicateLevelNames_Rejected()
+    {
+        string dup = BuildSampleManifestJson().Replace("\"name\": \"B1F\"", "\"name\": \"1f\"");
+        InvalidOperationException ex = Assert.Throws<InvalidOperationException>(() =>
+            KanizuBootstrapManifestLoader.ParseAndValidate(dup, _tempDir, checkFilesExist: false));
+
+        Assert.Contains("Duplicate level name", ex.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
     internal static string BuildSampleManifestJson()
     {
         return @"{

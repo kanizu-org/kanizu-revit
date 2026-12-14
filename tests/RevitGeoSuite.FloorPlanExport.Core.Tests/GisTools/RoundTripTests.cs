@@ -151,6 +151,22 @@ public sealed class RoundTripTests
         Assert.NotEqual(text, newer);
         File.WriteAllText(path, newer);
         Assert.Equal(new[] { RoundTripState.Blocked }, States(dir));
+
+        // Malformed drift payloads that Rust's serde_json rejects must also block here (never report InSync).
+        string[] malformed =
+        {
+            $"{{\"schema\":\"kanizu.gis-drift\",\"version\":1,\"model\":\"{Model}\",\"appliedVersion\":\"{First}\",\"rows\":\"corrupt\"}}",
+            $"{{\"schema\":\"kanizu.gis-drift\",\"version\":1,\"model\":\"{Model}\",\"appliedVersion\":\"{First}\",\"rows\":[null]}}",
+            $"{{\"schema\":\"kanizu.gis-drift\",\"version\":1,\"model\":\"{Model}\",\"appliedVersion\":\"{First}\",\"rows\":[],\"shapes\":\"corrupt\"}}",
+            $"{{\"schema\":\"kanizu.gis-drift\",\"version\":1,\"model\":\"{Model}\",\"appliedVersion\":\"{First}\",\"rows\":[],\"epsg\":\"6677\"}}",
+            $"{{\"schema\":\"kanizu.gis-drift\",\"version\":1,\"model\":\"{Model}\",\"appliedVersion\":\"{First}\",\"rows\":[],\"shapes\":[{{\"edit\":\"reshaped\",\"outline\":{{\"type\":\"Polygon\",\"coordinates\":[[[true,0],[1,0],[1,1],[0,0]]]}}}}]}}",
+            $"{{\"schema\":\"kanizu.gis-drift\",\"version\":1,\"model\":\"{Model}\",\"appliedVersion\":\"{First}\",\"rows\":[]}} trailing",
+        };
+        foreach (string payload in malformed)
+        {
+            File.WriteAllText(path, payload, new UTF8Encoding(false));
+            Assert.Equal(new[] { RoundTripState.Blocked }, States(dir));
+        }
     }
 
     private static string Local(string station, string relative) =>

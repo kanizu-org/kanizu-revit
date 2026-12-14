@@ -54,7 +54,7 @@ public sealed class GisDriftHostScope
         List<GisDriftRow> rows = new();
         foreach (GisDriftRow row in file.Rows)
         {
-            string? whyNot = WhyNotTheHosts(row.RevitKey, row.UniqueId, host);
+            string? whyNot = WhyNotTheHosts(row.RevitKey, row.SuppliedUniqueId, host);
             if (whyNot == null)
             {
                 rows.Add(row);
@@ -69,7 +69,7 @@ public sealed class GisDriftHostScope
         List<string?> whyNotShape = file.Shapes
             .Select(shape => IsDrawnByHand(shape)
                 ? WhyNotDrawnForTheHost(file.Model, host)
-                : WhyNotTheHosts(shape.RevitKey, shape.UniqueId, host))
+                : WhyNotTheHosts(shape.RevitKey, shape.SuppliedUniqueId, host))
             .ToList();
         HashSet<string> brokenGroups = new(StringComparer.Ordinal);
         for (int index = 0; index < file.Shapes.Count; index++)
@@ -174,9 +174,7 @@ public sealed class GisDriftHostScope
 
         string named = (uniqueId ?? string.Empty).Trim();
         string trimmedKeyUniqueId = keyUniqueId.Trim();
-        return named.Length == 0 ||
-               string.Equals(named, trimmedKeyUniqueId, StringComparison.Ordinal) ||
-               string.Equals(named, RevitKey.BaseUniqueIdOf(trimmedKeyUniqueId), StringComparison.Ordinal)
+        return GisDrift.UniqueIdMatchesKey(named, trimmedKeyUniqueId)
             ? null
             : $"its uniqueId {named} is not the element its key names ({trimmedKeyUniqueId}). {Nothing}";
     }
