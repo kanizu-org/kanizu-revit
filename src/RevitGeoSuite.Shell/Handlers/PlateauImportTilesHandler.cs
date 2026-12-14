@@ -202,18 +202,21 @@ public sealed class PlateauImportTilesHandler : IRpcHandler
 
             progress.Report(new JobProgress { Phase = "completed", Percent = 100, Message = "Import complete" });
 
-            return (object?)new
-            {
-                tilesImported = tileIds.Count,
-                importedElements = result.ImportedElementCount,
-                groups = result.CreatedGroupCount,
-                summary = result.SummaryMessage,
-                warnings = result.WarningMessages
-            };
+            return SolidsResult(result);
         });
 
         return Task.FromResult<object?>(new JobStarted { JobId = jobId });
     }
+
+    /// <summary>The job result of a 3D import: what the import reports, never the request's counts.</summary>
+    internal static object SolidsResult(PlateauImportResult result) => new
+    {
+        tilesImported = result.ImportedTileIds.Count,
+        importedElements = result.ImportedElementCount,
+        groups = result.CreatedGroupCount,
+        summary = result.SummaryMessage,
+        warnings = result.WarningMessages
+    };
 
     /// <summary>
     /// Links the PLATEAU 2D linework one grid (tile) at a time: each grid's DXF is written off-thread in the

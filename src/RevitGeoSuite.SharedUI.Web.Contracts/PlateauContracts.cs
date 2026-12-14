@@ -470,3 +470,65 @@ public sealed class PlateauOnlineImportResponse
     public string[] Warnings { get; set; } = Array.Empty<string>();
     public PlateauOnlineImportAreaResult[] AreaResults { get; set; } = Array.Empty<PlateauOnlineImportAreaResult>();
 }
+
+/// <summary>Payload of the <c>plateau.context.inspect</c> request.</summary>
+[TsExport]
+public sealed class PlateauContextInspectRequest
+{
+    public string DocumentId { get; set; } = string.Empty;
+
+    public long Revision { get; set; }
+}
+
+/// <summary>One grouped PLATEAU context inventory entry in the open project.</summary>
+[TsExport]
+public sealed class PlateauContextEntry
+{
+    public string EntryId { get; set; } = string.Empty;
+
+    public string ContextId { get; set; } = string.Empty;
+
+    public string Layer { get; set; } = string.Empty;
+
+    public string Partition { get; set; } = string.Empty;
+
+    public int Count { get; set; }
+
+    /// <summary>One of <c>original</c>, <c>copy</c>, <c>ambiguous</c> or <c>unreadable</c>.</summary>
+    public string Status { get; set; } = string.Empty;
+}
+
+/// <summary>Response of the <c>plateau.context.inspect</c> request.</summary>
+[TsExport]
+public sealed class PlateauContextInspectResponse
+{
+    public string DocumentId { get; set; } = string.Empty;
+
+    public long Revision { get; set; }
+
+    public PlateauContextEntry[] Entries { get; set; } = Array.Empty<PlateauContextEntry>();
+
+    public int LegacyCount { get; set; }
+}
+
+/// <summary>Payload of the <c>plateau.context.select</c> request.</summary>
+[TsExport]
+public sealed class PlateauContextSelectRequest
+{
+    public string DocumentId { get; set; } = string.Empty;
+
+    public long Revision { get; set; }
+
+    public string EntryId { get; set; } = string.Empty;
+}
+
+/// <summary>Response of the <c>plateau.context.select</c> request.</summary>
+[TsExport]
+public sealed class PlateauContextSelectResponse
+{
+    public string DocumentId { get; set; } = string.Empty;
+
+    public long Revision { get; set; }
+
+    public int SelectedCount { get; set; }
+}

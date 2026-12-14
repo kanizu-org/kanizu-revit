@@ -17,6 +17,7 @@
   import StationShellImportTool from './shell/StationShellImportTool.svelte'
   import type { ShellImportPhase } from './shell/types'
   import TemplateReadinessBanner from './TemplateReadinessBanner.svelte'
+  import ManageDrawer from './manage/ManageDrawer.svelte'
   import type {
     GeoreferenceCurrentStateResponse,
     PlateauOnlineArea,
@@ -1369,6 +1370,11 @@
   )
   const canGoBack = $derived(step !== 'source' && step !== 'import' && !importing && !(isTool && toolPhase !== 'options') && !osmImporting)
   let inspectorOpen = $state(true)
+
+  // Manage lists the PLATEAU context already in the project. It opens only when asked, from the
+  // PLATEAU source and selection views, and leaves the selection and the import controls as they are.
+  let manageOpen = $state(false)
+  const canManage = $derived((source === 'local' || source === 'online') && (step === 'preflight' || step === 'select'))
 </script>
 
 {#snippet panel()}
@@ -1377,6 +1383,13 @@
   {/if}
   {#if error && step !== 'import' && !isTool}
     <Banner tone="danger" onclose={() => (error = null)} closeLabel={$t('Common.Dismiss', 'Dismiss')}>{error}</Banner>
+  {/if}
+
+  {#if canManage}
+    <div class="flex items-center justify-between gap-2">
+      <span id="import-manage-hint" class="min-w-0 text-small text-muted-foreground">{$t('Import.Manage.EntryHint', 'PLATEAU context in this project')}</span>
+      <Button size="sm" icon="layers" aria-describedby="import-manage-hint" aria-haspopup="dialog" onclick={() => (manageOpen = true)}>{$t('Import.Manage.Open', 'Manage')}</Button>
+    </div>
   {/if}
 
   {#if step === 'preflight'}
@@ -1579,3 +1592,5 @@
     {@render backBar()}
   </section>
 {/if}
+
+<ManageDrawer bind:open={manageOpen} {fmt} />

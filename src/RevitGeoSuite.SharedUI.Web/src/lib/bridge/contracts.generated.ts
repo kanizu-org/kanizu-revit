@@ -1108,6 +1108,15 @@ export interface PlateauCkanResourcesResponse {
   slug: string
 }
 
+export interface PlateauContextEntry {
+  contextId: string
+  count: number
+  entryId: string
+  layer: string
+  partition: string
+  status: string
+}
+
 export interface PlateauContextExportFormats {
   dxf: boolean
   shapefile: boolean
@@ -1152,6 +1161,30 @@ export interface PlateauContextExportResponse {
   files: number
   summary: string
   warnings: string[]
+}
+
+export interface PlateauContextInspectRequest {
+  documentId: string
+  revision: number
+}
+
+export interface PlateauContextInspectResponse {
+  documentId: string
+  entries: PlateauContextEntry[]
+  legacyCount: number
+  revision: number
+}
+
+export interface PlateauContextSelectRequest {
+  documentId: string
+  entryId: string
+  revision: number
+}
+
+export interface PlateauContextSelectResponse {
+  documentId: string
+  revision: number
+  selectedCount: number
 }
 
 export interface PlateauGroundImportRequest {
@@ -2084,6 +2117,8 @@ export interface RpcMethods {
   'plateau.ckanDownload': { request: PlateauCkanDownloadRequest; response: JobStarted }
   'plateau.ckanDownloadCheck': { request: PlateauCkanDownloadCheckRequest; response: PlateauCkanDownloadCheckResponse }
   'plateau.ckanResources': { request: PlateauCkanResourcesRequest; response: PlateauCkanResourcesResponse }
+  'plateau.context.inspect': { request: PlateauContextInspectRequest; response: PlateauContextInspectResponse }
+  'plateau.context.select': { request: PlateauContextSelectRequest; response: PlateauContextSelectResponse }
   'plateau.exportContext': { request: PlateauContextExportRequest; response: JobStarted }
   'plateau.exportContext.prepare': { request: PlateauContextExportRequest; response: JobStarted }
   'plateau.importGround': { request: PlateauGroundImportRequest; response: JobStarted }

@@ -95,13 +95,20 @@ internal sealed class PlateauContextLinkKey
     }
 
     /// <summary>
-    /// Strict parse: exactly the six properties with their exact names, <c>version</c> the integer 1,
-    /// non-blank trimmed strings, a known layer and a lower-case SHA-256 revision. Anything else is invalid.
+    /// Longer keys are never written and never read. Refresh and the ownership inventory classify them alike,
+    /// as unreadable, so a key the inventory can't show is never one a refresh may replace or delete.
+    /// </summary>
+    public const int MaxJsonLength = 4_096;
+
+    /// <summary>
+    /// Strict parse: at most <see cref="MaxJsonLength"/> characters, exactly the six properties with their exact
+    /// names, <c>version</c> the integer 1, non-blank trimmed strings, a known layer and a lower-case SHA-256
+    /// revision. Anything else is invalid.
     /// </summary>
     public static bool TryParse(string? json, out PlateauContextLinkKey? key)
     {
         key = null;
-        if (string.IsNullOrWhiteSpace(json))
+        if (string.IsNullOrWhiteSpace(json) || json!.Length > MaxJsonLength)
         {
             return false;
         }
