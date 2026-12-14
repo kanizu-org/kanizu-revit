@@ -20,9 +20,9 @@ using RevitGeoSuite.SharedUI.Web.Contracts;
 namespace RevitGeoSuite.Shell.Handlers;
 
 /// <summary>
-/// <c>plateau.importGround</c> — builds a native Revit <see cref="Autodesk.Revit.DB.Architecture.TopographySurface"/>
-/// from PLATEAU DEM at correct heights, anchored on the project's georeference. Two sources feed the
-/// same grid builder + topography importer:
+/// <c>plateau.importGround</c> — builds or refreshes the native Revit <see cref="Autodesk.Revit.DB.Toposolid"/>
+/// for PLATEAU ground from DEM at correct heights, anchored on the project's georeference. Two sources feed the
+/// same grid builder + toposolid importer:
 /// <list type="bullet">
 /// <item><c>local</c> — scans a PLATEAU folder and builds a <see cref="DemSampler"/> from its Relief
 /// (dem) surfaces. Orthometric, so no geoid offset.</item>
@@ -151,8 +151,11 @@ public sealed class PlateauGroundImportHandler : IRpcHandler
                     new ContextGeometryBuilder(transformer).BuildReliefSampler(scanResult, referenceContext, tileIds, warnings));
                 if (sampler is null || sampler.IsEmpty)
                 {
+                    string unreadable = scanResult.UnreadableFilePaths.Count > 0
+                        ? " These files could not be read: " + string.Join(", ", scanResult.UnreadableFilePaths.Select(System.IO.Path.GetFileName)) + ". Fix them or download them again."
+                        : string.Empty;
                     throw new InvalidOperationException(
-                        "The selected tiles contain no DEM (Relief) surfaces. Pick tiles that include a 'dem' dataset, or download it for this area.");
+                        "The selected tiles contain no DEM (Relief) surfaces. Pick tiles that include a 'dem' dataset, or download it for this area." + unreadable);
                 }
             }
 
@@ -174,19 +177,25 @@ public sealed class PlateauGroundImportHandler : IRpcHandler
 
             ct.ThrowIfCancellationRequested();
 
-            // 4) Create the TopographySurface on the Revit API thread (bound to the captured document).
-            progress.Report(new JobProgress { Phase = "importing", Percent = 88, Message = $"Creating topography from {ground.PointCount:N0} points…" });
+            // 4) Create or refresh the toposolid on the Revit API thread (bound to the captured document).
+            //    An incomplete DEM source is refused there before the model is read; see DemSampler.Gaps.
+            IReadOnlyList<string> sourceGaps = sampler.Gaps;
+            progress.Report(new JobProgress { Phase = "importing", Percent = 88, Message = $"Building the toposolid from {ground.PointCount:N0} points…" });
             PlateauTopographyImporter.TopographyImportResult result = await RevitContext.Instance.InvokeWithExpectedDocumentAsync(
                 capturedDocumentId,
                 "PLATEAU ground import",
-                doc => RunStage("topography", () => new PlateauTopographyImporter().Import(doc, ground.Points, warnings)),
+                doc => RunStage("topography", () => new PlateauTopographyImporter().Import(doc, ground.Points, sourceGaps, warnings, ct)),
                 capturedDocument).ConfigureAwait(false);
 
             progress.Report(new JobProgress { Phase = "completed", Percent = 100, Message = "Ground import complete" });
 
             string summary = string.Format(
                 CultureInfo.InvariantCulture,
-                "Created a topography surface from {0:N0} DEM points at {1:0.##} m spacing.",
+                result.Unchanged
+                    ? "The imported toposolid already matches these {0:N0} DEM points at {1:0.##} m spacing, so it was left unchanged."
+                    : result.ReplacedSurfaceCount > 0
+                        ? "Replaced the imported toposolid with one built from {0:N0} DEM points at {1:0.##} m spacing."
+                        : "Created a toposolid from {0:N0} DEM points at {1:0.##} m spacing.",
                 result.PointCount,
                 ground.EffectiveSpacingMeters);
 
@@ -245,6 +254,11 @@ public sealed class PlateauGroundImportHandler : IRpcHandler
         }
         catch (OperationCanceledException)
         {
+            throw;
+        }
+        catch (PlateauGroundRefusedException)
+        {
+            // Already a complete, user-facing reason, and the model is unchanged.
             throw;
         }
         catch (Exception ex)

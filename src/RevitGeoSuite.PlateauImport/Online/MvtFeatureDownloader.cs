@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
+using System.Net;
 using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
@@ -36,9 +37,15 @@ public readonly struct MvtGridBounds
 public sealed class MvtProjectedFeatures
 {
     public MvtProjectedFeatures(Geometry? polygonArea, IReadOnlyList<LineString> lines)
+        : this(polygonArea, lines, isComplete: true)
+    {
+    }
+
+    public MvtProjectedFeatures(Geometry? polygonArea, IReadOnlyList<LineString> lines, bool isComplete)
     {
         PolygonArea = polygonArea;
         Lines = lines ?? Array.Empty<LineString>();
+        IsComplete = isComplete;
     }
 
     /// <summary>Unioned polygonal geometry (Polygon/MultiPolygon) in internal metres; null/empty if none.</summary>
@@ -46,6 +53,9 @@ public sealed class MvtProjectedFeatures
 
     /// <summary>Line features in internal metres (roads/rails published as lines rather than surfaces).</summary>
     public IReadOnlyList<LineString> Lines { get; }
+
+    /// <summary>False when any tile fetch, decode, parse, truncation, union, or clip failed.</summary>
+    public bool IsComplete { get; }
 
     public bool IsEmpty => (PolygonArea is null || PolygonArea.IsEmpty) && Lines.Count == 0;
 }
@@ -83,7 +93,12 @@ public sealed class MvtFeatureDownloader
         if (warnings is null) throw new ArgumentNullException(nameof(warnings));
 
         int zoom = MvtTileCoverage.ResolveZoom(tileJson.MaxZoom, zoomCap);
-        IReadOnlyList<MvtTileAddress> tiles = CollectTiles(grids, zoom, maxTiles);
+        (IReadOnlyList<MvtTileAddress> tiles, bool truncated) = CollectTiles(grids, zoom, maxTiles);
+        bool isComplete = !truncated;
+        if (truncated)
+        {
+            warnings.Add($"MVT tile coverage exceeded the {maxTiles}-tile limit; remaining tiles were skipped.");
+        }
 
         List<Geometry> polygons = new List<Geometry>();
         List<LineString> lines = new List<LineString>();
@@ -92,22 +107,28 @@ public sealed class MvtFeatureDownloader
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            byte[]? bytes = await TryFetchTileAsync(tileJson, tile, warnings, cancellationToken).ConfigureAwait(false);
+            (byte[]? bytes, bool fetchOk) = await TryFetchTileAsync(tileJson, tile, warnings, cancellationToken).ConfigureAwait(false);
+            if (!fetchOk)
+            {
+                isComplete = false;
+                continue;
+            }
+
             if (bytes is null || bytes.Length == 0)
             {
                 continue;
             }
 
-            bytes = Inflate(bytes);
-
             IReadOnlyList<MvtLayer> layers;
             try
             {
+                bytes = Inflate(bytes);
                 layers = MapboxVectorTileReader.Read(bytes);
             }
             catch (Exception ex)
             {
                 warnings.Add($"Skipped MVT tile {tile.Zoom}/{tile.X}/{tile.Y}: {ex.Message}");
+                isComplete = false;
                 continue;
             }
 
@@ -117,7 +138,10 @@ public sealed class MvtFeatureDownloader
                 {
                     if (feature.GeometryType == MvtGeometryType.Polygon)
                     {
-                        AddPolygons(feature, layer.Extent, tile, transformer, polygons);
+                        if (!AddPolygons(feature, layer.Extent, tile, transformer, polygons, warnings))
+                        {
+                            isComplete = false;
+                        }
                     }
                     else if (feature.GeometryType == MvtGeometryType.LineString)
                     {
@@ -127,42 +151,44 @@ public sealed class MvtFeatureDownloader
             }
         }
 
-        Geometry? area = UnionPolygons(polygons, warnings);
-        Geometry? mask = BuildGridMask(grids, transformer, warnings);
+        Geometry? area = UnionPolygons(polygons, warnings, ref isComplete);
+        Geometry? mask = BuildGridMask(grids, transformer, warnings, ref isComplete);
 
         if (mask is not null && !mask.IsEmpty)
         {
-            area = ClipToMask(area, mask, warnings);
-            lines = ClipLines(lines, mask, warnings);
+            area = ClipToMask(area, mask, warnings, ref isComplete);
+            lines = ClipLines(lines, mask, warnings, ref isComplete);
         }
 
-        return new MvtProjectedFeatures(area, lines);
+        return new MvtProjectedFeatures(area, lines, isComplete);
     }
 
-    private static IReadOnlyList<MvtTileAddress> CollectTiles(IReadOnlyList<MvtGridBounds> grids, int zoom, int maxTiles)
+    private static (IReadOnlyList<MvtTileAddress> Tiles, bool Truncated) CollectTiles(IReadOnlyList<MvtGridBounds> grids, int zoom, int maxTiles)
     {
         HashSet<(int, int)> seen = new HashSet<(int, int)>();
         List<MvtTileAddress> tiles = new List<MvtTileAddress>();
+        int probeLimit = maxTiles == int.MaxValue ? int.MaxValue : maxTiles + 1;
         foreach (MvtGridBounds grid in grids)
         {
             foreach (MvtTileAddress tile in MvtTileCoverage.TilesForBounds(
-                grid.WestDeg, grid.SouthDeg, grid.EastDeg, grid.NorthDeg, zoom, maxTiles))
+                grid.WestDeg, grid.SouthDeg, grid.EastDeg, grid.NorthDeg, zoom, probeLimit))
             {
                 if (seen.Add((tile.X, tile.Y)))
                 {
-                    tiles.Add(tile);
                     if (tiles.Count >= maxTiles)
                     {
-                        return tiles;
+                        return (tiles, true);
                     }
+
+                    tiles.Add(tile);
                 }
             }
         }
 
-        return tiles;
+        return (tiles, false);
     }
 
-    private async Task<byte[]?> TryFetchTileAsync(
+    private async Task<(byte[]? Bytes, bool FetchOk)> TryFetchTileAsync(
         MvtTileJson tileJson,
         MvtTileAddress tile,
         ICollection<string> warnings,
@@ -171,31 +197,140 @@ public sealed class MvtFeatureDownloader
         try
         {
             Uri uri = new Uri(tileJson.BuildTileUrl(tile.Zoom, tile.X, tile.Y));
-            return await httpClient.GetBytesAsync(uri, cancellationToken).ConfigureAwait(false);
+            return (await httpClient.GetBytesAsync(uri, cancellationToken).ConfigureAwait(false), true);
         }
         catch (OperationCanceledException)
         {
             throw;
         }
-        catch (HttpRequestException)
+        catch (HttpRequestException ex) when (IsNotFound(ex))
         {
             // Empty/absent tiles return 404 — normal across a grid's coverage box; skip quietly.
-            return null;
+            return (null, true);
         }
         catch (Exception ex)
         {
             warnings.Add($"Failed to fetch MVT tile {tile.Zoom}/{tile.X}/{tile.Y}: {ex.Message}");
-            return null;
+            return (null, false);
         }
     }
 
-    private void AddPolygons(
+    internal static bool IsNotFound(HttpRequestException ex)
+    {
+#if !NETFRAMEWORK
+        if (ex.StatusCode.HasValue)
+        {
+            return ex.StatusCode.Value == HttpStatusCode.NotFound;
+        }
+#endif
+#if NET8_0_OR_GREATER
+        if (ex.HttpRequestError != HttpRequestError.Unknown)
+        {
+            return false;
+        }
+#endif
+        if (ex.InnerException is not null)
+        {
+            return ex.InnerException is WebException webException
+                && webException.Response is HttpWebResponse httpResponse
+                && httpResponse.StatusCode == HttpStatusCode.NotFound;
+        }
+
+        string? message = ex.Message;
+        if (string.IsNullOrWhiteSpace(message))
+        {
+            return false;
+        }
+
+        string trimmed = message!.Trim();
+        return HasLeadingStatus404(trimmed)
+            || HasHttpStatusPrefix404(trimmed)
+            || HasEnsureSuccessStatusCode404(trimmed);
+    }
+
+    private static bool HasLeadingStatus404(string text)
+        => MatchesStatus404At(text, 0);
+
+    private static bool HasHttpStatusPrefix404(string text)
+    {
+        if (!text.StartsWith("HTTP", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        int pos = 4;
+        if (pos < text.Length && text[pos] == '/')
+        {
+            pos++;
+            int versionStart = pos;
+            while (pos < text.Length && (char.IsDigit(text[pos]) || text[pos] == '.'))
+            {
+                pos++;
+            }
+
+            if (pos == versionStart)
+            {
+                return false;
+            }
+        }
+
+        int spaceStart = pos;
+        while (pos < text.Length && char.IsWhiteSpace(text[pos]))
+        {
+            pos++;
+        }
+
+        return pos > spaceStart && MatchesStatus404At(text, pos);
+    }
+
+    private static bool HasEnsureSuccessStatusCode404(string text)
+    {
+        const string marker = "Response status code does not indicate success:";
+        int idx = text.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
+        if (idx < 0)
+        {
+            return false;
+        }
+
+        int pos = idx + marker.Length;
+        while (pos < text.Length && char.IsWhiteSpace(text[pos]))
+        {
+            pos++;
+        }
+
+        return MatchesStatus404At(text, pos);
+    }
+
+    private static bool MatchesStatus404At(string text, int index)
+    {
+        if (index < 0 || index + 3 > text.Length)
+        {
+            return false;
+        }
+
+        if (text[index] != '4' || text[index + 1] != '0' || text[index + 2] != '4')
+        {
+            return false;
+        }
+
+        if (index + 3 == text.Length)
+        {
+            return true;
+        }
+
+        char next = text[index + 3];
+        return char.IsWhiteSpace(next) || next == '(' || next == '.';
+    }
+
+    private bool AddPolygons(
         MvtFeature feature,
         uint extent,
         MvtTileAddress tile,
         EcefToProjectTransformer transformer,
-        ICollection<Geometry> polygons)
+        ICollection<Geometry> polygons,
+        ICollection<string> warnings)
     {
+        bool complete = true;
         foreach ((IReadOnlyList<MvtPoint> shell, List<IReadOnlyList<MvtPoint>> holes) in ClassifyRings(feature.Paths))
         {
             Coordinate[]? shellRing = ProjectClosedRing(shell, extent, tile, transformer);
@@ -219,17 +354,21 @@ public sealed class MvtFeatureDownloader
             {
                 polygon = geometryFactory.CreatePolygon(geometryFactory.CreateLinearRing(shellRing), holeRings.ToArray());
             }
-            catch (ArgumentException)
+            catch (ArgumentException ex)
             {
+                warnings.Add($"Skipped invalid MVT polygon in tile {tile.Zoom}/{tile.X}/{tile.Y}: {ex.Message}");
+                complete = false;
                 continue;
             }
 
-            Geometry repaired = polygon.IsValid ? polygon : SafeBufferZero(polygon);
-            if (!repaired.IsEmpty)
+            Geometry? repaired = polygon.IsValid ? polygon : SafeBufferZero(polygon, tile, warnings, ref complete);
+            if (repaired is not null && !repaired.IsEmpty)
             {
                 polygons.Add(repaired);
             }
         }
+
+        return complete;
     }
 
     private void AddLines(
@@ -368,7 +507,7 @@ public sealed class MvtFeatureDownloader
         return coordinates;
     }
 
-    private Geometry? UnionPolygons(IReadOnlyList<Geometry> polygons, ICollection<string> warnings)
+    private Geometry? UnionPolygons(IReadOnlyList<Geometry> polygons, ICollection<string> warnings, ref bool isComplete)
     {
         if (polygons.Count == 0)
         {
@@ -382,11 +521,12 @@ public sealed class MvtFeatureDownloader
         catch (Exception ex) when (ex is TopologyException || ex is ArgumentException || ex is InvalidOperationException)
         {
             warnings.Add($"MVT polygon union failed ({ex.Message}); kept overlapping polygons.");
+            isComplete = false;
             return geometryFactory.CreateGeometryCollection(System.Linq.Enumerable.ToArray(polygons));
         }
     }
 
-    private Geometry? BuildGridMask(IReadOnlyList<MvtGridBounds> grids, EcefToProjectTransformer transformer, ICollection<string> warnings)
+    private Geometry? BuildGridMask(IReadOnlyList<MvtGridBounds> grids, EcefToProjectTransformer transformer, ICollection<string> warnings, ref bool isComplete)
     {
         List<Geometry> gridPolygons = new List<Geometry>(grids.Count);
         foreach (MvtGridBounds grid in grids)
@@ -404,9 +544,10 @@ public sealed class MvtFeatureDownloader
             {
                 gridPolygons.Add(geometryFactory.CreatePolygon(ring));
             }
-            catch (ArgumentException)
+            catch (ArgumentException ex)
             {
-                // skip degenerate grid box
+                warnings.Add($"Skipped degenerate MVT grid mask ({ex.Message}).");
+                isComplete = false;
             }
         }
 
@@ -422,6 +563,7 @@ public sealed class MvtFeatureDownloader
         catch (Exception ex) when (ex is TopologyException || ex is ArgumentException || ex is InvalidOperationException)
         {
             warnings.Add($"Could not build the grid clip mask ({ex.Message}); MVT features were left unclipped.");
+            isComplete = false;
             return null;
         }
     }
@@ -432,7 +574,7 @@ public sealed class MvtFeatureDownloader
         return new Coordinate(projected.X, projected.Y);
     }
 
-    private static Geometry? ClipToMask(Geometry? area, Geometry mask, ICollection<string> warnings)
+    private static Geometry? ClipToMask(Geometry? area, Geometry mask, ICollection<string> warnings, ref bool isComplete)
     {
         if (area is null || area.IsEmpty)
         {
@@ -446,23 +588,42 @@ public sealed class MvtFeatureDownloader
         catch (Exception ex) when (ex is TopologyException || ex is ArgumentException || ex is InvalidOperationException)
         {
             warnings.Add($"MVT polygon clip to grids failed ({ex.Message}); kept the unclipped area.");
+            isComplete = false;
             return area;
         }
     }
 
-    private List<LineString> ClipLines(IReadOnlyList<LineString> lines, Geometry mask, ICollection<string> warnings)
+    private List<LineString> ClipLines(IReadOnlyList<LineString> lines, Geometry mask, ICollection<string> warnings, ref bool isComplete)
     {
+        Geometry clipMask = mask;
+        try
+        {
+            // A tiny nanometre-scale margin prevents floating-point rounding on rotated grid seams
+            // from dropping boundary-collinear lines before per-grid splitting assigns seam ownership.
+            double epsilon = Math.Max(mask.EnvelopeInternal.MaxExtent * 1e-12d, 1e-9d);
+            Geometry buffered = mask.Buffer(epsilon);
+            if (!buffered.IsEmpty)
+            {
+                clipMask = buffered;
+            }
+        }
+        catch (Exception ex) when (ex is TopologyException || ex is ArgumentException || ex is InvalidOperationException)
+        {
+            clipMask = mask;
+        }
+
         List<LineString> clipped = new List<LineString>(lines.Count);
         foreach (LineString line in lines)
         {
             try
             {
-                Geometry result = line.Intersection(mask);
+                Geometry result = line.Intersection(clipMask);
                 CollectLineStrings(result, clipped);
             }
             catch (Exception ex) when (ex is TopologyException || ex is ArgumentException || ex is InvalidOperationException)
             {
                 warnings.Add($"MVT line clip to grids failed ({ex.Message}); kept the unclipped line.");
+                isComplete = false;
                 clipped.Add(line);
             }
         }
@@ -487,13 +648,20 @@ public sealed class MvtFeatureDownloader
             return;
         }
 
-        for (int index = 0; index < geometry.NumGeometries; index++)
+        if (geometry is GeometryCollection collection)
         {
-            CollectLineStrings(geometry.GetGeometryN(index), result);
+            for (int index = 0; index < collection.NumGeometries; index++)
+            {
+                Geometry child = collection.GetGeometryN(index);
+                if (!ReferenceEquals(child, geometry))
+                {
+                    CollectLineStrings(child, result);
+                }
+            }
         }
     }
 
-    private Geometry SafeBufferZero(Geometry geometry)
+    private Geometry SafeBufferZero(Geometry geometry, MvtTileAddress tile, ICollection<string> warnings, ref bool isComplete)
     {
         try
         {
@@ -501,6 +669,8 @@ public sealed class MvtFeatureDownloader
         }
         catch (Exception ex) when (ex is TopologyException || ex is ArgumentException || ex is InvalidOperationException)
         {
+            warnings.Add($"Skipped invalid MVT polygon in tile {tile.Zoom}/{tile.X}/{tile.Y}: {ex.Message}");
+            isComplete = false;
             return geometryFactory.CreatePolygon();
         }
     }
@@ -508,10 +678,16 @@ public sealed class MvtFeatureDownloader
     private static byte[] Inflate(byte[] data)
     {
         // PLATEAU tiles are normally raw protobuf, but inflate defensively if a dataset serves
-        // gzip-compressed tile bodies (magic 0x1F 0x8B).
+        // gzip-compressed tile bodies (magic 0x1F 0x8B). A valid gzip member has at least a
+        // 10-byte header and an 8-byte CRC32/ISIZE trailer.
         if (data.Length < 2 || data[0] != 0x1F || data[1] != 0x8B)
         {
             return data;
+        }
+
+        if (data.Length < 18)
+        {
+            throw new InvalidDataException("Truncated gzip MVT tile.");
         }
 
         using MemoryStream input = new MemoryStream(data);

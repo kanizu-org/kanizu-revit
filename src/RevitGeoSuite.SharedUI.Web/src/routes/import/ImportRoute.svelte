@@ -69,7 +69,8 @@
   // Online terrain: radius (m) around the project to fetch, and an optional manual geoid
   // undulation. Left empty, the backend uses the local EGM2008 value at every ground point.
   const onlineGround = $derived(source === 'online' && geometryMode === 'ground')
-  let groundRadiusMeters = $state(600)
+  const DEFAULT_GROUND_RADIUS_METERS = 600
+  let groundRadiusMeters = $state(DEFAULT_GROUND_RADIUS_METERS)
   let groundGeoidOffsetMeters = $state<number | null>(null)
   let onlineBasemapCategories = $state<Set<OnlineBasemapCategory>>(new Set(['buildings', 'roads', 'landuse']))
   let importing = $state(false)
@@ -188,6 +189,10 @@
     activeDocumentTitle = documentId ? title : ''
     if (documentKnown && documentId === activeDocumentId) return
     activeDocumentId = documentId
+    // The terrain radius and a manual geoid offset were entered for the previous site. They go for
+    // every other project, for none, and for a first project a failed read left unidentified.
+    groundRadiusMeters = DEFAULT_GROUND_RADIUS_METERS
+    groundGeoidOffsetMeters = null
     // A failed initial read can leave choices with no confirmed project.
     // Obtain fresh choices once the project is known, even on the first event.
     const initializing = !documentKnown && step !== 'select' && step !== 'import' && !onlineGridLoading

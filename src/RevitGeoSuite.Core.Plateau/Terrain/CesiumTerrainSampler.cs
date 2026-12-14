@@ -14,6 +14,8 @@ namespace RevitGeoSuite.Core.Plateau.Terrain;
 /// terrain vertex into the model's projected CRS, and assembles a <see cref="DemSampler"/> — the same
 /// sampler abstraction the local PLATEAU-dem source produces, so the ground builder/importer is shared.
 /// Terrain heights stay ellipsoidal here; the caller applies the geoid offset when building the surface.
+/// Tiles that fail to download or decode are reported in <see cref="DemSampler.Gaps"/>; tiles the layer
+/// says don't exist are not a gap.
 /// </summary>
 public sealed class CesiumTerrainSampler
 {
@@ -55,6 +57,7 @@ public sealed class CesiumTerrainSampler
         int skippedUnavailable = 0;
         int failed = 0;
         int fetched = 0;
+        string? firstFailure = null;
         for (int x = range.XStart; x <= range.XEnd; x++)
         {
             for (int y = range.YStart; y <= range.YEnd; y++)
@@ -78,6 +81,7 @@ public sealed class CesiumTerrainSampler
                     {
                         warnings.Add(string.Format(CultureInfo.InvariantCulture, "Terrain tile {0}/{1}/{2} download failed: {3}", level, x, y, ex.Message));
                     }
+                    firstFailure ??= ex.Message;
                     failed++;
                     continue;
                 }
@@ -93,11 +97,22 @@ public sealed class CesiumTerrainSampler
                     {
                         warnings.Add(string.Format(CultureInfo.InvariantCulture, "Terrain tile {0}/{1}/{2} decode failed: {3}", level, x, y, ex.Message));
                     }
+                    firstFailure ??= ex.Message;
                     failed++;
                     continue;
                 }
 
+                int before = triangles.Count;
                 AppendTriangles(tile, GeographicTilingScheme.TileRectangle(level, x, y), transformer, targetCrs, triangles);
+                if (triangles.Count == before)
+                {
+                    string message = string.Format(CultureInfo.InvariantCulture, "Terrain tile {0}/{1}/{2} has no usable triangles.", level, x, y);
+                    if (failed < 3) warnings.Add(message);
+                    firstFailure ??= message;
+                    failed++;
+                    continue;
+                }
+
                 fetched++;
                 progress?.Report(string.Format(CultureInfo.InvariantCulture, "Downloading terrain… {0} tile(s)", fetched));
             }
@@ -111,7 +126,18 @@ public sealed class CesiumTerrainSampler
                 westDegrees, southDegrees, eastDegrees, northDegrees, level, effectiveMaxZoom, source.HasAvailability, range.TileCount, skippedUnavailable, failed));
         }
 
-        return new DemSampler(triangles);
+        string[] gaps = failed == 0
+            ? Array.Empty<string>()
+            : new[]
+            {
+                string.Format(
+                    CultureInfo.InvariantCulture,
+                    "{0} of {1} terrain tiles could not be downloaded or read (first error: {2}). Check the connection and the Cesium Ion token, then import again.",
+                    failed,
+                    failed + fetched,
+                    firstFailure)
+            };
+        return new DemSampler(triangles, gaps: gaps);
     }
 
     /// <summary>Deepest level whose tile coverage of the box stays within <paramref name="maxTiles"/>.</summary>
@@ -146,7 +172,8 @@ public sealed class CesiumTerrainSampler
         int[] indices = tile.TriangleIndices;
         for (int t = 0; t + 2 < indices.Length; t += 3)
         {
-            triangles.Add((projected[indices[t]], projected[indices[t + 1]], projected[indices[t + 2]]));
+            Vector3d a = projected[indices[t]], b = projected[indices[t + 1]], c = projected[indices[t + 2]];
+            if (DemSampler.IsUsableTriangle(a, b, c)) triangles.Add((a, b, c));
         }
     }
 }

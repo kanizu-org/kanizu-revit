@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -694,9 +693,27 @@ public sealed class PlateauOnlineImportHandler : IRpcHandler
         List<PlateauContextOutlinesDxfWriter.LineFeature> lines = new List<PlateauContextOutlinesDxfWriter.LineFeature>();
         List<string> allWarnings = new List<string>();
         List<PlateauOnlineImportAreaResult> areaResults = new List<PlateauOnlineImportAreaResult>(selections.Count);
+        List<PlateauOnlineAreaFeatureSlice> slices = new List<PlateauOnlineAreaFeatureSlice>(selections.Count);
 
+        // Linked linework needs a persistent folder next to the project: refuse before any download.
+        PlateauLinkedDxfTarget target = await RevitContext.Instance.InvokeWithExpectedDocumentAsync(
+            expectedDocumentId,
+            "PLATEAU Online basemap import",
+            doc => PlateauLinkedDxfImporter.ResolveTarget(doc),
+            expectedDocument).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+
+        bool fullCategoryCoverage = PlateauOnlineLineworkGridSplitter.IsCategorySelectionComplete(
+            options.IncludeBuildings,
+            options.IncludeRoads,
+            options.IncludeLandUse);
         IDracoMeshDecoder? dracoDecoder = options.IncludeBuildings ? new NativeDracoMeshDecoder() : null;
         PlateauOnlineFootprintBuilder footprintBuilder = new PlateauOnlineFootprintBuilder();
+        (double X, double Y) ProjectGeographic(double lat, double lon)
+        {
+            Vector3d p = ecefTransformer.TransformGeographicToProject(lat, lon);
+            return (p.X, p.Y);
+        }
 
         for (int index = 0; index < selections.Count; index++)
         {
@@ -710,6 +727,8 @@ public sealed class PlateauOnlineImportHandler : IRpcHandler
             int startOutlineCount = outlines.Count;
             int startAreaCount = areas.Count;
             int startLineCount = lines.Count;
+            bool areaComplete = fullCategoryCoverage;
+            IReadOnlyList<string>? incompleteGridIds = null;
 
             MvtGridBounds[] gridBounds = BuildMvtGridBounds(selection.GridIds);
 
@@ -741,14 +760,25 @@ public sealed class PlateauOnlineImportHandler : IRpcHandler
                     ct).ConfigureAwait(false);
 
                 buildings = FilterBuildingsToSelectedGrids(buildings, selection.GridIds, referenceContext, coordinateTransformer);
+                int warningsBeforeBuildings = areaWarnings.Count;
                 areaWarnings.AddRange(downloader.Warnings);
-                outlines.AddRange(footprintBuilder.Build(buildings, areaWarnings));
+                List<string> omissionWarnings = new List<string>();
+                PlateauOnlineOmittedBuildingsResult omittedFilter = PlateauOnlineLineworkGridSplitter.FilterBuildingsForOmittedRegions(
+                    buildings,
+                    selection.GridIds,
+                    ProjectGeographic,
+                    area.Label,
+                    omissionWarnings);
+                outlines.AddRange(footprintBuilder.Build(omittedFilter.Model, areaWarnings));
+                areaComplete &= areaWarnings.Count == warningsBeforeBuildings;
+                areaWarnings.AddRange(omissionWarnings);
+                incompleteGridIds = omittedFilter.IncompleteGridIds;
             }
 
             if (options.IncludeRoads)
             {
                 progress.Report(new JobProgress { Phase = "downloading", Percent = Math.Min(80, basePercent + (spanPercent / 2)), Message = $"Downloading road basemap for {area.Label}…" });
-                await AddMvtCategoryAsync(
+                areaComplete &= await AddMvtCategoryAsync(
                     catalog,
                     area,
                     gridBounds,
@@ -765,7 +795,7 @@ public sealed class PlateauOnlineImportHandler : IRpcHandler
             if (options.IncludeLandUse)
             {
                 progress.Report(new JobProgress { Phase = "downloading", Percent = Math.Min(80, basePercent + spanPercent), Message = $"Downloading land-use basemap for {area.Label}…" });
-                await AddMvtCategoryAsync(
+                areaComplete &= await AddMvtCategoryAsync(
                     catalog,
                     area,
                     gridBounds,
@@ -785,6 +815,7 @@ public sealed class PlateauOnlineImportHandler : IRpcHandler
                 + (areas.Count - startAreaCount)
                 + (lines.Count - startLineCount);
             allWarnings.AddRange(areaWarnings);
+            slices.Add(new PlateauOnlineAreaFeatureSlice(area.Code, selection.GridIds, areaComplete, startOutlineCount, outlines.Count, startAreaCount, areas.Count, startLineCount, lines.Count, incompleteGridIds));
             areaResults.Add(new PlateauOnlineImportAreaResult
             {
                 AreaCode = area.Code,
@@ -795,69 +826,111 @@ public sealed class PlateauOnlineImportHandler : IRpcHandler
             });
         }
 
-        progress.Report(new JobProgress { Phase = "building", Percent = 85, Message = "Writing 2D basemap DXF…" });
+        // One linked DXF per (grid, municipality area), geometrically split per grid so later single-grid
+        // or single-municipality imports neither lose nor duplicate coverage.
+        progress.Report(new JobProgress { Phase = "building", Percent = 85, Message = "Writing 2D linework DXFs…" });
+        IReadOnlyList<PlateauOnlineGridLinework> perGrid = PlateauOnlineLineworkGridSplitter.Split(
+            outlines,
+            areas,
+            lines,
+            slices,
+            ProjectGeographic,
+            point => TryConvertProjectPointToGeographic(new Vector3d(point.X, point.Y, 0d), referenceContext, coordinateTransformer, out GeographicCoordinate geographic)
+                ? (geographic.Latitude, geographic.Longitude)
+                : null,
+            allWarnings);
         PlateauContextDxfImporter importer = new PlateauContextDxfImporter();
-        string tempFolder = Path.Combine(Path.GetTempPath(), "RevitGeoSuite", "OnlineBasemap_" + Guid.NewGuid().ToString("N"));
-        string dxfPath = Path.Combine(tempFolder, "PLATEAU Online Basemap.dxf");
-        bool imported = false;
-
-        try
+        using PlateauLinkedDxfFiles files = target.OpenFiles();
+        List<PlateauLinkedDxfGrid> grids = new List<PlateauLinkedDxfGrid>(perGrid.Count);
+        foreach (PlateauOnlineGridLinework grid in perGrid)
         {
-            PlateauContextDxfImporter.DxfBuildResult build = importer.WriteOutlineDxf(
-                outlines,
-                areas,
-                lines,
-                referenceContext,
-                dxfPath,
-                allWarnings);
             ct.ThrowIfCancellationRequested();
-
-            if (build.FeatureCount == 0)
+            if (grid.FeatureCount == 0)
             {
-                throw new InvalidOperationException(
-                    build.Warnings.FirstOrDefault()
-                    ?? "The selected PLATEAU online grids produced no 2D basemap geometry to import.");
+                // Nothing to link for this grid; an earlier link of it stays as it is.
+                continue;
             }
 
-            progress.Report(new JobProgress { Phase = "importing", Percent = 92, Message = "Importing DXF basemap…" });
-            await RevitContext.Instance.InvokeWithExpectedDocumentAsync(
-                expectedDocumentId,
-                "PLATEAU Online basemap import",
-                doc => importer.ImportDxf(doc, dxfPath),
-                expectedDocument).ConfigureAwait(false);
-            imported = true;
-
-            progress.Report(new JobProgress { Phase = "completed", Percent = 100, Message = "Online basemap import complete" });
-
-            string[] warnings = build.Warnings.Distinct(StringComparer.Ordinal).ToArray();
-            string summary = string.Format(
-                CultureInfo.InvariantCulture,
-                "Imported {0} online PLATEAU basemap feature(s) as a single 2D DXF from {1} area(s).",
-                build.FeatureCount,
-                areaResults.Count);
-
-            return (object?)new PlateauOnlineImportResponse
+            PlateauContextDxfImporter.DxfBuildResult? build = null;
+            PlateauLinkedDxfStagedFile? staged = files.Stage(path => build = importer.WriteOutlineDxf(
+                grid.Outlines,
+                grid.Areas,
+                grid.Lines,
+                referenceContext,
+                path,
+                fileFrame: target.Frame));
+            allWarnings.AddRange(build!.Warnings);
+            bool gridComplete = grid.IsComplete && build.Warnings.Count == 0;
+            if (staged is not null && build.FeatureCount > 0)
             {
-                AreaCode = areaResults.Count > 0 ? areaResults[0].AreaCode : string.Empty,
-                AreaLabel = areaResults.Count > 0 ? areaResults[0].AreaLabel : string.Empty,
-                ImportedElements = build.FeatureCount,
-                Groups = 0,
-                Summary = summary,
-                Warnings = warnings,
-                AreaResults = areaResults.ToArray(),
-                Mode = ImportModeDxf
-            };
+                grids.Add(new PlateauLinkedDxfGrid(grid.PartitionId, staged, gridComplete, build.FeatureCount));
+            }
         }
-        finally
+
+        ct.ThrowIfCancellationRequested();
+        if (grids.Count == 0)
         {
-            if (imported)
-            {
-                TryDeleteTempFolder(tempFolder);
-            }
+            throw new InvalidOperationException(
+                allWarnings.FirstOrDefault()
+                ?? "The selected PLATEAU online grids produced no 2D basemap geometry to link.");
         }
+
+        progress.Report(new JobProgress { Phase = "importing", Percent = 92, Message = $"Linking {grids.Count} grid(s)…" });
+        PlateauLinkedDxfSummary summary = await RevitContext.Instance.InvokeWithExpectedDocumentAsync(
+            expectedDocumentId,
+            "PLATEAU Online basemap import",
+            doc => new PlateauLinkedDxfImporter().Refresh(doc, target, PlateauLinkedDxfSource.Online, grids, files, ct),
+            expectedDocument).ConfigureAwait(false);
+
+        progress.Report(new JobProgress { Phase = "completed", Percent = 100, Message = "Online basemap import complete" });
+
+        return (object?)new PlateauOnlineImportResponse
+        {
+            AreaCode = areaResults.Count > 0 ? areaResults[0].AreaCode : string.Empty,
+            AreaLabel = areaResults.Count > 0 ? areaResults[0].AreaLabel : string.Empty,
+            ImportedElements = summary.LinkedFeatures,
+            Groups = 0,
+            Summary = summary.Describe(),
+            Warnings = allWarnings.Concat(summary.Warnings).Distinct(StringComparer.Ordinal).ToArray(),
+            AreaResults = areaResults.ToArray(),
+            Mode = ImportModeDxf
+        };
     }
 
-    private static async Task AddMvtCategoryAsync(
+    /// <summary>The selected grid holding <paramref name="point"/>, else the one whose centre is nearest.</summary>
+    internal static string AssignGrid(
+        (double X, double Y) point,
+        IReadOnlyList<KeyValuePair<string, MeshBounds>> grids,
+        Func<(double X, double Y), (double Latitude, double Longitude)?> toGeographic)
+    {
+        if (grids.Count == 0) throw new ArgumentException("At least one grid is required.", nameof(grids));
+        (double Latitude, double Longitude) geographic = toGeographic(point)
+            ?? throw new InvalidOperationException("The project's georeference can't place the online linework in its grids, so nothing was linked. Check the georeference.");
+        string? nearest = null;
+        double nearestDistance = double.MaxValue;
+        foreach ((string gridId, MeshBounds bounds) in grids.Select(grid => (grid.Key, grid.Value)))
+        {
+            if (geographic.Latitude >= bounds.SouthLatitude && geographic.Latitude < bounds.NorthLatitude
+                && geographic.Longitude >= bounds.WestLongitude && geographic.Longitude < bounds.EastLongitude)
+            {
+                return gridId;
+            }
+
+            double dLat = geographic.Latitude - ((bounds.SouthLatitude + bounds.NorthLatitude) / 2d);
+            double dLon = geographic.Longitude - ((bounds.WestLongitude + bounds.EastLongitude) / 2d);
+            double distance = (dLat * dLat) + (dLon * dLon);
+            if (distance < nearestDistance)
+            {
+                nearest = gridId;
+                nearestDistance = distance;
+            }
+        }
+
+        return nearest!;
+    }
+
+    /// <summary>Adds one MVT category. Returns false when a dataset/URL is missing or any fetch, parse, or clip failed.</summary>
+    private static async Task<bool> AddMvtCategoryAsync(
         PlateauCatalog catalog,
         PlateauAreaOption area,
         IReadOnlyList<MvtGridBounds> gridBounds,
@@ -870,42 +943,33 @@ public sealed class PlateauOnlineImportHandler : IRpcHandler
         ICollection<string> warnings,
         CancellationToken ct)
     {
-        if (gridBounds.Count == 0)
+        PlateauDatasetEntry? dataset = gridBounds.Count > 0 ? SelectMvtDataset(catalog, area, typeEn) : null;
+        if (!PlateauOnlineLineworkGridSplitter.TryValidateMvtDataset(
+            dataset,
+            gridBounds.Count,
+            area.Label,
+            label,
+            warnings,
+            out string? tileJsonUrl))
         {
-            warnings.Add($"Skipped {label} MVT for {area.Label}: no selected grid bounds were available.");
-            return;
-        }
-
-        PlateauDatasetEntry? dataset = SelectMvtDataset(catalog, area, typeEn);
-        if (dataset is null)
-        {
-            warnings.Add($"No {label} MVT dataset was found for {area.Label}.");
-            return;
-        }
-
-        string? tileJsonUrl = dataset.PreferredUrl;
-        if (string.IsNullOrWhiteSpace(tileJsonUrl))
-        {
-            warnings.Add($"Skipped {label} MVT for {area.Label}: dataset has no TileJSON URL.");
-            return;
+            return false;
         }
 
         MvtTileJson tileJson;
         PlateauHttpClient httpClient = new PlateauHttpClient();
         try
         {
-            string json = await httpClient.GetStringAsync(new Uri(tileJsonUrl), ct).ConfigureAwait(false);
+            string json = await httpClient.GetStringAsync(new Uri(tileJsonUrl!), ct).ConfigureAwait(false);
             tileJson = MvtTileJson.Parse(json);
         }
         catch (Exception ex) when (!(ex is OperationCanceledException))
         {
             warnings.Add($"Skipped {label} MVT for {area.Label}: TileJSON could not be loaded ({ex.Message}).");
-            return;
+            return false;
         }
 
-        int startAreaCount = areas.Count;
-        int startLineCount = lines.Count;
         MvtFeatureDownloader downloader = new MvtFeatureDownloader(httpClient);
+        int warningsBeforeDownload = warnings.Count;
         MvtProjectedFeatures projected = await downloader.DownloadAsync(
             tileJson,
             gridBounds,
@@ -915,18 +979,46 @@ public sealed class PlateauOnlineImportHandler : IRpcHandler
             maxTiles: 4096,
             cancellationToken: ct).ConfigureAwait(false);
 
-        PlateauOnlineBasemapFeatureBuilder.AddMvtFeatures(
+        return AppendMvtCategoryFeatures(
             projected,
             layer,
             string.Concat(area.Code, "-", typeEn),
+            label,
+            area.Label,
+            areas,
+            lines,
+            warnings,
+            warningsBeforeDownload);
+    }
+
+    internal static bool AppendMvtCategoryFeatures(
+        MvtProjectedFeatures projected,
+        string layer,
+        string sourcePrefix,
+        string label,
+        string areaLabel,
+        ICollection<PlateauContextOutlinesDxfWriter.AreaFeature> areas,
+        ICollection<PlateauContextOutlinesDxfWriter.LineFeature> lines,
+        ICollection<string> warnings,
+        int warningsBeforeDownload)
+    {
+        int startAreaCount = areas.Count;
+        int startLineCount = lines.Count;
+
+        PlateauOnlineBasemapFeatureBuilder.AddMvtFeatures(
+            projected,
+            layer,
+            sourcePrefix,
             areas,
             lines,
             warnings);
 
         if (areas.Count == startAreaCount && lines.Count == startLineCount)
         {
-            warnings.Add($"No {label} MVT geometry intersected the selected grids for {area.Label}.");
+            warnings.Add($"No {label} MVT geometry intersected the selected grids for {areaLabel}.");
         }
+
+        return projected.IsComplete && warnings.Count == warningsBeforeDownload;
     }
 
     private static PlateauDatasetEntry? SelectMvtDataset(PlateauCatalog catalog, PlateauAreaOption area, string typeEn)
@@ -952,21 +1044,6 @@ public sealed class PlateauOnlineImportHandler : IRpcHandler
                 bounds.EastLongitude,
                 bounds.NorthLatitude))
             .ToArray();
-    }
-
-    private static void TryDeleteTempFolder(string folder)
-    {
-        try
-        {
-            if (Directory.Exists(folder))
-            {
-                Directory.Delete(folder, recursive: true);
-            }
-        }
-        catch
-        {
-            // Best-effort cleanup; Document.Import embeds the CAD import geometry in the model.
-        }
     }
 
     private static AreaGridSelection[] ParseAreaSelections(JObject? request)

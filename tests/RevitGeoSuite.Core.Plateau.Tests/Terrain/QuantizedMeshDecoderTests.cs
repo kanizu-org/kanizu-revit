@@ -39,7 +39,7 @@ public sealed class QuantizedMeshDecoderTests
     }
 
     // Minimal quantized-mesh-1.0 encoder for tests (16-bit indices, no extensions).
-    private static byte[] Encode(ushort[] u, ushort[] v, ushort[] height, int[] indices, float minHeight, float maxHeight)
+    internal static byte[] Encode(ushort[] u, ushort[] v, ushort[] height, int[] indices, float minHeight, float maxHeight)
     {
         using MemoryStream stream = new MemoryStream();
         using BinaryWriter writer = new BinaryWriter(stream);

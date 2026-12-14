@@ -23,12 +23,24 @@ public sealed class DemSampler
     {
     }
 
+    /// <summary>Only finite heights on a triangle that can be interpolated in XY count as terrain.</summary>
+    public static bool IsUsableTriangle(Vector3d a, Vector3d b, Vector3d c)
+    {
+        double determinant = (b.Y - c.Y) * (a.X - c.X) + (c.X - b.X) * (a.Y - c.Y);
+        return Math.Abs(determinant) >= 1e-12 && !double.IsInfinity(determinant)
+            && IsFinite(a.Z) && IsFinite(b.Z) && IsFinite(c.Z);
+
+        static bool IsFinite(double value) => !double.IsInfinity(value) && !double.IsNaN(value);
+    }
+
     private const int MaxGridCells = 10_000_000;
     private const int MaxCellsPerTriangle = 10_000;
 
-    public DemSampler(IEnumerable<(Vector3d A, Vector3d B, Vector3d C)> sourceTriangles, double cellSizeMeters = 0)
+    /// <param name="gaps">Why the source covers less than was asked for, one actionable sentence each. Empty when complete.</param>
+    public DemSampler(IEnumerable<(Vector3d A, Vector3d B, Vector3d C)> sourceTriangles, double cellSizeMeters = 0, IReadOnlyList<string>? gaps = null)
     {
         if (sourceTriangles is null) throw new ArgumentNullException(nameof(sourceTriangles));
+        Gaps = gaps ?? Array.Empty<string>();
 
         triangles = new List<DemTriangle>();
         double sumArea = 0;
@@ -121,6 +133,12 @@ public sealed class DemSampler
 
     /// <summary>True when the sampler holds no triangles, so the bounds are meaningless.</summary>
     public bool IsEmpty => triangles.Count == 0;
+
+    /// <summary>
+    /// Parts of the requested source that are missing, such as tiles that failed to download or files that
+    /// could not be read. A sampler with gaps must not replace terrain built from a complete source.
+    /// </summary>
+    public IReadOnlyList<string> Gaps { get; }
 
     /// <summary>Min/max XY extent of the sampled triangles, in the sampler's coordinate frame.</summary>
     public double MinX => minX;

@@ -930,23 +930,19 @@ public sealed class PlateauContextExportPipeline
                 continue;
             }
 
-            (double X, double Y)[] vertices = new (double, double)[shape.FootprintPointsFeet.Count];
-            int index = 0;
-            foreach ((double xFeet, double yFeet) in shape.FootprintPointsFeet)
-            {
-                (double eastingMetres, double northingMetres) = toPlanMetres(xFeet, yFeet);
-                vertices[index++] = (eastingMetres, northingMetres);
-            }
-
             outlines.Add(new PlateauContextOutlinesDxfWriter.OutlineFeature(
                 layer,
-                vertices,
+                ProjectRing(shape.FootprintPointsFeet),
                 shape.SourceFeatureId,
                 shape.ClassCode,
-                shape.ClassName));
+                shape.ClassName,
+                interiorRingsMetres: shape.InteriorFootprintRingsFeet.Select(ProjectRing).ToArray()));
         }
 
         return outlines;
+
+        IReadOnlyList<(double X, double Y)> ProjectRing(IReadOnlyCollection<(double XFeet, double YFeet)> ring)
+            => ring.Select(point => toPlanMetres(point.XFeet, point.YFeet)).ToArray();
     }
 }
 

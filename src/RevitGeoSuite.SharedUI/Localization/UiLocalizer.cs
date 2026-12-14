@@ -2246,7 +2246,13 @@ public sealed class UiLocalizer : INotifyPropertyChanged
                 ["Import.Selection.Error.NoProject"] = "Open a Revit project and review the selection again.",
                 ["Import.Selection.Error.InvalidChoices"] = "Review the categories and geometry, then try again.",
                 ["Import.Selection.Error.ProjectUnconfirmed"] = "The active project could not be confirmed, so nothing was sent to Revit. Try again.",
-                ["Import.Complete.NoCount"] = "Revit did not report how many elements were created."
+                ["Import.Complete.NoCount"] = "Revit did not report how many elements were created.",
+                ["Import.Complete.NoSummary"] = "The import finished, but Revit did not report what changed.",
+                ["Import.Selection.Dxf.Title"] = "Linked DXF files",
+                ["Import.Selection.Dxf.FilesTiles"] = "Each selected tile is saved as a DXF file in a folder next to the project file and linked into the project. Keep that folder with the project.",
+                ["Import.Selection.Dxf.FilesGrids"] = "Each selected grid is saved as a DXF file in a folder next to the project file and linked into the project. Keep that folder with the project.",
+                ["Import.Selection.Dxf.Requires"] = "The project must be saved on this computer or a network drive. A project that is unsaved, stored in the cloud or workshared cannot keep linked files, so the import stops and the project is not changed.",
+                ["Import.Selection.Dxf.Legacy"] = "2D basemaps that an earlier version imported into the project are kept. Delete them yourself if the linked files replace them."
             },
             [UiLanguage.Japanese] = new Dictionary<string, string>(StringComparer.Ordinal)
             {
@@ -4403,7 +4409,13 @@ public sealed class UiLocalizer : INotifyPropertyChanged
                 ["Import.Selection.Error.NoProject"] = "Revit プロジェクトを開き、選択内容をもう一度確認してください。",
                 ["Import.Selection.Error.InvalidChoices"] = "カテゴリと形状を確認してから、もう一度お試しください。",
                 ["Import.Selection.Error.ProjectUnconfirmed"] = "アクティブなプロジェクトを確認できなかったため、Revit には何も送信していません。もう一度お試しください。",
-                ["Import.Complete.NoCount"] = "作成された要素の数は Revit から報告されませんでした。"
+                ["Import.Complete.NoCount"] = "作成された要素の数は Revit から報告されませんでした。",
+                ["Import.Complete.NoSummary"] = "取込は終了しましたが、変更内容は Revit から報告されませんでした。",
+                ["Import.Selection.Dxf.Title"] = "リンクされる DXF ファイル",
+                ["Import.Selection.Dxf.FilesTiles"] = "選択したタイルごとに DXF ファイルを作成し、プロジェクトファイルと同じ場所にあるフォルダーに保存して、プロジェクトにリンクします。このフォルダーはプロジェクトと一緒に保管してください。",
+                ["Import.Selection.Dxf.FilesGrids"] = "選択したメッシュごとに DXF ファイルを作成し、プロジェクトファイルと同じ場所にあるフォルダーに保存して、プロジェクトにリンクします。このフォルダーはプロジェクトと一緒に保管してください。",
+                ["Import.Selection.Dxf.Requires"] = "プロジェクトは、このコンピューターまたはネットワークドライブに保存されている必要があります。未保存のプロジェクト、クラウドに保存されたプロジェクト、ワークシェアリングされたプロジェクトではリンクファイルを保持できないため、取込は中止され、プロジェクトは変更されません。",
+                ["Import.Selection.Dxf.Legacy"] = "以前のバージョンでプロジェクトに埋め込まれた 2D ベースマップはそのまま残ります。リンクファイルに置き換える場合は、ご自身で削除してください。"
             }
         };
     }

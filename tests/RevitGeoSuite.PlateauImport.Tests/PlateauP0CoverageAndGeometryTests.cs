@@ -215,9 +215,110 @@ public sealed class PlateauP0CoverageAndGeometryTests
 
             Assert.NotNull(sampler);
             Assert.False(sampler!.IsEmpty);
+            Assert.Empty(sampler.Gaps);
             ProjectedCoordinate center36 = GetTileCenterProjected("53394536");
             Assert.True(sampler.TrySampleElevation(center36.Easting, center36.Northing, out double elevation));
             Assert.Equal(15d, elevation, 3);
+        }
+        finally
+        {
+            DeleteTempDirectory(root);
+        }
+    }
+
+    [Theory]
+    [InlineData("53394600")] // No file for the selected tile.
+    [InlineData("53394537")] // The same parent covers the tile but has no triangles there.
+    public void GroundScan_marks_selected_tiles_without_terrain_as_incomplete(string missing)
+    {
+        string root = CreateTempDirectory("P0MissingDem");
+        try
+        {
+            WriteDemGmlInTile(Path.Combine(root, "udx", "dem", "533945_dem_6697_op.gml"), "53394536", elevationMeters: 15d);
+            string[] tiles = { "53394536", missing };
+            PlateauFolderScanResult result = PlateauGroundImportHandler.ScanLocalGroundFolder(root, tiles);
+            DemSampler? sampler = new ContextGeometryBuilder()
+                .BuildReliefSampler(result, BuildIdentityReferenceContext(), tiles, new List<string>());
+
+            Assert.NotNull(sampler);
+            Assert.False(sampler!.IsEmpty);
+            Assert.Contains(missing, Assert.Single(sampler.Gaps));
+        }
+        finally
+        {
+            DeleteTempDirectory(root);
+        }
+    }
+
+    [Fact]
+    public void GroundScan_reports_a_selected_dem_file_it_cannot_parse_as_a_gap_and_keeps_it_through_the_cache()
+    {
+        string root = CreateTempDirectory("P0UnreadableDem");
+        try
+        {
+            WriteDemGmlInTile(Path.Combine(root, "udx", "dem", "533945_dem_6697_op.gml"), "53394536", elevationMeters: 15d);
+            File.WriteAllText(Path.Combine(root, "udx", "dem", "533946_dem_6697_op.gml"), "<not-valid-xml");
+            string[] tiles = { "53394536", "53394600" };
+
+            PlateauFolderScanResult first = PlateauGroundImportHandler.ScanLocalGroundFolder(root, tiles);
+            PlateauFolderScanResult cached = PlateauGroundImportHandler.ScanLocalGroundFolder(root, tiles);
+
+            Assert.True(cached.IsFromCache);
+            foreach (PlateauFolderScanResult result in new[] { first, cached, first.ForFeatureTypes(new[] { PlateauFeatureType.Relief }) })
+            {
+                Assert.Equal(new[] { "533946_dem_6697_op.gml" }, result.UnreadableFilePaths.Select(Path.GetFileName).ToArray());
+                DemSampler? sampler = new ContextGeometryBuilder()
+                    .BuildReliefSampler(result, BuildIdentityReferenceContext(), tiles, new List<string>());
+
+                Assert.NotNull(sampler);
+                Assert.False(sampler!.IsEmpty);
+                string gap = Assert.Single(sampler.Gaps);
+                Assert.Contains("533946_dem_6697_op.gml", gap);
+                Assert.Contains("download", gap);
+            }
+        }
+        finally
+        {
+            DeleteTempDirectory(root);
+        }
+    }
+
+    [Fact]
+    public void GroundScan_reports_relief_without_usable_geometry_as_a_gap()
+    {
+        string root = CreateTempDirectory("P0RejectedRelief");
+        try
+        {
+            WriteDemGmlInTile(Path.Combine(root, "udx", "dem", "533945_dem_6697_op.gml"), "53394536", elevationMeters: 15d, withBrokenTriangle: true);
+
+            PlateauFolderScanResult result = PlateauGroundImportHandler.ScanLocalGroundFolder(root, new[] { "53394536" });
+            DemSampler? sampler = new ContextGeometryBuilder()
+                .BuildReliefSampler(result, BuildIdentityReferenceContext(), new[] { "53394536" }, new List<string>());
+
+            Assert.Empty(result.UnreadableFilePaths);
+            Assert.NotNull(sampler);
+            Assert.False(sampler!.IsEmpty);
+            string gap = Assert.Single(sampler.Gaps);
+            Assert.Contains("533945_dem_6697_op.gml", gap);
+            Assert.Contains("no usable geometry", gap);
+        }
+        finally
+        {
+            DeleteTempDirectory(root);
+        }
+    }
+
+    [Fact]
+    public void GroundScan_reports_a_dem_file_whose_only_relief_is_unusable_as_unreadable()
+    {
+        string root = CreateTempDirectory("P0OnlyRejectedRelief");
+        try
+        {
+            WriteDemGmlInTile(Path.Combine(root, "udx", "dem", "533945_dem_6697_op.gml"), "53394536", elevationMeters: 15d, onlyBrokenTriangle: true);
+
+            PlateauFolderScanResult result = PlateauGroundImportHandler.ScanLocalGroundFolder(root, new[] { "53394536" });
+
+            Assert.Equal(new[] { "533945_dem_6697_op.gml" }, result.UnreadableFilePaths.Select(Path.GetFileName).ToArray());
         }
         finally
         {
@@ -953,7 +1054,7 @@ public sealed class PlateauP0CoverageAndGeometryTests
         File.WriteAllText(path, xml);
     }
 
-    private static void WriteDemGmlInTile(string path, string tileId, double elevationMeters)
+    private static void WriteDemGmlInTile(string path, string tileId, double elevationMeters, bool withBrokenTriangle = false, bool onlyBrokenTriangle = false)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         ProjectedCoordinate c = GetTileCenterProjected(tileId);
@@ -961,6 +1062,23 @@ public sealed class PlateauP0CoverageAndGeometryTests
         double maxX = c.Easting + 50d;
         double minY = c.Northing - 50d;
         double maxY = c.Northing + 50d;
+        string goodTriangles = string.Format(
+            CultureInfo.InvariantCulture,
+            @"                <gml:Triangle><gml:exterior><gml:LinearRing><gml:posList srsDimension=""3"">{0} {1} {4} {2} {1} {4} {2} {3} {4} {0} {1} {4}</gml:posList></gml:LinearRing></gml:exterior></gml:Triangle>
+                <gml:Triangle><gml:exterior><gml:LinearRing><gml:posList srsDimension=""3"">{0} {1} {4} {2} {3} {4} {0} {3} {4} {0} {1} {4}</gml:posList></gml:LinearRing></gml:exterior></gml:Triangle>",
+            minX,
+            minY,
+            maxX,
+            maxY,
+            elevationMeters);
+        // Two positions cannot close a triangle, so the parser rejects this patch.
+        string brokenTriangle = string.Format(
+            CultureInfo.InvariantCulture,
+            @"                <gml:Triangle><gml:exterior><gml:LinearRing><gml:posList srsDimension=""3"">{0} {1} {2} {0} {1} {2}</gml:posList></gml:LinearRing></gml:exterior></gml:Triangle>",
+            minX,
+            minY,
+            elevationMeters);
+        string patches = onlyBrokenTriangle ? brokenTriangle : withBrokenTriangle ? goodTriangles + "\n" + brokenTriangle : goodTriangles;
 
         string xml = string.Format(
             CultureInfo.InvariantCulture,
@@ -978,8 +1096,7 @@ public sealed class PlateauP0CoverageAndGeometryTests
           <dem:tin>
             <gml:TriangulatedSurface>
               <gml:trianglePatches>
-                <gml:Triangle><gml:exterior><gml:LinearRing><gml:posList srsDimension=""3"">{4} {5} {8} {6} {5} {8} {6} {7} {8} {4} {5} {8}</gml:posList></gml:LinearRing></gml:exterior></gml:Triangle>
-                <gml:Triangle><gml:exterior><gml:LinearRing><gml:posList srsDimension=""3"">{4} {5} {8} {6} {7} {8} {4} {7} {8} {4} {5} {8}</gml:posList></gml:LinearRing></gml:exterior></gml:Triangle>
+{9}
               </gml:trianglePatches>
             </gml:TriangulatedSurface>
           </dem:tin>
@@ -996,7 +1113,8 @@ public sealed class PlateauP0CoverageAndGeometryTests
             minY,
             maxX,
             maxY,
-            elevationMeters);
+            elevationMeters,
+            patches);
         File.WriteAllText(path, xml);
     }
 

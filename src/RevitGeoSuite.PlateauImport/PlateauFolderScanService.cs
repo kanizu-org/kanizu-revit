@@ -128,24 +128,29 @@ public sealed class PlateauFolderScanService
             string filePath = supportedFiles[index];
             PlateauCityModel? model = null;
             string? warning = null;
+            bool unreadable = false;
             try
             {
                 model = cityGmlParser.ParseFile(filePath);
                 if (model.Features.Count == 0)
                 {
-                    warning = $"Skipped '{Path.GetFileName(filePath)}' because no supported PLATEAU buildings, bridges, roads, vegetation, or relief features were found.";
+                    unreadable = model.RejectedFeatureTypes.Count > 0;
+                    warning = unreadable
+                        ? $"Skipped '{Path.GetFileName(filePath)}' because none of its features has usable geometry."
+                        : $"Skipped '{Path.GetFileName(filePath)}' because no supported PLATEAU buildings, bridges, roads, vegetation, or relief features were found.";
                     model = null;
                 }
             }
             catch (Exception ex)
             {
+                unreadable = true;
                 warning = $"Skipped '{Path.GetFileName(filePath)}' because it could not be parsed: {ex.Message}";
             }
             finally
             {
                 if (needed is null || model is null || model.Features.Any(feature => needed.Contains(feature.FeatureType)))
                 {
-                    parseResults[index] = new IndexedParseResult(model, warning);
+                    parseResults[index] = new IndexedParseResult(model, warning, unreadable ? filePath : null);
                 }
                 int processed = Interlocked.Increment(ref processedFileCount);
                 if (reportProgress is not null)
@@ -221,9 +226,15 @@ public sealed class PlateauFolderScanService
         }
 
         supportedFiles = supportedFiles.Where((_, index) => parseResults[index] is not null).ToArray();
+        List<string> unreadableFiles = new List<string>();
         foreach (IndexedParseResult? parseResult in parseResults)
         {
             if (parseResult is null) continue;
+            if (parseResult.UnreadablePath is not null)
+            {
+                unreadableFiles.Add(parseResult.UnreadablePath);
+            }
+
             if (parseResult.Model is not null)
             {
                 models.Add(parseResult.Model);
@@ -252,7 +263,8 @@ public sealed class PlateauFolderScanService
             IsRecursivePackageScan = scanTarget.IsRecursivePackageScan,
             SupportedFilePaths = supportedFiles,
             CityModels = models,
-            WarningMessages = warnings
+            WarningMessages = warnings,
+            UnreadableFilePaths = unreadableFiles
         };
         PlateauScanSessionCache.StorePlateau(cacheKey, result);
         return result;
@@ -586,6 +598,7 @@ public sealed class PlateauFolderScanService
             SupportedFilePaths = cachedResult.SupportedFilePaths,
             CityModels = cachedResult.CityModels,
             WarningMessages = cachedResult.WarningMessages,
+            UnreadableFilePaths = cachedResult.UnreadableFilePaths,
             IsFromCache = true
         };
     }
@@ -654,15 +667,19 @@ public sealed class PlateauFolderScanService
 
     private sealed class IndexedParseResult
     {
-        public IndexedParseResult(PlateauCityModel? model, string? warning)
+        public IndexedParseResult(PlateauCityModel? model, string? warning, string? unreadablePath)
         {
             Model = model;
             Warning = warning;
+            UnreadablePath = unreadablePath;
         }
 
         public PlateauCityModel? Model { get; }
 
         public string? Warning { get; }
+
+        /// <summary>The file's path when it was dropped because it could not be read.</summary>
+        public string? UnreadablePath { get; }
     }
 }
 

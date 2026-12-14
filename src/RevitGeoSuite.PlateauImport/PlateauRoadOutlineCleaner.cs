@@ -72,7 +72,7 @@ internal static class PlateauRoadOutlineCleaner
         // warning per triangle.
         if (skippedSubFaces > 0)
         {
-            warnings.Add($"Skipped {skippedSubFaces} thin or degenerate road sub-faces while building the road fill (expected for tessellated PLATEAU LOD2/LOD3 road meshes); the dissolved road area already covers them.");
+            warnings.Add($"Skipped {skippedSubFaces} thin or degenerate road sub-faces while building the road fill. Check the resulting road coverage before using the file.");
         }
 
         if (roadPolygons.Count == 0)
@@ -195,7 +195,20 @@ internal static class PlateauRoadOutlineCleaner
         Geometry geometry;
         try
         {
-            geometry = geometryFactory.CreatePolygon(geometryFactory.CreateLinearRing(ring));
+            LinearRing[] holes = new LinearRing[road.InteriorRingsMetres.Count];
+            for (int i = 0; i < holes.Length; i++)
+            {
+                Coordinate[] interior = BuildClosedRing(road.InteriorRingsMetres[i], snapToleranceMeters);
+                if (interior.Length < 4 || Math.Abs(ComputeSignedArea(interior)) <= snapToleranceMeters * snapToleranceMeters)
+                {
+                    skippedSubFaces++;
+                    return null;
+                }
+
+                holes[i] = geometryFactory.CreateLinearRing(interior);
+            }
+
+            geometry = geometryFactory.CreatePolygon(geometryFactory.CreateLinearRing(ring), holes);
         }
         catch (ArgumentException)
         {

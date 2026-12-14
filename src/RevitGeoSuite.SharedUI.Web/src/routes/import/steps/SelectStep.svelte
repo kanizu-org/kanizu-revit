@@ -174,6 +174,24 @@
     </div>
   {/if}
 
+  {#if geometryMode === 'dxf'}
+    <!-- What a DXF import leaves on disk, and which projects it stops for, said before the import. -->
+    <section id="import-dxf-note" aria-labelledby="import-dxf-note-title" class="flex flex-col gap-1.5">
+      <h2 id="import-dxf-note-title" class="text-small font-medium text-foreground">{$t('Import.Selection.Dxf.Title', 'Linked DXF files')}</h2>
+      <p class="text-small text-muted-foreground">
+        {source === 'online'
+          ? $t('Import.Selection.Dxf.FilesGrids', 'Each selected grid is saved as a DXF file in a folder next to the project file and linked into the project. Keep that folder with the project.')
+          : $t('Import.Selection.Dxf.FilesTiles', 'Each selected tile is saved as a DXF file in a folder next to the project file and linked into the project. Keep that folder with the project.')}
+      </p>
+      <p class="text-small text-muted-foreground">
+        {$t('Import.Selection.Dxf.Requires', 'The project must be saved on this computer or a network drive. A project that is unsaved, stored in the cloud or workshared cannot keep linked files, so the import stops and the project is not changed.')}
+      </p>
+      <p class="text-small text-muted-foreground">
+        {$t('Import.Selection.Dxf.Legacy', '2D basemaps that an earlier version imported into the project are kept. Delete them yourself if the linked files replace them.')}
+      </p>
+    </section>
+  {/if}
+
   {#if source === 'online' && geometryMode === 'dxf'}
     <div class="flex flex-col gap-1.5">
       <span class="text-small font-medium text-foreground">{$t('Import.Online.BasemapLayers', 'Basemap layers')}</span>
@@ -199,6 +217,7 @@
     class="w-full"
     icon="download"
     busy={submitting}
+    aria-describedby={geometryMode === 'dxf' ? 'import-dxf-note' : undefined}
     onclick={runImport}
     disabled={(selectedTiles.size === 0 && !onlineGround) || (source === 'online' && geometryMode === 'dxf' && onlineBasemapCategories.size === 0) || noCategory}
   >
