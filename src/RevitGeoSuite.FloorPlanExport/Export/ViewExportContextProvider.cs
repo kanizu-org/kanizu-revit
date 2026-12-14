@@ -175,12 +175,15 @@ public sealed class ViewExportContextProvider
 
         List<FamilyInstance> openingInstances =
             CollectOpeningInstancesInView(view.Id, acceptedOpeningFamilies, clipRegion, hostStandardVersion);
+        List<Room> collectedRooms = CollectRoomsInView(view.Id, clipRegion);
+        IReadOnlyList<ExcludedRoomDiagnostic> excludedRooms =
+            InspectExcludedHostRoomsForLevel(level, collectedRooms, clipRegion, hostVerticalIndex, viewVisibility);
         return new ViewExportContext(
             view,
             level,
             CollectFloorsInView(view.Id, clipRegion),
             CollectHostOpeningsForLevel(view, level, clipRegion, hostVerticalIndex, viewVisibility),
-            CollectRoomsInView(view.Id, clipRegion),
+            collectedRooms,
             CollectStairsForLevel(view, level, clipRegion, hostVerticalIndex, viewVisibility),
             CollectFamilyUnitsForLevel(view, level, zoneCatalog, overrides, clipRegion, hostVerticalIndex, viewVisibility),
             openingInstances,
@@ -203,7 +206,8 @@ public sealed class ViewExportContextProvider
             columns: CollectColumnsInView(view.Id, zoneCatalog, overrides, clipRegion),
             nonParametricStairs: CollectNonParametricStairsForLevel(view, level, clipRegion, hostVerticalIndex, viewVisibility),
             verticalFallbackGeometryViewFactory: verticalFallbackFactory,
-            wallCuts: CollectKanizuWallCutsForLevel(level, clipRegion, hostVerticalIndex, viewVisibility));
+            wallCuts: CollectKanizuWallCutsForLevel(level, clipRegion, hostVerticalIndex, viewVisibility),
+            excludedRooms: excludedRooms);
     }
 
     internal sealed class ViewExportContextBatchBuilder
@@ -414,6 +418,118 @@ public sealed class ViewExportContextProvider
             .Where(element => !RevitShowcaseElementFilter.IsShowcaseElement(element))
             .Where(element => IsElementInClipRegion(element, clipRegion))
             .ToList();
+    }
+
+    private IReadOnlyList<ExcludedRoomDiagnostic> InspectExcludedHostRoomsForLevel(
+        Level level,
+        IReadOnlyList<Room> collectedRooms,
+        ClipRegion2D? clipRegion,
+        DocumentVerticalIndex hostIndex,
+        ViewVisibilityFilterState viewVisibility)
+    {
+        if (hostIndex.Rooms.Count == 0)
+        {
+            return Array.Empty<ExcludedRoomDiagnostic>();
+        }
+
+        HashSet<long> collectedIds = new(collectedRooms.Select(room => room.Id.Value));
+        List<RoomExclusionCandidate> candidates = new();
+        foreach (Room room in hostIndex.Rooms)
+        {
+            if (room.LevelId != level.Id)
+            {
+                continue;
+            }
+
+            bool collected = collectedIds.Contains(room.Id.Value);
+            bool isShowcase = RevitShowcaseElementFilter.IsShowcaseElement(room);
+            if (collected || isShowcase)
+            {
+                continue;
+            }
+
+            (bool categoryHidden, bool elementHidden, bool filterHidden, bool phaseVisible, bool designOptionVisible, bool worksetVisible) =
+                viewVisibility.InspectHostRoomVisibility(room);
+
+            candidates.Add(new RoomExclusionCandidate(
+                room.Id.Value,
+                room.Number,
+                room.Name,
+                isShowcase: false,
+                isPlaced: room.Location != null,
+                areaSquareFeet: room.Area,
+                wasCollectedInView: false,
+                isRoomsCategoryHidden: categoryHidden,
+                isHiddenPerElement: elementHidden,
+                isHiddenByViewFilter: filterHidden,
+                isPhaseVisible: phaseVisible,
+                isDesignOptionVisible: designOptionVisible,
+                isWorksetVisible: worksetVisible,
+                isLinkVisible: true,
+                isInClipRegion: IsElementInClipRegion(room, clipRegion)));
+        }
+
+        return ExcludedRoomAnalyzer.ClassifyExcludedRooms(candidates);
+    }
+
+    private static IReadOnlyList<ExcludedRoomDiagnostic> InspectExcludedLinkedRoomsForLevel(
+        DocumentVerticalIndex linkedIndex,
+        Transform linkTransform,
+        Level hostLevel,
+        string sourceDocumentName,
+        IReadOnlyList<Room> collectedRooms,
+        ClipRegion2D? clipRegion,
+        ViewVisibilityFilterState viewVisibility,
+        ElementId? linkedPhaseId,
+        bool isLinkVisible)
+    {
+        if (linkedIndex.Rooms.Count == 0)
+        {
+            return Array.Empty<ExcludedRoomDiagnostic>();
+        }
+
+        HashSet<long> collectedIds = new(collectedRooms.Select(room => room.Id.Value));
+        List<RoomExclusionCandidate> candidates = new();
+        foreach (Room room in linkedIndex.Rooms)
+        {
+            if (room.LevelId == ElementId.InvalidElementId
+                || room.Document.GetElement(room.LevelId) is not Level roomLevel
+                || !ProjectedHandoverV2WallCutExport.IsOnLevel(
+                    linkTransform.OfPoint(new XYZ(0d, 0d, roomLevel.ProjectElevation)).Z,
+                    hostLevel.ProjectElevation))
+            {
+                continue;
+            }
+
+            bool collected = collectedIds.Contains(room.Id.Value);
+            bool isShowcase = RevitShowcaseElementFilter.IsShowcaseElement(room);
+            if (collected || isShowcase)
+            {
+                continue;
+            }
+
+            (bool categoryHidden, bool filterHidden, bool phaseVisible, bool designOptionVisible, bool worksetVisible) =
+                viewVisibility.InspectLinkedRoomVisibility(room, linkedPhaseId);
+
+            candidates.Add(new RoomExclusionCandidate(
+                room.Id.Value,
+                room.Number,
+                room.Name,
+                isShowcase: false,
+                isPlaced: room.Location != null,
+                areaSquareFeet: room.Area,
+                wasCollectedInView: false,
+                isRoomsCategoryHidden: categoryHidden,
+                isHiddenPerElement: false,
+                isHiddenByViewFilter: filterHidden,
+                isPhaseVisible: phaseVisible,
+                isDesignOptionVisible: designOptionVisible,
+                isWorksetVisible: worksetVisible,
+                isLinkVisible: isLinkVisible,
+                isInClipRegion: IsLinkedElementInClipRegion(room, linkTransform, clipRegion)));
+        }
+
+        return ExcludedRoomAnalyzer.ClassifyExcludedRooms(candidates, sourceDocumentName);
     }
 
     /// <summary>
@@ -659,6 +775,18 @@ public sealed class ViewExportContextProvider
                 ElementId? linkedPhaseId = viewVisibility.ResolveLinkedPhaseId(linkInstance, linkedDocument);
                 List<FamilyInstance> linkedOpeningInstances =
                     CollectOpeningInstancesInLinkView(viewId, linkInstance.Id, acceptedOpeningFamilies, linkTransform, clipRegion, linkedStandardVersion);
+                string sourceDocumentName = DocumentProjectKeyBuilder.CreateDisplayName(linkedDocument);
+                List<Room> collectedLinkedRooms = CollectRoomsInLinkView(viewId, linkInstance.Id, linkTransform, clipRegion);
+                IReadOnlyList<ExcludedRoomDiagnostic> excludedLinkedRooms = InspectExcludedLinkedRoomsForLevel(
+                    linkedIndex,
+                    linkTransform,
+                    hostLevel,
+                    sourceDocumentName,
+                    collectedLinkedRooms,
+                    clipRegion,
+                    viewVisibility,
+                    linkedPhaseId,
+                    isLinkVisible);
 
                 linkedSources.Add(
                     new LinkedViewSourceContext(
@@ -666,9 +794,9 @@ public sealed class ViewExportContextProvider
                         linkedDocument,
                         linkTransform,
                         DocumentProjectKeyBuilder.Create(linkedDocument),
-                        DocumentProjectKeyBuilder.CreateDisplayName(linkedDocument),
+                        sourceDocumentName,
                         CollectFloorsInLinkView(viewId, linkInstance.Id, linkTransform, clipRegion),
-                        CollectRoomsInLinkView(viewId, linkInstance.Id, linkTransform, clipRegion),
+                        collectedLinkedRooms,
                         isLinkVisible
                             ? CollectStairsInLink(linkedIndex, linkTransform, hostLevel, clipRegion, viewVisibility, linkedPhaseId)
                             : new List<Stairs>(),
@@ -685,7 +813,8 @@ public sealed class ViewExportContextProvider
                             : new List<Element>(),
                         isLinkVisible
                             ? CollectKanizuWallCutsInLink(linkedIndex, linkTransform, hostLevel, clipRegion, viewVisibility, linkedPhaseId)
-                            : new List<Opening>()));
+                            : new List<Opening>(),
+                        excludedRooms: excludedLinkedRooms));
             }
             catch (Exception ex)
             {
@@ -1491,7 +1620,13 @@ public sealed class ViewExportContextProvider
             }
         }
 
-        return new DocumentVerticalIndex(stairs, movingCirculation, slabOpenings, nonParametricStairs, kanizuWallCuts);
+        List<Room> rooms = new FilteredElementCollector(document)
+            .OfCategory(BuiltInCategory.OST_Rooms)
+            .WhereElementIsNotElementType()
+            .Cast<Room>()
+            .ToList();
+
+        return new DocumentVerticalIndex(stairs, movingCirculation, slabOpenings, nonParametricStairs, kanizuWallCuts, rooms);
     }
 
     private sealed class DocumentVerticalIndex
@@ -1501,13 +1636,15 @@ public sealed class ViewExportContextProvider
             IReadOnlyList<FamilyInstance> movingCirculation,
             IReadOnlyList<Opening> slabOpenings,
             IReadOnlyList<Element> nonParametricStairs,
-            IReadOnlyList<Opening> kanizuWallCuts)
+            IReadOnlyList<Opening> kanizuWallCuts,
+            IReadOnlyList<Room> rooms)
         {
             Stairs = stairs;
             MovingCirculation = movingCirculation;
             SlabOpenings = slabOpenings;
             NonParametricStairs = nonParametricStairs;
             KanizuWallCuts = kanizuWallCuts;
+            Rooms = rooms;
         }
 
         public IReadOnlyList<Stairs> Stairs { get; }
@@ -1520,6 +1657,9 @@ public sealed class ViewExportContextProvider
 
         /// <summary>Wall cuts a v2 handover sync built for hosted openings, on every level.</summary>
         public IReadOnlyList<Opening> KanizuWallCuts { get; }
+
+        /// <summary>All Room elements in the document for excluded-room diagnostics per level.</summary>
+        public IReadOnlyList<Room> Rooms { get; }
     }
 
     /// <summary>
@@ -1747,6 +1887,29 @@ public sealed class ViewExportContextProvider
             }
 
             return true;
+        }
+
+        public (bool CategoryHidden, bool ElementHidden, bool FilterHidden, bool PhaseVisible, bool DesignOptionVisible, bool WorksetVisible)
+            InspectHostRoomVisibility(Room room)
+        {
+            return (
+                IsCategoryHiddenInHostView(room),
+                IsElementHiddenInView(room, _hostView),
+                IsHiddenByViewFilters(room, isLinked: false),
+                IsPhaseVisible(room, _hostPhaseId),
+                IsDesignOptionVisible(room, isLinked: false),
+                IsHostWorksetVisible(room));
+        }
+
+        public (bool CategoryHidden, bool FilterHidden, bool PhaseVisible, bool DesignOptionVisible, bool WorksetVisible)
+            InspectLinkedRoomVisibility(Room room, ElementId? linkedPhaseId)
+        {
+            return (
+                IsCategoryHiddenInHostView(room),
+                IsHiddenByViewFilters(room, isLinked: true),
+                IsPhaseVisible(room, linkedPhaseId),
+                IsDesignOptionVisible(room, isLinked: true),
+                IsLinkedWorksetVisible(room));
         }
 
         private static View? ResolveControlledTemplate(Document hostDocument, ViewPlan hostView, BuiltInParameter templateParam)

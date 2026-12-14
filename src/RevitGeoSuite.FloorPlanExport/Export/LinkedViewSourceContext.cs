@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.DB.Architecture;
+using RevitGeoSuite.FloorPlanExport.Core.Models;
 
 namespace RevitGeoSuite.FloorPlanExport.Export;
 
@@ -23,7 +24,8 @@ public sealed class LinkedViewSourceContext
         IReadOnlyList<FamilyInstance>? columns = null,
         IReadOnlyList<Opening>? slabOpenings = null,
         IReadOnlyList<Element>? nonParametricStairs = null,
-        IReadOnlyList<Opening>? wallCuts = null)
+        IReadOnlyList<Opening>? wallCuts = null,
+        IReadOnlyList<ExcludedRoomDiagnostic>? excludedRooms = null)
     {
         LinkInstance = linkInstance ?? throw new ArgumentNullException(nameof(linkInstance));
         LinkedDocument = linkedDocument ?? throw new ArgumentNullException(nameof(linkedDocument));
@@ -45,6 +47,7 @@ public sealed class LinkedViewSourceContext
         SlabOpenings = slabOpenings ?? Array.Empty<Opening>();
         NonParametricStairs = nonParametricStairs ?? Array.Empty<Element>();
         WallCuts = wallCuts ?? Array.Empty<Opening>();
+        ExcludedRooms = excludedRooms ?? Array.Empty<ExcludedRoomDiagnostic>();
     }
 
     public RevitLinkInstance LinkInstance { get; }
@@ -60,6 +63,9 @@ public sealed class LinkedViewSourceContext
     public IReadOnlyList<Floor> Floors { get; }
 
     public IReadOnlyList<Room> Rooms { get; }
+
+    /// <summary>Diagnostics for linked rooms on the host level excluded by view/clip/area filters (filters are preserved).</summary>
+    public IReadOnlyList<ExcludedRoomDiagnostic> ExcludedRooms { get; }
 
     public IReadOnlyList<Stairs> Stairs { get; }
 

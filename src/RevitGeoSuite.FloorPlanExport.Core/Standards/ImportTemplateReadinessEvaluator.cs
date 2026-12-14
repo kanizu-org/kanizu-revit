@@ -111,12 +111,9 @@ public static class ImportTemplateReadinessEvaluator
     public const string ItemModelId = "model-id";
     public const string ItemGisAreaScheme = "gis-area-scheme";
 
-    private static readonly string[] QaScheduleItemIds =
-    {
-        "qa-schedule-floors",
-        "qa-schedule-circulation",
-        "qa-schedule-doors",
-    };
+    private static readonly string[] QaScheduleItemIds = TemplateStandardDefinitions.QaSchedules
+        .Select(schedule => schedule.Id)
+        .ToArray();
 
     public static ImportTemplateReadinessSummary Summarize(
         ReadinessCheckSnapshot snapshot,

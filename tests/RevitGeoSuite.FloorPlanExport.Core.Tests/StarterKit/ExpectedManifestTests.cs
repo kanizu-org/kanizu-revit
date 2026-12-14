@@ -384,11 +384,11 @@ public sealed class ExpectedManifestTests
     {
         ExpectedManifest expected = ExpectedManifest.FromSpec(StarterKitSpecLoaderTests.LoadShippedSpec());
 
-        ManifestScheduleEntry circException = Assert.Single(expected.Schedules, s => s.Id == "qa-exception-circulation-incomplete");
-        Assert.Equal(2, circException.Filters.Count);
+        ManifestScheduleEntry escalatorException = Assert.Single(expected.Schedules, s => s.Id == "qa-exception-escalators-missing-direction");
+        Assert.Equal(2, escalatorException.Filters.Count);
 
         List<ManifestScheduleEntry> driftedSchedules = expected.Schedules
-            .Select(s => s.Id == "qa-exception-circulation-incomplete"
+            .Select(s => s.Id == "qa-exception-escalators-missing-direction"
                 ? new ManifestScheduleEntry(
                     s.Id,
                     s.Name,
@@ -397,7 +397,7 @@ public sealed class ExpectedManifestTests
                     s.EmptyMeansPass,
                     s.Fields,
                     s.HasGisKindFilter,
-                    // Drop the gis_direction isEmpty filter while keeping gis_kind hasValue!
+                    // Drop the gis_direction isEmpty filter while keeping gis_kind equals escalator!
                     filters: s.Filters.Where(r => r.Parameter == "gis_kind"))
                 : s.Id == "qa-exception-doors-unmapped"
                     ? new ManifestScheduleEntry(
@@ -418,8 +418,33 @@ public sealed class ExpectedManifestTests
             CloneManifest(expected, schedules: driftedSchedules));
 
         Assert.False(diff.IsMatch);
-        Assert.Contains(diff.Missing, f => f.Section == "schedules" && f.Key == circException.Name && f.Property == "filters" && f.ExpectedValue == "gis_direction|isEmpty|");
+        Assert.Contains(diff.Missing, f => f.Section == "schedules" && f.Key == escalatorException.Name && f.Property == "filters" && f.ExpectedValue == "gis_direction|isEmpty|");
         Assert.Contains(diff.Missing, f => f.Section == "schedules" && f.Key == "✗ Doors unmapped" && f.Property == "filters" && f.ExpectedValue == "gis_door|isEmpty|");
+    }
+
+    [Fact]
+    public void Comparer_ReportsAKeyScheduleUnderAStandardScheduleName()
+    {
+        // A built template whose "Kanizu GIS - Doors" is a Doors key schedule with the standard fields
+        // must not verify as a match.
+        ExpectedManifest expected = ExpectedManifest.FromSpec(StarterKitSpecLoaderTests.LoadShippedSpec());
+        List<ManifestScheduleEntry> schedules = expected.Schedules
+            .Select(s => s.Name == "Kanizu GIS - Doors"
+                ? new ManifestScheduleEntry(s.Id, s.Name, s.Kind, s.Category, s.EmptyMeansPass, s.Fields, s.HasGisKindFilter, s.Filters, isKeySchedule: true)
+                : s)
+            .ToList();
+        ExpectedManifest actual = CloneManifest(expected, schedules: schedules);
+
+        ManifestComparisonResult diff = StarterKitManifestComparer.Compare(expected, actual);
+
+        Assert.False(diff.IsMatch);
+        ManifestDiffFinding finding = Assert.Single(diff.Findings, f => f.Section == "schedules" && f.Property == "isKeySchedule");
+        Assert.Equal("Kanizu GIS - Doors", finding.Key);
+        Assert.Contains("Rename", finding.Message);
+
+        ExpectedManifest roundTrip = ExpectedManifest.FromJson(actual.ToCanonicalJson());
+        Assert.True(Assert.Single(roundTrip.Schedules, s => s.Name == "Kanizu GIS - Doors").IsKeySchedule);
+        Assert.DoesNotContain("isKeySchedule", expected.ToCanonicalJson(), StringComparison.Ordinal);
     }
 
     private static ExpectedManifest CloneManifest(

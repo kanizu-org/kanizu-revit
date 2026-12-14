@@ -107,10 +107,10 @@ public sealed class T8TemplateBuilderManifestTests
 
         TemplateViewTemplatePlan qa3D = Assert.Single(plan.ViewTemplates, vt => vt.Name == "GIS QA 3D");
         Assert.Contains("K_Footprint", qa3D.HideSubcategories);
-        Assert.Equal(8, qa3D.FilterNames.Count);
+        Assert.Equal(9, qa3D.FilterNames.Count);
 
-        // All 8 QA view filters including KNZ_QA_INFO_GateSide_Check
-        Assert.Equal(8, plan.QaViewFilters.Count);
+        // All 9 QA view filters including KNZ_QA_INFO_GateSide_Check
+        Assert.Equal(9, plan.QaViewFilters.Count);
         Assert.All(plan.QaViewFilters, f => Assert.True(f.Visible));
         TemplateQaFilterPlan gateSide = Assert.Single(plan.QaViewFilters, f => f.Name == "KNZ_QA_INFO_GateSide_Check");
         Assert.Equal("info", gateSide.Severity);
@@ -120,15 +120,19 @@ public sealed class T8TemplateBuilderManifestTests
         Assert.Equal("#FFF3CD", gateSide.ValueColors["rachi_gai"]);
         Assert.Contains(gateSide.Rules, r => r.Parameter == GisSharedParameters.GisRestriction && r.Operator == "equals" && r.Value == "rachi_nai");
 
-        // All 7 schedules (4 review + 3 exception) and strictly ZERO OST_Levels schedules
-        Assert.Equal(7, plan.Schedules.Count);
+        // All 9 schedules (5 review + 4 exception, including both OST_Columns and OST_StructuralColumns) and strictly ZERO OST_Levels schedules
+        Assert.Equal(9, plan.Schedules.Count);
         Assert.DoesNotContain(plan.Schedules, s => string.Equals(s.Category, "OST_Levels", StringComparison.OrdinalIgnoreCase));
-        Assert.Equal(3, plan.Schedules.Count(s => s.EmptyMeansPass));
-        Assert.Equal(4, plan.Schedules.Count(s => !s.EmptyMeansPass));
+        Assert.Equal(4, plan.Schedules.Count(s => s.EmptyMeansPass));
+        Assert.Equal(5, plan.Schedules.Count(s => !s.EmptyMeansPass));
+        Assert.Contains(plan.Schedules, s => s.Name == "Kanizu GIS - Columns" && s.Category == "OST_Columns");
+        Assert.Contains(plan.Schedules, s => s.Name == "Kanizu GIS - Structural Columns" && s.Category == "OST_StructuralColumns");
         Assert.Contains(plan.Schedules, s => s.Name == "Kanizu GIS - Circulation" && s.HasGisKindFilter && s.Category == string.Empty);
         Assert.Contains(plan.Schedules, s => s.Name == "✗ Floors missing category" && s.EmptyMeansPass);
         Assert.Contains(plan.Schedules, s => s.Name == "✗ Doors unmapped" && s.EmptyMeansPass);
-        Assert.Contains(plan.Schedules, s => s.Name == "✗ Circulation incomplete" && s.EmptyMeansPass);
+        Assert.Contains(plan.Schedules, s => s.Name == "✗ Escalators missing direction" && s.EmptyMeansPass && s.Category == string.Empty);
+        Assert.Contains(plan.Schedules, s => s.Name == "✗ Moving walkways missing direction" && s.EmptyMeansPass && s.Category == string.Empty);
+        Assert.DoesNotContain(plan.Schedules, s => s.Name == "✗ Circulation incomplete");
 
         // Bilingual EN/JA 00_Start_Here Starting View with zero hardcoded personal paths
         Assert.Equal("00_Start_Here", plan.StartingView.Name);

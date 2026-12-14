@@ -14,6 +14,11 @@ namespace RevitGeoSuite.UiTestRunner;
 /// </summary>
 internal sealed partial class GisStandardRun
 {
+    internal static string SendStamp(JsonNode? state) =>
+        state?["linkStamp"]?.GetValue<string>() is { Length: > 0 } stamp
+            ? stamp
+            : throw new InvalidOperationException("Send state has no reviewed station link.");
+
     private async Task SendToKanizuSteps()
     {
         string station = Path.Combine(options.OutputFolder, "station");
@@ -49,7 +54,7 @@ internal sealed partial class GisStandardRun
             step.Check(state?["folderKind"]?.GetValue<string>() == "station", "The Cesium export's folder reads as a station folder.");
             JsonNode? result = await Shell.JobAsync(
                 "station.send.run",
-                new { stationFolder = station, documentKey = state?["documentKey"]?.GetValue<string>() ?? string.Empty, confirmNewFolder = false },
+                new { stationFolder = station, documentKey = state?["documentKey"]?.GetValue<string>() ?? string.Empty, linkStamp = SendStamp(state), confirmNewFolder = false },
                 CesiumWait);
             firstSend = result?["versionFolder"]?.GetValue<string>();
             step.Note($"Send: {result?.ToJsonString()}");
@@ -65,7 +70,7 @@ internal sealed partial class GisStandardRun
             CheckSendPackage(step, firstSend!, cesiumVersion!);
         });
 
-        await Step("F1.3", "The ribbon's page (#/send/now) sends at once and says nothing changed", async step =>
+        await Step("F1.3", "The old Send link waits for confirmation and an explicit send reports no changes", async step =>
         {
             if (firstSend == null)
             {
@@ -74,8 +79,7 @@ internal sealed partial class GisStandardRun
             }
 
             int before = Versions(station).Length;
-            bool blocked = await OpenSendNow(step);
-            // After Set up model in F1.1 the copy has no audit errors, so the ribbon's page must send at once.
+            bool blocked = await ReviewAndSend(step, station);
             if (!step.Check(!blocked, "The page sent without stopping: the copy has no audit errors after Set up model."))
             {
                 await Shell.Button("Send anyway").ClickAsync();
@@ -88,7 +92,7 @@ internal sealed partial class GisStandardRun
 
             step.Check(await Shell.ShowsAsync(Shell.Text("Nothing changed since the last send."), 5000), "It says nothing changed since the last send.");
             step.Check(Versions(station).Length == before + 1, $"One new version ({before} before, {Versions(station).Length} after).");
-            step.Check(await Shell.Page.EvaluateAsync<string>("() => location.hash") == "#/send", "The address is back at #/send, so a reload does not send again.");
+            step.Check(await Shell.Page.EvaluateAsync<string>("() => location.hash") == "#/sync/send", "The old address resolved to the Send tab.");
             await Shot(step, "F1-3-sent-nothing-changed");
         });
 
@@ -103,7 +107,7 @@ internal sealed partial class GisStandardRun
             JsonObject fixture = host.Call("fixture", new { values = new[] { new { id = typeId, name = "gis_category", value = "walkway" } } });
             step.Note($"Fixture: {fixture["log"]?.ToJsonString()}.");
             int before = Versions(station).Length;
-            bool blocked = await OpenSendNow(step);
+            bool blocked = await ReviewAndSend(step, station);
             FindingItem? finding = (await Inspect()).Findings.FirstOrDefault(item => item.FixTargetId == typeId);
             step.Note($"Finding: {finding?.Severity} {finding?.Message}");
             if (!step.Check(finding?.Severity == "error", "The changed category is an audit error on the platform floor type."))
@@ -149,7 +153,7 @@ internal sealed partial class GisStandardRun
             string? refused = null;
             try
             {
-                await Shell.JobAsync("station.send.run", new { stationFolder = station, documentKey = "path:C:\\NOT-THIS-MODEL.RVT", confirmNewFolder = false }, CesiumWait);
+                await Shell.JobAsync("station.send.run", new { stationFolder = station, documentKey = "path:C:\\NOT-THIS-MODEL.RVT", linkStamp = SendStamp(state), confirmNewFolder = false }, CesiumWait);
             }
             catch (Exception ex)
             {
@@ -161,7 +165,7 @@ internal sealed partial class GisStandardRun
 
             // The send makes its staging folder (revit/.tmp-*) as it starts, after taking the one-send
             // lock, so once that folder shows the first send is surely running.
-            Task<JsonNode?> first = Shell.JobAsync("station.send.run", new { stationFolder = station, documentKey, confirmNewFolder = false }, CesiumWait);
+            Task<JsonNode?> first = Shell.JobAsync("station.send.run", new { stationFolder = station, documentKey, linkStamp = SendStamp(state), confirmNewFolder = false }, CesiumWait);
             string revit = Path.Combine(station, "revit");
             bool started = false;
             for (int waited = 0; waited < 60000 && !first.IsCompleted; waited += 50)
@@ -179,7 +183,7 @@ internal sealed partial class GisStandardRun
             string? busy = null;
             try
             {
-                await Shell.RpcAsync("station.send.run", new { stationFolder = station, documentKey, confirmNewFolder = false });
+                await Shell.RpcAsync("station.send.run", new { stationFolder = station, documentKey, linkStamp = SendStamp(state), confirmNewFolder = false });
             }
             catch (Exception ex)
             {
@@ -217,7 +221,7 @@ internal sealed partial class GisStandardRun
             string? failed = null;
             try
             {
-                await Shell.JobAsync("station.send.run", new { stationFolder = broken, documentKey, confirmNewFolder = true }, CesiumWait);
+                await Shell.JobAsync("station.send.run", new { stationFolder = broken, documentKey, linkStamp = SendStamp(state), confirmNewFolder = true }, CesiumWait);
             }
             catch (Exception ex)
             {
@@ -263,7 +267,7 @@ internal sealed partial class GisStandardRun
         string first = Path.Combine(options.OutputFolder, "station-first");
         Directory.CreateDirectory(first);
         int seq = host.LastEvent();
-        string handle = await Shell.StartJobAsync("station.send.run", new { stationFolder = first, documentKey = state?["documentKey"]?.GetValue<string>() ?? string.Empty, confirmNewFolder = true });
+        string handle = await Shell.StartJobAsync("station.send.run", new { stationFolder = first, documentKey = state?["documentKey"]?.GetValue<string>() ?? string.Empty, linkStamp = SendStamp(state), confirmNewFolder = true });
         bool recorded = false;
         bool cancelSent = false;
         JsonNode? job = null;
@@ -366,30 +370,28 @@ internal sealed partial class GisStandardRun
         }
     }
 
-    /// <summary>Opens #/send/now as the ribbon does; true when the page stopped on audit errors.</summary>
-    private async Task<bool> OpenSendNow(StepResult step)
+    private async Task<bool> ReviewAndSend(StepResult step, string station)
     {
+        // Unmount any previous result before opening the old shortcut again.
+        await Shell.GoToAsync("/project");
+        ILocator panel = Shell.Page.GetByTestId("send-panel");
+        await panel.WaitForAsync(new() { State = WaitForSelectorState.Detached });
+        int before = Versions(station).Length;
         await Shell.GoToAsync("/send/now");
-        ILocator blocked = Shell.Text(new Regex(@"The audit found \d+ error\(s\)\. Nothing was sent\."));
-        ILocator sent = Shell.Text("Sent to Kanizu");
-        await Shell.Page.WaitForTimeoutAsync(500);
-        for (int waited = 0; waited < 300000; waited += 500)
+        await panel.GetByText("Nothing has been sent").First.WaitForAsync();
+        await Microsoft.Playwright.Assertions.Expect(panel.Locator("span[title]").Filter(new() { HasText = station }))
+            .ToHaveAttributeAsync("title", station, new() { Timeout = 60000 });
+        ILocator send = Shell.Page.GetByTestId("continue-bar").GetByRole(AriaRole.Button, new() { Name = "Send", Exact = true });
+        await Microsoft.Playwright.Assertions.Expect(send).ToBeEnabledAsync(new() { Timeout = 60000 });
+        if (!step.Check(Versions(station).Length == before, "Opening the old address wrote no station version."))
         {
-            if (await blocked.CountAsync() > 0)
-            {
-                await Shot(step, "F1-blocked");
-                return true;
-            }
-
-            if (await sent.CountAsync() > 0)
-            {
-                return false;
-            }
-
-            await Shell.Page.WaitForTimeoutAsync(500);
+            throw new InvalidOperationException("Unexpected publication before pressing Send.");
         }
 
-        return false;
+        await send.ClickAsync();
+        ILocator blocked = Shell.Text(new Regex(@"The audit found \d+ error\(s\)\. Nothing was sent\."));
+        await blocked.Or(Shell.Text("Sent to Kanizu")).First.WaitForAsync(new() { Timeout = 300000 });
+        return await blocked.IsVisibleAsync();
     }
 
     private static string[] Versions(string station)

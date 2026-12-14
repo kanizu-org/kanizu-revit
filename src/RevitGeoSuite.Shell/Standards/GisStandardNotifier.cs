@@ -22,7 +22,7 @@ namespace RevitGeoSuite.Shell.Standards;
 
 /// <summary>
 /// The standards check outside the export: one notice per model per Revit session when a GIS model
-/// opens behind the standard, and the state on the ribbon's GIS standard button, with the count of
+/// opens behind the standard, and the state on the ribbon's Check button, with the count of
 /// GDB edits from Kanizu that wait for the model and where the station stands in the round trip.
 /// The count follows the drift file, and the round-trip word follows a new export: both are read
 /// again when the file changes on disk, after Review GDB edits applies, and after a station export
@@ -47,7 +47,7 @@ internal sealed class GisStandardNotifier
     private bool _syncActiveDocument;
     private volatile bool _forceRefresh;
     private string? _versionStamp;
-    private const int MaxSecondLine = 32;
+    private bool _showsModel;
 
     public static GisStandardNotifier Instance { get; } = new();
 
@@ -188,7 +188,16 @@ internal sealed class GisStandardNotifier
 
         ProjectObserver.Instance.OnIdle(active);
 
-        if (_forceRefresh && active != null)
+        if (active == null || active.IsFamilyDocument)
+        {
+            // No model to show: the button goes back to its plain label, in the current language.
+            if (_forceRefresh || _showsModel)
+            {
+                _forceRefresh = false;
+                ShowPlain();
+            }
+        }
+        else if (_forceRefresh)
         {
             _forceRefresh = false;
             Refresh(active, force: true);
@@ -249,23 +258,12 @@ internal sealed class GisStandardNotifier
             _versionStamp = station.Length == 0 ? string.Empty : RoundTrip.VersionStamp(station);
             RoundTripState? roundTrip = station.Length == 0 ? null : RoundTrip.Station(RoundTrip.Models(station));
             string? stateWord = roundTrip is RoundTripState state ? UiLocalizer.Instance.Get(StateKey(state)) : null;
-            string second = status.ShortLabel + (stateWord == null ? string.Empty : " · " + stateWord);
-            string withCount = waiting > 0 ? second + " · " + WaitingLabel(waiting) : second;
-            bool countOnButton = stateWord == null || withCount.Length <= MaxSecondLine;
-            _button.ItemText = "GIS standard\n" + (countOnButton ? withCount : second);
-            string tooltip = status.Summary;
-            if (roundTrip is RoundTripState shown)
-            {
-                tooltip += "\n" + UiLocalizer.Instance.Get(StateKey(shown) + ".Hint");
-            }
-
-            if (waiting > 0)
-            {
-                tooltip += "\n" + WaitingLabel(waiting) + " from Kanizu " + (waiting == 1 ? "waits" : "wait") + " for this model. Open GIS standard, then GDB edits, to review them.";
-            }
-
-            _button.ToolTip = tooltip;
+            string? roundTripHint = roundTrip is RoundTripState shown ? UiLocalizer.Instance.Get(StateKey(shown) + ".Hint") : null;
+            UiLanguage language = UiLocalizer.Instance.CurrentLanguage;
+            _button.ItemText = KanizuRibbonLayout.CheckText(language, KanizuRibbonLayout.CheckState(status).In(language), stateWord, waiting);
+            _button.ToolTip = KanizuRibbonLayout.CheckToolTipFor(language, status, roundTripHint, waiting);
             _buttonDocumentKey = key;
+            _showsModel = true;
         }
         catch (Exception ex)
         {
@@ -287,7 +285,27 @@ internal sealed class GisStandardNotifier
         }
     }
 
-    internal static string WaitingLabel(int count) => count == 1 ? "1 GDB edit" : $"{count} GDB edits";
+    private void ShowPlain()
+    {
+        _buttonDocumentKey = null;
+        _showsModel = false;
+        if (_button == null)
+        {
+            return;
+        }
+
+        try
+        {
+            UiLanguage language = UiLocalizer.Instance.CurrentLanguage;
+            _button.ItemText = KanizuRibbonLayout.CheckText(language, null, null, 0);
+            _button.ToolTip = KanizuRibbonLayout.CheckToolTip.In(language);
+        }
+        catch (Exception ex)
+        {
+            Trace.WriteLine($"Could not reset the Check button: {ex}");
+        }
+    }
+
     private static string StateKey(RoundTripState state) => state switch
     {
         RoundTripState.InSync => "RoundTrip.InSync",

@@ -469,6 +469,13 @@ public sealed class FloorExportDataPreparer
                         options?.RoomCategoryParameterName ?? "Name",
                         context.View.Name,
                         viewWarnings);
+                    foreach (string excludedRoomWarning in ExcludedRoomAnalyzer.FormatWarnings(
+                        context.View.Name,
+                        context.Level.Name,
+                        context.ExcludedRooms))
+                    {
+                        viewWarnings.Add(excludedRoomWarning);
+                    }
                 }
 
                 if (collectFloorCandidates)
@@ -2791,6 +2798,13 @@ public sealed class FloorExportDataPreparer
                     roomCategoryParameterName,
                     context.View.Name,
                     warnings);
+                foreach (string excludedRoomWarning in ExcludedRoomAnalyzer.FormatWarnings(
+                    context.View.Name,
+                    context.Level.Name,
+                    linkedSource.ExcludedRooms))
+                {
+                    warnings.Add(excludedRoomWarning);
+                }
             }
 
             if (floorUnitLayer != null)

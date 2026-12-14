@@ -103,8 +103,19 @@ public static class RuleCatalog
             "template",
             RuleSeverity.Error,
             "QA schedules present",
-            "The three Kanizu QA schedules (Floors, Circulation, Doors) must exist with their required fields.",
-            new[] { "qa-schedule-floors", "qa-schedule-circulation", "qa-schedule-doors" }),
+            "The standard Kanizu QA review and exception schedules (Floors, Circulation, Doors, Columns, Structural Columns, and the empty-means-pass exception schedules) must exist with their required fields and filters; an exception schedule must carry no other filter.",
+            new[]
+            {
+                "qa-schedule-floors",
+                "qa-schedule-circulation",
+                "qa-schedule-doors",
+                "qa-schedule-columns",
+                "qa-schedule-structural-columns",
+                "qa-exception-floors-missing-category",
+                "qa-exception-doors-unmapped",
+                "qa-exception-escalators-missing-direction",
+                "qa-exception-moving-walkways-missing-direction",
+            }),
 
         // KZ-FLOOR-*: floors & materials
         new RuleCatalogEntry(

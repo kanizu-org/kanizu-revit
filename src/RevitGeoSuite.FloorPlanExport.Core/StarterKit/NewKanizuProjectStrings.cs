@@ -91,6 +91,32 @@ public static class NewKanizuProjectStrings
             $"Starter Kit generation completed with verification errors ({diffCount} manifest diff(s), {lintErrorCount} family lint error(s)). See '{buildReportPath}'.",
             $"スターターキットの検証でエラーが検出されました（マニフェスト差分 {diffCount} 件、ファミリ検証エラー {lintErrorCount} 件）。詳細は '{buildReportPath}' を確認してください。");
 
+    /// <summary>
+    /// Why Create Project refused a new model that failed post-init readiness. The model was closed without
+    /// saving, so nothing was written to <paramref name="saveAsPath"/> and no project was opened.
+    /// </summary>
+    public static string FormatCreateProjectRefused(
+        NewKanizuProjectLanguage language,
+        ProjectInitializationReadinessSummary readiness,
+        ResolvedTemplateSeed? templateSeed,
+        string? saveAsPath)
+    {
+        List<ProjectInitializationCheckItem> failed = readiness.Items
+            .Where(i => i.Status == ProjectInitializationCheckStatus.Fail)
+            .ToList();
+        string checks = string.Join("\n", failed.Select(i => $"- {i.Code}: {i.GetDetail(language)}"));
+        string target = string.IsNullOrWhiteSpace(saveAsPath)
+            ? string.Empty
+            : Select(language, $" Nothing was written to '{saveAsPath}'.", $"'{saveAsPath}' には何も書き込んでいません。");
+        string seed = templateSeed is null
+            ? string.Empty
+            : "\n" + Select(language, "Template: ", "テンプレート: ") + templateSeed.Describe(language);
+        return Select(
+            language,
+            $"Kanizu did not create the project. The new model failed {failed.Count} readiness check(s), so it was closed and not saved.{target}{seed}\n{checks}\nFix the template, for example by generating the Starter Kit again, and then create the project again.",
+            $"Kanizu はプロジェクトを作成しませんでした。新しいモデルが準備確認 {failed.Count} 件に合格しなかったため、閉じて保存していません。{target}{seed}\n{checks}\nテンプレートを修正し（スターターキットの再生成など）、もう一度プロジェクトを作成してください。");
+    }
+
     public static string FormatStarterKitGenerationFailedError(
         NewKanizuProjectLanguage language,
         string detail) =>
@@ -177,6 +203,9 @@ public static class NewKanizuProjectStrings
 
     public static string ResultWorksetsLabel(NewKanizuProjectLanguage language) =>
         Select(language, "Worksets", "ワークセット");
+
+    public static string ResultTemplateSeedLabel(NewKanizuProjectLanguage language) =>
+        Select(language, "Template Seed", "テンプレートシード");
 
     public static string ResultCreatedViewsLabel(NewKanizuProjectLanguage language) =>
         Select(language, "Created Views", "作成ビュー");

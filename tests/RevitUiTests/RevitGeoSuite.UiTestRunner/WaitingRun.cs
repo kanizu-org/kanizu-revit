@@ -7,7 +7,7 @@ namespace RevitGeoSuite.UiTestRunner;
 
 /// <summary>
 /// The C4 check (/mnt/project-files/revit-template-review/c4/c4-evidence.md, "Needs Revit"): GDB edits
-/// that wait in the station's drift file show as a count on the GIS standard ribbon button and as a
+/// that wait in the station's drift file show as a count on the ribbon's Check button and as a
 /// warning on the export page, and both go away once the edit is applied. The scenario makes its own
 /// station folder with a Cesium export (which gives the copy a model id) and its own one-shape drift file.
 /// </summary>
@@ -167,14 +167,14 @@ internal sealed partial class GisStandardRun
         await Shell.GoToAsync("/gis-standard");
     }
 
-    /// <summary>The GIS standard button on RevitGeoSuite's tab (name, text, tooltip), or null with a note when there is none.</summary>
+    /// <summary>The Check button (Revit name GisStandard) on RevitGeoSuite's tab (name, text, tooltip), or null with a note when there is none.</summary>
     private JsonNode? RibbonButton(StepResult step)
     {
         JsonArray items = host.Call("ribbonItems", new { tab = Tab })["items"]?.AsArray() ?? new JsonArray();
-        JsonNode? button = items.FirstOrDefault(item => (item?["text"]?.GetValue<string>() ?? string.Empty).StartsWith("GIS standard", StringComparison.Ordinal));
+        JsonNode? button = items.FirstOrDefault(item => item?["name"]?.GetValue<string>() == "GisStandard");
         if (button == null)
         {
-            step.Note($"No GIS standard button on '{Tab}': {string.Join(" | ", items.Select(item => OneLine(item?["text"]?.GetValue<string>() ?? string.Empty)))}.");
+            step.Note($"No Check button on '{Tab}': {string.Join(" | ", items.Select(item => OneLine(item?["text"]?.GetValue<string>() ?? string.Empty)))}.");
         }
 
         return button;
@@ -188,7 +188,7 @@ internal sealed partial class GisStandardRun
         do
         {
             JsonArray items = host.Call("ribbonItems", new { tab = Tab })["items"]?.AsArray() ?? new JsonArray();
-            button = items.FirstOrDefault(item => (item?["text"]?.GetValue<string>() ?? string.Empty).StartsWith("GIS standard", StringComparison.Ordinal));
+            button = items.FirstOrDefault(item => item?["name"]?.GetValue<string>() == "GisStandard");
             if (button != null && done(button["text"]?.GetValue<string>() ?? string.Empty))
             {
                 return button;

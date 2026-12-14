@@ -173,7 +173,8 @@ public sealed class NewKanizuProjectResultSummary
         IReadOnlyList<NewKanizuProjectResultLevelSummary> levels,
         IReadOnlyList<string> createdWorksets,
         IReadOnlyList<string> createdViews,
-        IReadOnlyList<string> warnings)
+        IReadOnlyList<string> warnings,
+        string? templateSeedSummary = null)
     {
         ModelId = modelId ?? string.Empty;
         ModelRole = string.IsNullOrWhiteSpace(modelRole) ? "authoring" : modelRole;
@@ -184,6 +185,7 @@ public sealed class NewKanizuProjectResultSummary
         CreatedWorksets = Array.AsReadOnly((createdWorksets ?? Array.Empty<string>()).ToArray());
         CreatedViews = Array.AsReadOnly((createdViews ?? Array.Empty<string>()).ToArray());
         Warnings = Array.AsReadOnly((warnings ?? Array.Empty<string>()).ToArray());
+        TemplateSeedSummary = string.IsNullOrWhiteSpace(templateSeedSummary) ? null : templateSeedSummary!.Trim();
     }
 
     public string ModelId { get; }
@@ -203,4 +205,6 @@ public sealed class NewKanizuProjectResultSummary
     public IReadOnlyList<string> CreatedViews { get; }
 
     public IReadOnlyList<string> Warnings { get; }
+
+    public string? TemplateSeedSummary { get; }
 }

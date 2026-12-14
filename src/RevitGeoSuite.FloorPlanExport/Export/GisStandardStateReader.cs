@@ -677,7 +677,21 @@ public static class GisStandardStateReader
                 }
             }
 
-            schedules.Add(new QaScheduleInfo(schedule.Id.Value, schedule.Name ?? string.Empty, fieldNames, categoryName, fields));
+            // Every filter, including ones on built-in fields such as Level: an exception schedule with
+            // an extra filter can hide failing elements, so the planner has to see it.
+            List<QaScheduleFilterRule> filters = RevitScheduleFilters.Read(document, definition);
+
+            // A key schedule, or one Revit cannot filter, can never be a standard QA schedule even when
+            // its name, category and fields match; the planner reports it instead of repairing it.
+            schedules.Add(new QaScheduleInfo(
+                schedule.Id.Value,
+                schedule.Name ?? string.Empty,
+                fieldNames,
+                categoryName,
+                fields,
+                filters,
+                isKeySchedule: definition.IsKeySchedule,
+                canFilter: definition.CanFilter()));
         }
 
         return schedules;

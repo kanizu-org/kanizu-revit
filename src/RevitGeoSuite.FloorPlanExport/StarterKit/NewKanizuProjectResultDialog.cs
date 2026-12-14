@@ -225,6 +225,17 @@ public sealed class NewKanizuProjectResultDialog : Window
             mutedLabel);
         content.Children.Add(metaGrid);
 
+        // Template Seed compact row (surfaces resolved seed path and Starter Kit vs. fallback generic)
+        if (!string.IsNullOrWhiteSpace(summary.TemplateSeedSummary))
+        {
+            content.Children.Add(MakeKeyValueLine(
+                NewKanizuProjectStrings.ResultTemplateSeedLabel(language),
+                summary.TemplateSeedSummary!,
+                primaryText,
+                mutedLabel,
+                bottomMargin: 6));
+        }
+
         // Worksets & Created Views compact rows
         string worksetsText = summary.CreatedWorksets.Count > 0
             ? $"{summary.CreatedWorksets.Count} ({string.Join(", ", summary.CreatedWorksets)})"

@@ -105,7 +105,7 @@ The report is at `C:\dev\revit-test\auto\<date-time>\report.md`. The run folder 
 
 | Step | Check |
 |---|---|
-| 1 | The ribbon button opens the page. It has the summary strip and the three cards, and no error banner. |
+| 1 | Check opens without auditing the model. Press Check model to see the summary strip and three cards. No error banner appears. |
 | 2 | The Set up model card offers "Apply N change(s)" with the same N as `gisStandard.inspect`. |
 | 3 | The banner appears, a `commit` event named `Kanizu GIS: Set up model` arrives, the version reads `1 / 1`, and the card says "Nothing to set up". |
 | 4 | Undo gives an `undo` event with that name. After Check again, the preview is the same as in step 2. |
@@ -117,8 +117,8 @@ The report is at `C:\dev\revit-test\auto\<date-time>\report.md`. The run folder 
 | 11 | The runner edits the CSV the way step 11 of the script does and saves it as Japanese Excel does (Shift-JIS). The preview has 3 changes, shows the Japanese name, and lists `'shop' is not a unit category`. |
 | 12 | Writing all but one change: the banner, the commit event, and the Japanese name on the floor. Undo restores the names. Reading the same edits saved as UTF-8 proposes them again. |
 | 13 | The GDB edits tab shows rows, or says why there are none. |
-| 14 | Picking the conformance drift file for another model shows the warning, and the accept button is disabled with 0 changes. A copy that was never exported has no model id, so the page says "picked by hand" instead. The report notes which one it saw. |
-| 15 | A one-row drift file for a floor of this copy (or the real one, with `--real-drift`) is accepted. The floor's name changes, the `Kanizu GIS: Review GDB edits` commit and undo arrive, and the row is proposed again. |
+| 14 | Pick the drift fixture. Every value starts undecided and Accept is disabled. A picked file offers no Keep action. |
+| 15 | Verify the file path, choose Accept GDB for one value and confirm the write. Undo returns the value to the review as undecided. With `--real-drift`, reopen the GDB edits tab to load the station file. |
 | 16 | If the audit has no errors, a fixture gives one floor an unknown category. The export dialog lists the errors, with "Export anyway" unticked and its button disabled. After the dialog is closed, the box is unticked again. Exporting anyway records "Exported with N GIS audit error(s) accepted". |
 | 9 | Runs last. With a new family active, the ribbon button shows "Open a project model …". |
 | J | The journals written during the run contain every committed transaction name, and no `HANDLER_ERROR`, unhandled exception, or `Revit did not commit` line. |
@@ -371,8 +371,8 @@ It writes `model-facts.md` and `model-facts.json` into the run folder as well as
 `--scenario f1-send --model <file>` checks Send to Kanizu. Everything it writes goes to `station/` in the run folder, which the copy records as its station folder. Run it with `-FloorPlanDataSandbox`: a send reads the per-PC profile store and commits an export baseline there.
 
 - F1.1 runs Set up model when the copy needs it, then a coarse Cesium export into `station/`. That version is the one the first send compares with, and its time is noted.
-- F1.2 reads `station.send.getState` for `station/` (a station folder, and the document key the run must send back), then sends through `station.send.run`. It expects the changes counted, a new version with a GeoPackage, `tiles/levels.json` and `tiles/rooms.json`, and no tileset or GLB. It expects a manifest without `tiles.tileset` or `export`, the Cesium export's model id, and nothing changed. Every `levelMap` level must be in `levels.json` with the same UniqueId and the same height above TP as in the Cesium export, within 1 cm, and at least one level must be compared.
-- F1.3 opens `#/send/now`, as the ribbon button does. It expects the page to send without stopping (the copy has no audit errors after Set up model), one new version, "Nothing changed since the last send." and the address back at `#/send`.
+- F1.2 reads `station.send.getState` for `station/` (a station folder, and the document key and link stamp the run must send back), then sends through `station.send.run`. It expects the changes counted, a new version with a GeoPackage, `tiles/levels.json` and `tiles/rooms.json`, and no tileset or GLB. It expects a manifest without `tiles.tileset` or `export`, the Cesium export's model id, and nothing changed. Every `levelMap` level must be in `levels.json` with the same UniqueId and the same height above TP as in the Cesium export, within 1 cm, and at least one level must be compared.
+- F1.3 opens `#/send/now` and checks that the Send tab shows the expected folder and writes nothing. Pressing Send creates one version with no changes and leaves the address at `#/sync/send`.
 - F1.4 sets `j ホーム_床` to `walkway`. It expects that to be an audit error, and the page to stop with no new version. After Send anyway, it expects only edited elements and a single changed layer, Units.
 - F1.5 sends with another model's document key and expects "Another model is active now" and no version. It then starts a send, waits for its staging folder (`revit/.tmp-*`) to show, and asks for a second send, which must be refused as busy; exactly one new version results.
 - F1.6 puts a file where this model's folder goes in a new folder `station-broken/`, and sends there with the new folder confirmed. The send records the new folder, exports, and cannot publish. It expects the send to fail without a restore error, the model to point at `station/` again, and nothing left in `station-broken/revit/` but the file.

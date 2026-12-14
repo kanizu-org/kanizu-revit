@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.DB.Architecture;
+using RevitGeoSuite.FloorPlanExport.Core.Models;
 
 namespace RevitGeoSuite.FloorPlanExport.Export;
 
@@ -26,7 +27,8 @@ public sealed class ViewExportContext
         IReadOnlyList<FamilyInstance>? columns = null,
         IReadOnlyList<Element>? nonParametricStairs = null,
         Func<View3D?>? verticalFallbackGeometryViewFactory = null,
-        IReadOnlyList<Opening>? wallCuts = null)
+        IReadOnlyList<Opening>? wallCuts = null,
+        IReadOnlyList<ExcludedRoomDiagnostic>? excludedRooms = null)
     {
         View = view ?? throw new ArgumentNullException(nameof(view));
         Level = level ?? throw new ArgumentNullException(nameof(level));
@@ -44,6 +46,7 @@ public sealed class ViewExportContext
         Columns = columns ?? Array.Empty<FamilyInstance>();
         NonParametricStairs = nonParametricStairs ?? Array.Empty<Element>();
         WallCuts = wallCuts ?? Array.Empty<Opening>();
+        ExcludedRooms = excludedRooms ?? Array.Empty<ExcludedRoomDiagnostic>();
     }
 
     public ViewPlan View { get; }
@@ -76,6 +79,9 @@ public sealed class ViewExportContext
     public IReadOnlyList<Opening> HostOpenings { get; }
 
     public IReadOnlyList<Room> Rooms { get; }
+
+    /// <summary>Diagnostics for host rooms on <see cref="Level"/> excluded by view/clip/area filters (filters are preserved).</summary>
+    public IReadOnlyList<ExcludedRoomDiagnostic> ExcludedRooms { get; }
 
     public IReadOnlyList<Stairs> Stairs { get; }
 

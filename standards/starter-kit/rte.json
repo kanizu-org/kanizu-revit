@@ -95,6 +95,7 @@
         "KNZ_QA_ERR_Door_MissingType",
         "KNZ_QA_ERR_Circulation_MissingKind",
         "KNZ_QA_WARN_Escalator_MissingDirection",
+        "KNZ_QA_WARN_MovingWalkway_MissingDirection",
         "KNZ_QA_WARN_Elevator_MissingLevelsServed",
         "KNZ_QA_WARN_Fixture_MissingType",
         "KNZ_QA_OK_Tagged_Ready",
@@ -129,6 +130,7 @@
         "KNZ_QA_ERR_Door_MissingType",
         "KNZ_QA_ERR_Circulation_MissingKind",
         "KNZ_QA_WARN_Escalator_MissingDirection",
+        "KNZ_QA_WARN_MovingWalkway_MissingDirection",
         "KNZ_QA_WARN_Elevator_MissingLevelsServed",
         "KNZ_QA_WARN_Fixture_MissingType",
         "KNZ_QA_OK_Tagged_Ready",
@@ -265,6 +267,30 @@
         }
       ],
       "description": "Flags escalators missing travel direction (up, down, or both)."
+    },
+    {
+      "name": "KNZ_QA_WARN_MovingWalkway_MissingDirection",
+      "severity": "warning",
+      "visible": true,
+      "overrideColorHex": "#FB8C00",
+      "categories": [
+        "OST_GenericModel",
+        "OST_SpecialityEquipment",
+        "OST_MechanicalEquipment"
+      ],
+      "rules": [
+        {
+          "parameter": "gis_kind",
+          "operator": "equals",
+          "value": "moving_walkway"
+        },
+        {
+          "parameter": "gis_direction",
+          "operator": "isEmpty",
+          "value": ""
+        }
+      ],
+      "description": "Flags moving walkways missing travel direction (up, down, or both)."
     },
     {
       "name": "KNZ_QA_WARN_Elevator_MissingLevelsServed",
@@ -422,6 +448,18 @@
       "filters": []
     },
     {
+      "id": "qa-schedule-structural-columns",
+      "name": "Kanizu GIS - Structural Columns",
+      "kind": "review",
+      "category": "OST_StructuralColumns",
+      "emptyMeansPass": false,
+      "fields": [
+        "id",
+        "gis_key"
+      ],
+      "filters": []
+    },
+    {
       "id": "qa-exception-floors-missing-category",
       "name": "✗ Floors missing category",
       "kind": "exception",
@@ -467,22 +505,45 @@
       ]
     },
     {
-      "id": "qa-exception-circulation-incomplete",
-      "name": "✗ Circulation incomplete",
+      "id": "qa-exception-escalators-missing-direction",
+      "name": "✗ Escalators missing direction",
       "kind": "exception",
       "category": "",
       "emptyMeansPass": true,
       "fields": [
         "gis_kind",
         "gis_direction",
-        "gis_levels_served",
         "name"
       ],
       "filters": [
         {
           "parameter": "gis_kind",
-          "operator": "hasValue",
+          "operator": "equals",
+          "value": "escalator"
+        },
+        {
+          "parameter": "gis_direction",
+          "operator": "isEmpty",
           "value": ""
+        }
+      ]
+    },
+    {
+      "id": "qa-exception-moving-walkways-missing-direction",
+      "name": "✗ Moving walkways missing direction",
+      "kind": "exception",
+      "category": "",
+      "emptyMeansPass": true,
+      "fields": [
+        "gis_kind",
+        "gis_direction",
+        "name"
+      ],
+      "filters": [
+        {
+          "parameter": "gis_kind",
+          "operator": "equals",
+          "value": "moving_walkway"
         },
         {
           "parameter": "gis_direction",

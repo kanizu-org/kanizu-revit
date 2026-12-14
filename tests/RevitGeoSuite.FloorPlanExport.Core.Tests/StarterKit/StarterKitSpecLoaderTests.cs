@@ -40,8 +40,8 @@ public sealed class StarterKitSpecLoaderTests
         Assert.True(spec.Rte.Hygiene.RequireZeroProjectIdentity);
         Assert.True(spec.Rte.Hygiene.RequireZeroWorksets);
         Assert.Equal(5, spec.Rte.ViewTemplates.Count);
-        Assert.Equal(8, spec.Rte.QaViewFilters.Count);
-        Assert.Equal(7, spec.Rte.Schedules.Count);
+        Assert.Equal(9, spec.Rte.QaViewFilters.Count);
+        Assert.Equal(9, spec.Rte.Schedules.Count);
         Assert.DoesNotContain(spec.Rte.Schedules, s => string.Equals(s.Category, "OST_Levels", StringComparison.OrdinalIgnoreCase));
         Assert.Equal(4, spec.Rte.LineStyles.Count);
         Assert.Equal(3, spec.Rte.SystemFamilies.Count);
@@ -137,9 +137,9 @@ public sealed class StarterKitSpecLoaderTests
         ScheduleSpec circSchedule = Assert.Single(spec.Rte.Schedules, s => s.Id == "qa-schedule-circulation");
         Assert.Contains(circSchedule.Filters, f => f.Parameter == "gis_kind" && f.Operator == "hasValue");
 
-        // All 3 exception schedules must use emptyMeansPass=true.
+        // All 4 exception schedules must use emptyMeansPass=true.
         ScheduleSpec[] exceptions = spec.Rte.Schedules.Where(s => s.Kind == "exception").ToArray();
-        Assert.Equal(3, exceptions.Length);
+        Assert.Equal(4, exceptions.Length);
         Assert.All(exceptions, s => Assert.True(s.EmptyMeansPass));
     }
 

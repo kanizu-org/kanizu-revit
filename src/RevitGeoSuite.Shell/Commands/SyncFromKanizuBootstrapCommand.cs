@@ -10,6 +10,7 @@ using Autodesk.Revit.UI;
 using Microsoft.Win32;
 using Newtonsoft.Json;
 using RevitGeoSuite.FloorPlanExport.Core.Bootstrap;
+using RevitGeoSuite.FloorPlanExport.Core.StarterKit;
 using RevitGeoSuite.Shell.Bootstrap;
 
 namespace RevitGeoSuite.Shell.Commands;
@@ -199,7 +200,7 @@ public sealed class SyncFromKanizuBootstrapCommand : IExternalCommand
 
                 options.SaveAsRvtPath = saveDialog.FileName;
 
-                if (!ConfirmInteractiveCreateNew(loaded, resolvedDxfDir, options.SaveAsRvtPath))
+                if (!ConfirmInteractiveCreateNew(app, loaded, options, resolvedDxfDir, options.SaveAsRvtPath))
                 {
                     return Result.Cancelled;
                 }
@@ -238,15 +239,29 @@ public sealed class SyncFromKanizuBootstrapCommand : IExternalCommand
     }
 
     private static bool ConfirmInteractiveCreateNew(
+        Application app,
         LoadedKanizuBootstrap loaded,
+        KanizuBootstrapSyncOptions options,
         string resolvedDxfDir,
         string saveAsRvtPath)
     {
+        string templateSeedLine;
+        try
+        {
+            ResolvedTemplateSeed previewSeed = KanizuBootstrapSyncCoordinator.ResolveRuntimeTemplateSeed(app, options);
+            templateSeedLine = ResolvedTemplateSeed.DescribePendingInspection(previewSeed.Path);
+        }
+        catch (Exception ex)
+        {
+            templateSeedLine = $"Template seed: could not resolve automatically ({ex.Message})";
+        }
+
         TaskDialog confirmDialog = new(DialogTitle)
         {
             MainInstruction = $"Create new project for '{loaded.Manifest.StationName}'?",
             MainContent =
                 $"Target RVT: {saveAsRvtPath}\n"
+                + $"{templateSeedLine}\n"
                 + $"External DXF output directory: {resolvedDxfDir}\n"
                 + $"CRS: EPSG:{loaded.Manifest.Crs!.ProjectEpsg}"
                 + (loaded.Manifest.Crs.VerticalDatumEpsg.HasValue ? $" / VDatum EPSG:{loaded.Manifest.Crs.VerticalDatumEpsg.Value}" : string.Empty)

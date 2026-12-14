@@ -132,8 +132,10 @@ public sealed class ManifestScheduleEntry
         bool emptyMeansPass,
         IEnumerable<string> fields,
         bool hasGisKindFilter,
-        IEnumerable<ManifestFilterRuleEntry>? filters = null)
+        IEnumerable<ManifestFilterRuleEntry>? filters = null,
+        bool isKeySchedule = false)
     {
+        IsKeySchedule = isKeySchedule;
         Id = id ?? string.Empty;
         Name = name ?? string.Empty;
         Kind = kind ?? string.Empty;
@@ -159,6 +161,12 @@ public sealed class ManifestScheduleEntry
     public bool HasGisKindFilter { get; }
 
     public IReadOnlyList<ManifestFilterRuleEntry> Filters { get; }
+
+    /// <summary>
+    /// True when a built template holds a key schedule under this name. rte.json never declares one, and
+    /// the canonical JSON writes the flag only when it is true, so expected manifests and hashes are unchanged.
+    /// </summary>
+    public bool IsKeySchedule { get; }
 }
 
 /// <summary>Canonical line-style entry inside an <see cref="ExpectedManifest"/>.</summary>
@@ -558,6 +566,16 @@ public sealed class ExpectedManifest
             families);
     }
 
+    private static JObject WithKeyScheduleFlag(ManifestScheduleEntry schedule, JObject json)
+    {
+        if (schedule.IsKeySchedule)
+        {
+            json["isKeySchedule"] = true;
+        }
+
+        return json;
+    }
+
     /// <summary>Serializes this manifest into canonical sorted UTF-8 JSON (LF line endings).</summary>
     public string ToCanonicalJson(bool indented = true)
     {
@@ -618,7 +636,7 @@ public sealed class ExpectedManifest
                     ["valueColors"] = valueColorsObj,
                 };
             })),
-            ["schedules"] = new JArray(Schedules.Select(s => new JObject
+            ["schedules"] = new JArray(Schedules.Select(s => WithKeyScheduleFlag(s, new JObject
             {
                 ["id"] = s.Id,
                 ["name"] = s.Name,
@@ -633,7 +651,7 @@ public sealed class ExpectedManifest
                     ["operator"] = r.Operator,
                     ["value"] = r.Value,
                 })),
-            })),
+            }))),
             ["lineStyles"] = new JArray(LineStyles.Select(ls => new JObject
             {
                 ["name"] = ls.Name,
@@ -766,7 +784,8 @@ public sealed class ExpectedManifest
                 (bool?)o["emptyMeansPass"] ?? false,
                 ReadStrings(o["fields"]),
                 (bool?)o["hasGisKindFilter"] ?? false,
-                ReadFilterRules(o["filters"]))),
+                ReadFilterRules(o["filters"]),
+                (bool?)o["isKeySchedule"] ?? false)),
             ReadObjects(root["lineStyles"]).Select(o => new ManifestLineStyleEntry(
                 (string?)o["name"] ?? string.Empty,
                 (int?)o["lineWeight"] ?? 0,

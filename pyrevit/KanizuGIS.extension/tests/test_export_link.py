@@ -15,7 +15,12 @@ class ExportLinkTests(unittest.TestCase):
         self.assertEqual(export_link.summary(findings), u"1 errors, 1 warnings, 1 notes")
 
     def test_names_the_kanizu_revit_export_button_and_legacy_fallback(self):
-        self.assertEqual(export_link.EXPORT_COMMAND_ID.split("%")[-3:], ["Kanizu Revit", "Kanizu Revit", "ExportNew"])
+        self.assertEqual(export_link.EXPORT_COMMAND_ID.split("%")[-3:], ["Kanizu Revit", "Deliver", "ExportNew"])
+        self.assertEqual(export_link.SINGLE_PANEL_EXPORT_COMMAND_ID.split("%")[-3:], ["Kanizu Revit", "Kanizu Revit", "ExportNew"])
+        self.assertEqual(
+            export_link.EXPORT_COMMAND_IDS,
+            (export_link.EXPORT_COMMAND_ID, export_link.SINGLE_PANEL_EXPORT_COMMAND_ID, export_link.LEGACY_EXPORT_COMMAND_ID),
+        )
         self.assertEqual(
             export_link.LEGACY_EXPORT_COMMAND_ID.split("%")[-3:],
             ["Revit Geo Suite", "Geo Suite", "ExportNew"],
@@ -27,6 +32,9 @@ class ExportLinkTests(unittest.TestCase):
             export_link.LEGACY_EXPORT_COMMAND_ID: "cmd-legacy",
         }
         self.assertEqual(export_link.resolve_export_command(both.get), "cmd-kanizu")
+
+        single_panel = {export_link.SINGLE_PANEL_EXPORT_COMMAND_ID: "cmd-single", export_link.LEGACY_EXPORT_COMMAND_ID: "cmd-legacy"}
+        self.assertEqual(export_link.resolve_export_command(single_panel.get), "cmd-single")
 
         legacy_only = {export_link.LEGACY_EXPORT_COMMAND_ID: "cmd-legacy"}
         self.assertEqual(export_link.resolve_export_command(legacy_only.get), "cmd-legacy")

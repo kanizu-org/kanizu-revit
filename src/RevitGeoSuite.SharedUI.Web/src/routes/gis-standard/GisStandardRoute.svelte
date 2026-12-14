@@ -1,5 +1,7 @@
 <!--
   GIS standard: audits the active model against the Kanizu GIS standard and brings it there.
+  The audit reads the whole model, so it runs when Check model is pressed and after a repair made
+  here. Opening the page, changing tabs and switching documents never start it.
   Set up model binds the shared parameters and adds the GIS_ materials and standard floor types;
   Fix floor types gives non-standard floor types the category of the standard type they match.
   Both preview first, plan again in Revit when applied, and run in one transaction each.
@@ -47,6 +49,8 @@
   let error = $state<string | null>(null)
   let applied = $state<{ title: string; log: string[]; skipped: string[] } | null>(null)
   let ticked = $state<Set<string>>(new Set())
+  /** The document changed under the page, so the next check reads another model than the last one shown. */
+  let documentSwitched = $state(false)
   let documentGeneration = 0
   let inspectGeneration = 0
   let rfaGeneration = 0
@@ -102,12 +106,14 @@
     info: { tone: 'info', key: 'GisStandard.Severity.Info', fallback: 'Note' }
   }
 
-  onMount(() => {
-    void inspect()
-    return on('document.changed', () => {
+  onMount(() =>
+    on('document.changed', () => {
       documentGeneration += 1
+      // A read in flight is for the last document: its reply is dropped, so end the wait here.
       inspectGeneration += 1
+      loading = false
       rfaGeneration += 1
+      documentSwitched = true
       model = null
       selectedMode = null
       applied = null
@@ -116,9 +122,8 @@
       error = null
       ticked = new Set()
       validatingRfa = false
-      void inspect(null)
     })
-  })
+  )
 
   async function inspect(modeOverride?: 'template' | 'project' | null) {
     const gen = ++inspectGeneration
@@ -131,6 +136,7 @@
         explicitMode ? { stationFolder: '', mode: explicitMode } : { stationFolder: '' }
       )
       if (gen !== inspectGeneration) return
+      documentSwitched = false
       model = next
       ticked = initiallyTicked(next.proposals)
     } catch (err: any) {
@@ -262,7 +268,13 @@
   promise={$t('GisStandard.Promise', 'Check the model against the Kanizu GIS standard and bring it there. Nothing changes until you apply it.')}
 >
   {#snippet actions()}
-    <Button icon="refresh-cw" onclick={() => inspect()} disabled={busy} busy={loading}>{$t('GisStandard.Refresh', 'Check again')}</Button>
+    {#if model}
+      <Button icon="refresh-cw" onclick={() => inspect()} disabled={busy} busy={loading}>{$t('GisStandard.Refresh', 'Check again')}</Button>
+    {:else}
+      <Button variant="primary" icon="list-checks" onclick={() => inspect()} disabled={busy} busy={loading} aria-describedby={tab === 'standard' && !loading ? 'check-model-guide' : undefined}>
+        {$t('GisStandard.CheckModel', 'Check model')}
+      </Button>
+    {/if}
   {/snippet}
   {#snippet summary()}
     {#if model}
@@ -314,7 +326,18 @@
       {/if}
 
       {#if !model}
-        <p class="text-small text-muted-foreground">{loading ? $t('GisStandard.Reading', 'Reading the model…') : ''}</p>
+        {#if loading}
+          <p class="text-small text-muted-foreground" role="status">{$t('GisStandard.Reading', 'Reading the model…')}</p>
+        {:else}
+          <div id="check-model-guide" data-testid="check-model-guide">
+            <Banner tone="info" title={$t('GisStandard.CheckModel.Guide.Title', 'This model has not been checked yet')}>
+              {#if documentSwitched}
+                <p>{$t('GisStandard.CheckModel.Guide.DocumentChanged', 'The active model changed, so the last result was cleared.')}</p>
+              {/if}
+              <p>{$t('GisStandard.CheckModel.Guide.Body', 'Press Check model at the top of this page to read the active model against the Kanizu GIS standard. It changes nothing. On a large model it can take a while.')}</p>
+            </Banner>
+          </div>
+        {/if}
       {:else}
         {#if model.exportBlockers.length}
           <Banner tone="danger" title={model.exportSummary}>

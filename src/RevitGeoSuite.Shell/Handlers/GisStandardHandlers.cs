@@ -64,7 +64,7 @@ public sealed class GisStandardSetupHandler : IRpcHandler
         });
 }
 
-/// <summary>Prepare Template: runs Set up model plus creates/updates the 3 QA schedules and GIS Export view template in one transaction.</summary>
+/// <summary>Prepare Template: runs Set up model plus creates/updates the standard QA schedules and GIS Export view template in one transaction.</summary>
 public sealed class GisStandardPrepareTemplateHandler : IRpcHandler
 {
     public string Method => "gisStandard.prepareTemplate";

@@ -225,7 +225,7 @@ public sealed class TemplateReadinessCheckTests
         Assert.False(report.IsReady);
         Assert.True(report.CanPrepareTemplate);
         Assert.False(report.CanSetupModel);
-        Assert.Equal(3, report.TemplatePlan.Schedules.Count);
+        Assert.Equal(TemplateStandardDefinitions.QaSchedules.Count, report.TemplatePlan.Schedules.Count);
         Assert.True(report.TemplatePlan.CreateExportPlanTemplate);
 
         QaSchedulePlanStep floorStep = Assert.Single(report.TemplatePlan.Schedules, s => s.Definition.Name == TemplateStandardDefinitions.FloorsScheduleName);

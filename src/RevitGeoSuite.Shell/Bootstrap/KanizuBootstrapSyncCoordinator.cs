@@ -20,6 +20,7 @@ using RevitGeoSuite.FloorPlanExport.Core.ShellImport;
 using RevitGeoSuite.FloorPlanExport.Core.Standards;
 using RevitGeoSuite.FloorPlanExport.Core.StarterKit;
 using RevitGeoSuite.FloorPlanExport.Core.VerticalImport;
+using RevitGeoSuite.FloorPlanExport.GisTools;
 using RevitGeoSuite.FloorPlanExport.StarterKit;
 using RevitGeoSuite.PlateauImport;
 using RevitGeoSuite.RevitInterop;
@@ -72,6 +73,9 @@ public sealed class KanizuBootstrapSyncResult
 
     public string DocumentTitle { get; set; } = string.Empty;
 
+    [JsonIgnore]
+    internal ResolvedTemplateSeed? ResolvedTemplateSeed { get; set; }
+
     public string? SavedRvtPath { get; set; }
 
     public string DxfOutputDirectory { get; set; } = string.Empty;
@@ -123,6 +127,15 @@ public sealed class KanizuBootstrapSyncResult
         }
 
         sb.AppendLine($"Document: {DocumentTitle} | CRS: EPSG:{ProjectEpsg}");
+        if (ResolvedTemplateSeed is not null && ResolvedTemplateSeed.Kind != TemplateSeedKind.OpenDocument)
+        {
+            sb.AppendLine($"Template Seed: {ResolvedTemplateSeed.DescribeEn()}");
+            if (!string.IsNullOrWhiteSpace(ResolvedTemplateSeed.Path))
+            {
+                sb.AppendLine($"Template Seed Path: {ResolvedTemplateSeed.Path}");
+            }
+        }
+
         if (!string.IsNullOrWhiteSpace(DxfOutputDirectory))
         {
             sb.AppendLine($"External DXF Directory: {DxfOutputDirectory}");
@@ -501,8 +514,8 @@ public static class KanizuBootstrapSyncCoordinator
             existingBindings: null,
             _ => null);
 
-        // CreateNewProject mode: Step 1 resolves StarterKit template and opens a fresh project document (fail-closed, no raw fallback).
-        (Document createdDoc, string resolvedTemplatePath, string starterMintedModelId, HashSet<long> step1CreatedLevelIds, List<string> templateWarnings) =
+        // CreateNewProject mode: Step 1 resolves template seed and opens a fresh project document (fail-closed, no raw fallback).
+        (Document createdDoc, ResolvedTemplateSeed resolvedTemplateSeed, string starterMintedModelId, HashSet<long> step1CreatedLevelIds, List<string> templateWarnings) =
             CreateNewProjectDocument(application, loaded, effectiveOptions);
 
         try
@@ -538,7 +551,7 @@ public static class KanizuBootstrapSyncCoordinator
                 effectiveOptions,
                 preflightHandovers,
                 createdFromTemplate: true,
-                resolvedTemplatePath: resolvedTemplatePath,
+                resolvedTemplateSeed: resolvedTemplateSeed,
                 expectedCreatedModelId: starterMintedModelId,
                 step1CreatedLevelIds: step1CreatedLevelIds,
                 initialWarnings: templateWarnings,
@@ -581,13 +594,21 @@ public static class KanizuBootstrapSyncCoordinator
         KanizuBootstrapSyncOptions options,
         KanizuBootstrapHandoverPreflightResult preflightHandovers,
         bool createdFromTemplate,
-        string? resolvedTemplatePath = null,
+        ResolvedTemplateSeed? resolvedTemplateSeed = null,
         string? expectedCreatedModelId = null,
         HashSet<long>? step1CreatedLevelIds = null,
         IReadOnlyList<string>? initialWarnings = null,
         Action<Document, KanizuBootstrapSyncResult>? afterAssimilateBeforeDxfCommit = null)
     {
         EnsureEditableProjectDocument(doc);
+
+        ResolvedTemplateSeed effectiveSeed = resolvedTemplateSeed
+            ?? (createdFromTemplate
+                ? new ResolvedTemplateSeed(
+                    options.ExplicitTemplatePath,
+                    TemplateSeedResolver.ClassifyByFileName(options.ExplicitTemplatePath),
+                    TemplateSeedResolutionSource.ExplicitPath)
+                : ResolvedTemplateSeed.ForOpenDocument());
 
         KanizuBootstrapExistingDocumentState existingState = ReadExistingDocumentState(doc);
 
@@ -610,7 +631,7 @@ public static class KanizuBootstrapSyncCoordinator
             existingState,
             preflightHandovers,
             createdFromTemplate,
-            resolvedTemplatePath);
+            createdFromTemplate ? effectiveSeed : null);
 
         // A reanchor moves every bound element, including ones this sync does not deliver. Bindings written before
         // frames were recorded get the frame they were placed under now, before the adopted anchor moves, so a
@@ -685,6 +706,7 @@ public static class KanizuBootstrapSyncCoordinator
             StationUuid = NormalizeOptional(loaded.Manifest.StationUuid),
             StationName = loaded.Manifest.StationName,
             DocumentTitle = doc.Title ?? string.Empty,
+            ResolvedTemplateSeed = effectiveSeed,
             DxfOutputDirectory = plan.DxfOutputDirectory,
             ProjectEpsg = plan.CoordinatePlan.ProjectEpsg,
         };
@@ -733,7 +755,8 @@ public static class KanizuBootstrapSyncCoordinator
                             "Template",
                             "ok",
                             createdFromTemplate
-                                ? $"Created from '{Path.GetFileName(resolvedTemplatePath ?? "template.rte")}' via Kanizu StarterKit bootstrapper."
+                                ? $"Created from {effectiveSeed.DescribeEn()}"
+                                    + (string.IsNullOrWhiteSpace(effectiveSeed.Path) ? "." : $" ({effectiveSeed.Path}).")
                                 : $"Re-syncing open document '{doc.Title}'."));
 
                         // Step 2: Shared coordinates & geodetic metadata (skipped when unchanged already-adopted frame)
@@ -809,8 +832,8 @@ public static class KanizuBootstrapSyncCoordinator
                             updatedVerticalLink,
                             workingV2Bindings);
 
-                        // Step 10: Final state verification (including bound level metadata & kanizu-sync readback!) BEFORE assimilation.
-                        VerifyFinalDocumentState(doc, plan, resolvedModelId, loaded.Paths.BootstrapDirectory, workingV2Bindings);
+                        // Step 10: Final state verification (including bound level metadata, created-project readiness, & kanizu-sync readback!) BEFORE assimilation.
+                        VerifyFinalDocumentState(doc, plan, resolvedModelId, loaded.Paths.BootstrapDirectory, workingV2Bindings, createdFromTemplate);
 
                         TransactionStatus assimilateStatus = outerGroup.Assimilate();
                         if (assimilateStatus != TransactionStatus.Committed)
@@ -859,14 +882,16 @@ public static class KanizuBootstrapSyncCoordinator
             });
     }
 
-    private static (Document Document, string TemplatePath, string MintedModelId, HashSet<long> Step1CreatedLevelIds, List<string> Warnings) CreateNewProjectDocument(
+    private static (Document Document, ResolvedTemplateSeed TemplateSeed, string MintedModelId, HashSet<long> Step1CreatedLevelIds, List<string> Warnings) CreateNewProjectDocument(
         Application app,
         LoadedKanizuBootstrap loaded,
         KanizuBootstrapSyncOptions options)
     {
         List<string> warnings = new();
         HashSet<long> step1CreatedLevelIds = new();
-        string templatePath = ResolveRuntimeTemplatePath(app, options);
+        ResolvedTemplateSeed resolvedSeed = ResolveRuntimeTemplateSeed(app, options);
+        string templatePath = resolvedSeed.Path
+            ?? throw new InvalidOperationException("No Revit .rte template seed path could be resolved.");
 
         // P0-3 Hard Rule 6: Pass manifest levels[].id as desiredLevelId into StarterKit initialization
         // so StarterKit stamps the exact manifest IDs instead of minting conflicting IDs.
@@ -882,7 +907,7 @@ public static class KanizuBootstrapSyncCoordinator
                 desiredLevelId: l.Id.Trim()))
             .ToList();
 
-        // Finding 4: Fail closed on ANY StarterKit identity, readiness, or initialization failure.
+        // Finding 4 & P1-8: Fail closed on ANY StarterKit seed, identity, readiness, or initialization failure.
         // NEVER catch exceptions or ignore starterResult.Succeeded to fall back to raw NewProjectDocument!
         NewKanizuProjectOptions starterOptions = new()
         {
@@ -901,8 +926,10 @@ public static class KanizuBootstrapSyncCoordinator
             starterOptions,
             kitSpec: null,
             saveAsRvtPath: null,
-            closeAfterSave: false);
+            closeAfterSave: false,
+            resolvedTemplateSeed: resolvedSeed);
 
+        ResolvedTemplateSeed verifiedSeed = starterResult?.TemplateSeed ?? resolvedSeed;
         try
         {
             KanizuBootstrapSyncPlanner.EnsureStarterKitInitializationSucceeded(
@@ -910,7 +937,8 @@ public static class KanizuBootstrapSyncCoordinator
                 succeeded: starterResult is not null && starterResult.Succeeded,
                 mintedModelId: starterResult?.ModelId,
                 postInitReadiness: starterResult?.PostInitReadiness,
-                warnings: starterResult?.Warnings);
+                warnings: starterResult?.Warnings,
+                resolvedTemplateSeed: verifiedSeed);
         }
         catch
         {
@@ -938,58 +966,48 @@ public static class KanizuBootstrapSyncCoordinator
             }
         }
 
-        return (doc!, templatePath, starterResult.ModelId.Trim(), step1CreatedLevelIds, warnings);
+        return (doc!, verifiedSeed, starterResult.ModelId.Trim(), step1CreatedLevelIds, warnings);
     }
 
-    private static string ResolveRuntimeTemplatePath(Application app, KanizuBootstrapSyncOptions options)
+    internal static ResolvedTemplateSeed ResolveRuntimeTemplateSeed(Application app, KanizuBootstrapSyncOptions options)
     {
-        if (!string.IsNullOrWhiteSpace(options.ExplicitTemplatePath))
-        {
-            return StarterKitProjectTemplateResolver.ResolveProjectTemplatePath(
-                projectTemplatesDirectory: null,
-                explicitSeedTemplatePath: options.ExplicitTemplatePath,
-                preferJapanese: options.PreferJapaneseTemplates);
-        }
-
-        // Check remembered Kanizu StarterKit template first.
         string revitYear = ResolveRevitYear(app);
+        (string kitVersion, string templateFileName) = ResolveEmbeddedStarterKitMetadata();
         StarterKitSettingsStore settingsStore = new();
-        string? remembered = settingsStore.ResolveExistingTemplatePath(
-            revitYear,
-            kitVersion: "1.0.0",
-            templateFileName: StarterKitSettingsStore.DefaultTemplateFileName);
-        if (!string.IsNullOrWhiteSpace(remembered) && File.Exists(remembered))
-        {
-            return remembered!;
-        }
+        string? remembered = settingsStore.GetRememberedTemplatePath(revitYear);
+        string defaultStarterPath = settingsStore.GetDefaultTemplateFilePath(kitVersion, revitYear, templateFileName);
+        string? revitDefaultTemplate = SafeRead(() => app.DefaultProjectTemplate);
+        string programData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+        string programDataTemplatesDir = Path.Combine(programData, "Autodesk", $"RVT {revitYear}", "Templates");
 
-        // Fall back to StarterKitProjectTemplateResolver on configured or Revit default template directory.
-        string? templatesDir = options.ProjectTemplatesDirectory;
-        if (string.IsNullOrWhiteSpace(templatesDir))
+        return TemplateSeedResolver.ResolveForBootstrap(
+            explicitTemplatePath: options.ExplicitTemplatePath,
+            rememberedStarterKitPath: remembered,
+            defaultStarterKitPath: defaultStarterPath,
+            projectTemplatesDirectory: options.ProjectTemplatesDirectory,
+            revitDefaultProjectTemplatePath: revitDefaultTemplate,
+            programDataTemplatesDirectory: programDataTemplatesDir,
+            preferJapanese: options.PreferJapaneseTemplates || SafeIsJapanese(app));
+    }
+
+    private static (string KitVersion, string TemplateFileName) ResolveEmbeddedStarterKitMetadata()
+    {
+        try
         {
-            string? defaultProjectTemplate = SafeRead(() => app.DefaultProjectTemplate);
-            if (!string.IsNullOrWhiteSpace(defaultProjectTemplate))
+            StarterKitLoadResult loaded = StarterKitSpecLoader.LoadEmbedded();
+            if (loaded.Spec != null)
             {
-                if (File.Exists(defaultProjectTemplate)
-                    && defaultProjectTemplate!.EndsWith(".rte", StringComparison.OrdinalIgnoreCase))
-                {
-                    return Path.GetFullPath(defaultProjectTemplate);
-                }
-
-                templatesDir = Path.GetDirectoryName(defaultProjectTemplate);
+                return (
+                    loaded.Spec.Header.KitVersion,
+                    StarterKitPackagePlanner.GetTemplateFileName(loaded.Spec));
             }
         }
-
-        if (string.IsNullOrWhiteSpace(templatesDir))
+        catch (Exception)
         {
-            string programData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
-            templatesDir = Path.Combine(programData, "Autodesk", $"RVT {revitYear}", "Templates");
+            // Fall back cleanly if embedded metadata lookup fails unexpectedly.
         }
 
-        return StarterKitProjectTemplateResolver.ResolveProjectTemplatePath(
-            templatesDir,
-            explicitSeedTemplatePath: null,
-            preferJapanese: options.PreferJapaneseTemplates || SafeIsJapanese(app));
+        return ("1.0.0", StarterKitSettingsStore.DefaultTemplateFileName);
     }
 
     private static string ApplySharedCoordinatesAndMetadata(
@@ -1966,7 +1984,8 @@ public static class KanizuBootstrapSyncCoordinator
         KanizuBootstrapSyncPlan plan,
         string expectedModelId,
         string bootstrapDirectory,
-        KanizuSyncBindingStorePayload? expectedV2Bindings)
+        KanizuSyncBindingStorePayload? expectedV2Bindings,
+        bool createdFromTemplate)
     {
         RevitDocumentHandle handle = new(doc);
         GeoProjectInfo? storedGeo = new GeoProjectInfoStorage().Load(handle);
@@ -1997,7 +2016,8 @@ public static class KanizuBootstrapSyncCoordinator
             }
         }
 
-        // Finding 6: Read back all bound Revit level metadata (level_id, short_name, ordinal) and confirm exact match before assimilation!
+        // Finding 6 & P1-8: Read back all bound Revit level metadata (level_id, short_name, ordinal) and confirm exact match before assimilation!
+        // Created projects verify strictly by frozen GUID (no name fallback).
         List<ExistingBootstrapLevelSnapshot> actualLevels = new FilteredElementCollector(doc)
             .OfClass(typeof(Level))
             .Cast<Level>()
@@ -2007,21 +2027,46 @@ public static class KanizuBootstrapSyncCoordinator
                 UniqueId = lvl.UniqueId,
                 Name = lvl.Name ?? string.Empty,
                 InternalElevationMeters = lvl.ProjectElevation * FeetToMeters,
-                GisLevelId = ReadSharedString(lvl, GisSharedParameters.LevelId),
-                GisShortName = ReadSharedString(lvl, GisSharedParameters.ShortName),
-                GisOrdinal = ReadSharedInt(lvl, GisSharedParameters.Ordinal),
+                GisLevelId = createdFromTemplate
+                    ? ReadSharedStringStrictByGuid(lvl, GisSharedParameters.LevelId)
+                    : ReadSharedString(lvl, GisSharedParameters.LevelId),
+                GisShortName = createdFromTemplate
+                    ? ReadSharedStringStrictByGuid(lvl, GisSharedParameters.ShortName)
+                    : ReadSharedString(lvl, GisSharedParameters.ShortName),
+                GisOrdinal = createdFromTemplate
+                    ? ReadSharedIntStrictByGuid(lvl, GisSharedParameters.Ordinal)
+                    : ReadSharedInt(lvl, GisSharedParameters.Ordinal),
             })
             .ToList();
 
+        List<PersistedBootstrapLevelBinding> persistedBindings = storedState.LevelBindings ?? new List<PersistedBootstrapLevelBinding>();
         KanizuBootstrapSyncPlanner.VerifyFinalLevelMetadataReadback(
             plan.Levels,
-            storedState.LevelBindings ?? new List<PersistedBootstrapLevelBinding>(),
+            persistedBindings,
             actualLevels);
 
         // Every bound level must sit at its manifest T.P. elevation in the live shared frame.
         KanizuBootstrapSyncPlanner.VerifyLevelSharedElevationReadback(
             plan.Levels,
-            ReadLevelSharedElevations(doc, storedState.LevelBindings ?? new List<PersistedBootstrapLevelBinding>()));
+            ReadLevelSharedElevations(doc, persistedBindings));
+
+        // P1-8: For newly created projects, verify shared parameter GUID bindings, ProjectInfo GUID readback,
+        // expected loaded Starter Kit families, and real GIS_* export views on every required level BEFORE assimilation.
+        if (createdFromTemplate)
+        {
+            ModelSnapshot finalSnapshot = ModelSnapshotReader.Read(doc);
+            ObservedProjectInfoGuidReadback projectInfoReadback = NewKanizuProjectBootstrapper.ReadProjectInfoStrictByGuid(doc);
+            List<string> loadedFamilyNames = NewKanizuProjectBootstrapper.ReadLoadedFamilyNames(doc);
+            List<ObservedGisExportViewInfo> observedExportViews = NewKanizuProjectBootstrapper.ReadObservedGisExportViews(doc);
+
+            KanizuBootstrapSyncPlanner.VerifyFinalCreatedProjectReadiness(
+                plan.Levels,
+                persistedBindings,
+                finalSnapshot.BoundParameters.Values.ToList(),
+                projectInfoReadback,
+                loadedFamilyNames,
+                observedExportViews);
+        }
 
         // Verify no planned CAD link ended up pointing inside the replaceable bootstrap bundle directory B.
         if (KanizuBootstrapDxfPathResolver.IsEqualOrBeneath(plan.DxfOutputDirectory, bootstrapDirectory))
@@ -2662,6 +2707,49 @@ public static class KanizuBootstrapSyncCoordinator
             Wall or Floor or Opening or DirectShape or Autodesk.Revit.DB.Architecture.Stairs or Autodesk.Revit.DB.Architecture.Railing => true,
             _ => false,
         };
+    }
+
+    private static string? ReadSharedStringStrictByGuid(Element element, string parameterName)
+    {
+        if (!GisSharedParameters.TryGet(parameterName, out GisParameterDefinition def))
+        {
+            return null;
+        }
+
+        Parameter? param = element.get_Parameter(def.Guid);
+        if (param is null || param.StorageType != StorageType.String)
+        {
+            return null;
+        }
+
+        string? value = param.AsString();
+        return string.IsNullOrWhiteSpace(value) ? null : value!.Trim();
+    }
+
+    private static int? ReadSharedIntStrictByGuid(Element element, string parameterName)
+    {
+        if (!GisSharedParameters.TryGet(parameterName, out GisParameterDefinition def))
+        {
+            return null;
+        }
+
+        Parameter? param = element.get_Parameter(def.Guid);
+        if (param is null || !param.HasValue)
+        {
+            return null;
+        }
+
+        if (param.StorageType == StorageType.Integer)
+        {
+            return param.AsInteger();
+        }
+
+        if (param.StorageType == StorageType.String)
+        {
+            return GisToolStandard.ParseWholeNumber(param.AsString());
+        }
+
+        return null;
     }
 
     private static string? ReadSharedString(Element element, string parameterName, string? fallbackName = null)

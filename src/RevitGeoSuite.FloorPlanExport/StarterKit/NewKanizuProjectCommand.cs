@@ -127,7 +127,13 @@ public sealed class NewKanizuProjectCommand : IExternalCommand
             NewKanizuProjectResult result = RunHeadless(app, options, uiApp.ActiveUIDocument?.Document);
             if (!result.Succeeded)
             {
-                message = $"New Kanizu Project post-init readiness failed ({result.PostInitReadiness.FailCount} failure(s)).";
+                message = options.InitializationMode == NewKanizuProjectInitializationMode.CreateFromTemplate
+                    ? NewKanizuProjectStrings.FormatCreateProjectRefused(
+                        NewKanizuProjectLanguage.English,
+                        result.PostInitReadiness,
+                        result.TemplateSeed,
+                        options.SaveAsRvtPath)
+                    : $"New Kanizu Project post-init readiness failed ({result.PostInitReadiness.FailCount} failure(s)).";
                 return Result.Failed;
             }
 
@@ -207,6 +213,18 @@ public sealed class NewKanizuProjectCommand : IExternalCommand
                     options,
                     saveAsRvtPath: options.SaveAsRvtPath,
                     closeAfterSave: true);
+                if (!createdResult.Succeeded)
+                {
+                    // Nothing was saved or opened; the template is not remembered as a working seed.
+                    message = NewKanizuProjectStrings.FormatCreateProjectRefused(
+                        language,
+                        createdResult.PostInitReadiness,
+                        createdResult.TemplateSeed,
+                        options.SaveAsRvtPath);
+                    TaskDialog.Show(NewKanizuProjectStrings.CommandTitle(language), message);
+                    return Result.Failed;
+                }
+
                 result = createdResult;
 
                 if (!string.IsNullOrWhiteSpace(options.TemplatePath) && File.Exists(options.TemplatePath))
@@ -235,7 +253,8 @@ public sealed class NewKanizuProjectCommand : IExternalCommand
                     .ToList(),
                 result.CreatedWorksets,
                 result.CreatedViews,
-                result.Warnings);
+                result.Warnings,
+                templateSeedSummary: result.TemplateSeed.Describe(language));
 
             NewKanizuProjectResultDialog resultDialog = new(language, summary);
             if (uiApp.MainWindowHandle != IntPtr.Zero)

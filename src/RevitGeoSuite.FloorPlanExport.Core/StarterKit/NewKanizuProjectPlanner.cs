@@ -824,29 +824,96 @@ public static class NewKanizuProjectPlanner
             summaryJa);
     }
 
+    /// <summary>True when <paramref name="templateName"/> matches the canonical GIS Export view template name.</summary>
+    public static bool IsCanonicalExportViewTemplateName(string? templateName)
+    {
+        if (string.IsNullOrWhiteSpace(templateName))
+        {
+            return false;
+        }
+
+        string trimmed = templateName!.Trim();
+        return string.Equals(trimmed, TemplateStandardDefinitions.ExportPlanViewTemplateName, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(trimmed, TemplateStandardDefinitions.LegacyExportPlanViewTemplateName, StringComparison.OrdinalIgnoreCase);
+    }
+
     /// <summary>
-    /// Evaluates post-initialization readiness against a live or simulated <see cref="ReadinessCheckSnapshot"/>
-    /// (running <see cref="ProjectReadinessEvaluator.Evaluate"/> when a snapshot is supplied) and verifies every
-    /// T9 identity/hygiene invariant.
+    /// Evaluates post-initialization readiness strictly from observed post-commit Revit readback
+    /// (<paramref name="postInitSnapshot"/>, <paramref name="actualLevels"/>, <paramref name="verificationSnapshot"/>),
+    /// never substituting requested <paramref name="plan"/> writes when readback data is missing.
+    /// Verifies resolved template seed kind, strict GUID shared parameter readback, expected loaded
+    /// Starter Kit families, real non-template GIS export views on required levels, and
+    /// <see cref="ProjectReadinessEvaluator"/> invariants.
     /// </summary>
     public static ProjectInitializationReadinessSummary EvaluatePostInitReadiness(
         NewKanizuProjectPlan plan,
         ReadinessCheckSnapshot? postInitSnapshot = null,
         IReadOnlyList<ExistingLevelIdentityEntry>? actualLevels = null,
         string? actualKitVersion = null,
-        GisToolStandard? standard = null)
+        GisToolStandard? standard = null,
+        PostInitVerificationSnapshot? verificationSnapshot = null,
+        StarterKitSpec? kitSpec = null)
     {
         if (plan is null)
         {
             throw new ArgumentNullException(nameof(plan));
         }
 
+        GisToolStandard effectiveStandard = standard ?? GisToolStandard.LoadEmbedded();
         List<ProjectInitializationCheckItem> items = new();
 
+        // 1. Template seed resolution & Starter Kit vs. generic fallback classification
+        if (plan.InitializationMode == NewKanizuProjectInitializationMode.CreateFromTemplate)
+        {
+            ResolvedTemplateSeed? seed = verificationSnapshot?.TemplateSeed;
+            if (seed is null || string.IsNullOrWhiteSpace(seed.Path))
+            {
+                items.Add(new ProjectInitializationCheckItem(
+                    "T9-POST-SEED",
+                    ProjectInitializationCheckStatus.Fail,
+                    "Template seed verified as Starter Kit",
+                    "テンプレートシード検証（スターターキット確認）",
+                    "Resolved .rte template seed was not recorded from post-open inspection; refusing to assume a Starter Kit template.",
+                    "使用した .rte テンプレートシードの検証結果が記録されていないため、スターターキットとして承認できません。"));
+            }
+            else if (seed.IsStarterKit)
+            {
+                items.Add(new ProjectInitializationCheckItem(
+                    "T9-POST-SEED",
+                    ProjectInitializationCheckStatus.Pass,
+                    "Template seed verified as Starter Kit",
+                    "テンプレートシード検証（スターターキット確認）",
+                    $"Verified Kanizu Starter Kit seed: {seed.DescribeEn()}.",
+                    $"Kanizu スターターキットシードを確認しました: {seed.DescribeJa()}。"));
+            }
+            else
+            {
+                items.Add(new ProjectInitializationCheckItem(
+                    "T9-POST-SEED",
+                    ProjectInitializationCheckStatus.Fail,
+                    "Template seed verified as Starter Kit",
+                    "テンプレートシード検証（スターターキット確認）",
+                    $"Resolved {seed.DescribeEn()} instead of a verified Kanizu Starter Kit .rte. Generate or select KanizuStationStarter.rte.",
+                    $"検証済み Kanizu スターターキット .rte ではなく {seed.DescribeJa()} が選択されました。KanizuStationStarter.rte を生成または選択してください。"));
+            }
+        }
+        else
+        {
+            items.Add(new ProjectInitializationCheckItem(
+                "T9-POST-SEED",
+                ProjectInitializationCheckStatus.Pass,
+                "Template seed verified as Starter Kit",
+                "テンプレートシード検証（スターターキット確認）",
+                "Initialized currently open Revit document (no .rte template seed).",
+                "現在開いている Revit ドキュメントを初期化しました（.rte テンプレートシード不使用）。"));
+        }
+
+        // 2. Fresh ModelId read back from persisted GeoProjectInfo (NEVER fall back to plan.ModelId)
         string observedModelId = postInitSnapshot != null
             ? (postInitSnapshot.HostModelId ?? string.Empty).Trim()
-            : plan.ModelId;
-        bool modelIdOk = !string.IsNullOrWhiteSpace(observedModelId)
+            : string.Empty;
+        bool modelIdOk = postInitSnapshot != null
+            && !string.IsNullOrWhiteSpace(observedModelId)
             && string.Equals(observedModelId, plan.ModelId, StringComparison.OrdinalIgnoreCase);
 
         items.Add(new ProjectInitializationCheckItem(
@@ -855,73 +922,335 @@ public static class NewKanizuProjectPlanner
             "Fresh unique ModelId stamped",
             "新規 ModelId の刻印確認",
             modelIdOk
-                ? $"GeoProjectInfo.ModelId matches newly minted '{plan.ModelId}'."
-                : $"Expected GeoProjectInfo.ModelId '{plan.ModelId}', found '{observedModelId}'.",
+                ? $"GeoProjectInfo.ModelId readback matches newly minted '{plan.ModelId}'."
+                : postInitSnapshot == null
+                    ? "Post-commit ReadinessCheckSnapshot is missing; GeoProjectInfo.ModelId was not read back."
+                    : $"Expected GeoProjectInfo.ModelId '{plan.ModelId}', read back '{observedModelId}'.",
             modelIdOk
-                ? $"GeoProjectInfo.ModelId に新規発行 ID '{plan.ModelId}' が設定されています。"
-                : $"GeoProjectInfo.ModelId が一致しません（期待値: '{plan.ModelId}'、実際: '{observedModelId}'）。"));
+                ? $"GeoProjectInfo.ModelId の読み戻し値が新規発行 ID '{plan.ModelId}' と一致しました。"
+                : postInitSnapshot == null
+                    ? "コミット後のスナップショットがないため GeoProjectInfo.ModelId を検証できません。"
+                    : $"GeoProjectInfo.ModelId が一致しません（期待値: '{plan.ModelId}'、読み戻し: '{observedModelId}'）。"));
 
-        string observedRole = postInitSnapshot != null
-            ? (postInitSnapshot.HostModelRole ?? string.Empty).Trim()
-            : plan.ModelRole;
-        bool roleOk = string.Equals(
-            ShowcaseExportGuard.NormalizeModelRole(observedRole),
-            ShowcaseExportGuard.AuthoringModelRole,
-            StringComparison.Ordinal);
+        // 3. gis_model_role strictly by frozen GUID (NEVER fall back to plan.ModelRole)
+        ObservedProjectInfoGuidReadback? projectInfo = verificationSnapshot?.ProjectInfo;
+        string observedRole;
+        bool roleOk;
+        string roleFailReasonEn;
+        string roleFailReasonJa;
+        if (projectInfo != null)
+        {
+            observedRole = (projectInfo.ModelRole ?? string.Empty).Trim();
+            roleOk = projectInfo.HasModelRoleByGuid
+                && string.Equals(
+                    ShowcaseExportGuard.NormalizeModelRole(observedRole),
+                    ShowcaseExportGuard.AuthoringModelRole,
+                    StringComparison.Ordinal);
+            roleFailReasonEn = !projectInfo.HasModelRoleByGuid
+                ? "gis_model_role was not found by its frozen shared-parameter GUID on Project Information."
+                : $"Expected gis_model_role = 'authoring' by GUID, read back '{observedRole}'.";
+            roleFailReasonJa = !projectInfo.HasModelRoleByGuid
+                ? "プロジェクト情報上で固定 GUID の gis_model_role が読み戻せませんでした。"
+                : $"固定 GUID の gis_model_role が 'authoring' ではありません（読み戻し: '{observedRole}'）。";
+        }
+        else if (postInitSnapshot != null)
+        {
+            observedRole = (postInitSnapshot.HostModelRole ?? string.Empty).Trim();
+            roleOk = string.Equals(
+                ShowcaseExportGuard.NormalizeModelRole(observedRole),
+                ShowcaseExportGuard.AuthoringModelRole,
+                StringComparison.Ordinal);
+            roleFailReasonEn = $"Expected gis_model_role = 'authoring', read back '{observedRole}'.";
+            roleFailReasonJa = $"gis_model_role が 'authoring' ではありません（読み戻し: '{observedRole}'）。";
+        }
+        else
+        {
+            roleOk = false;
+            roleFailReasonEn = "Post-commit Project Information readback is missing; gis_model_role was not verified.";
+            roleFailReasonJa = "コミット後のプロジェクト情報読み戻しがないため gis_model_role を検証できません。";
+        }
 
         items.Add(new ProjectInitializationCheckItem(
             "T9-POST-ROLE",
             roleOk ? ProjectInitializationCheckStatus.Pass : ProjectInitializationCheckStatus.Fail,
-            "gis_model_role = authoring",
-            "gis_model_role = authoring の確認",
+            "gis_model_role = authoring (GUID readback)",
+            "gis_model_role = authoring の GUID 読み戻し確認",
             roleOk
-                ? "Project Information carries gis_model_role = 'authoring'."
-                : $"Expected gis_model_role = 'authoring', found '{observedRole}'.",
+                ? "Project Information carries gis_model_role = 'authoring' (verified by frozen GUID)."
+                : roleFailReasonEn,
             roleOk
-                ? "プロジェクト情報に gis_model_role = 'authoring' が設定されています。"
-                : $"gis_model_role が 'authoring' ではありません（実際: '{observedRole}'）。"));
+                ? "プロジェクト情報の固定 GUID で gis_model_role = 'authoring' を確認しました。"
+                : roleFailReasonJa));
 
-        string observedKitVersion = actualKitVersion != null ? actualKitVersion.Trim() : plan.KitVersion;
-        bool kitOk = string.Equals(observedKitVersion, plan.KitVersion, StringComparison.Ordinal);
+        // 4. gis_kit_version strictly by frozen GUID (NEVER fall back to plan.KitVersion)
+        bool kitOk;
+        string kitFailEn;
+        string kitFailJa;
+        if (projectInfo != null)
+        {
+            string observedKit = (projectInfo.KitVersion ?? string.Empty).Trim();
+            kitOk = projectInfo.HasKitVersionByGuid
+                && string.Equals(observedKit, plan.KitVersion, StringComparison.Ordinal);
+            kitFailEn = !projectInfo.HasKitVersionByGuid
+                ? "gis_kit_version was not found by its frozen shared-parameter GUID on Project Information."
+                : $"Expected gis_kit_version = '{plan.KitVersion}' by GUID, read back '{observedKit}'.";
+            kitFailJa = !projectInfo.HasKitVersionByGuid
+                ? "プロジェクト情報上で固定 GUID の gis_kit_version が読み戻せませんでした。"
+                : $"固定 GUID の gis_kit_version が一致しません（期待値: '{plan.KitVersion}'、読み戻し: '{observedKit}'）。";
+        }
+        else if (actualKitVersion != null)
+        {
+            string observedKit = actualKitVersion.Trim();
+            kitOk = string.Equals(observedKit, plan.KitVersion, StringComparison.Ordinal);
+            kitFailEn = $"Expected gis_kit_version = '{plan.KitVersion}', read back '{observedKit}'.";
+            kitFailJa = $"gis_kit_version が一致しません（期待値: '{plan.KitVersion}'、読み戻し: '{observedKit}'）。";
+        }
+        else
+        {
+            kitOk = false;
+            kitFailEn = "Post-commit gis_kit_version readback is missing; refusing to assume requested write succeeded.";
+            kitFailJa = "コミット後の gis_kit_version 読み戻しがないため検証できません。";
+        }
+
         items.Add(new ProjectInitializationCheckItem(
             "T9-POST-KIT",
             kitOk ? ProjectInitializationCheckStatus.Pass : ProjectInitializationCheckStatus.Fail,
-            "gis_kit_version stamped",
-            "gis_kit_version の刻印確認",
+            "gis_kit_version stamped (GUID readback)",
+            "gis_kit_version の GUID 読み戻し確認",
             kitOk
-                ? $"Project Information carries gis_kit_version = '{plan.KitVersion}'."
-                : $"Expected gis_kit_version = '{plan.KitVersion}', found '{observedKitVersion}'.",
+                ? $"Project Information carries gis_kit_version = '{plan.KitVersion}' (verified by frozen GUID)."
+                : kitFailEn,
             kitOk
-                ? $"プロジェクト情報に gis_kit_version = '{plan.KitVersion}' が設定されています。"
-                : $"gis_kit_version が一致しません（期待値: '{plan.KitVersion}'、実際: '{observedKitVersion}'）。"));
+                ? $"プロジェクト情報の固定 GUID で gis_kit_version = '{plan.KitVersion}' を確認しました。"
+                : kitFailJa));
 
-        // Verify unique non-empty level_ids across all initialized levels
-        IReadOnlyList<(string Name, string LevelId)> levelPairs = actualLevels != null
-            ? actualLevels.Select(l => (l.LevelName, l.LevelId)).ToList()
-            : plan.Levels.Select(l => (l.Name, l.LevelId)).ToList();
-
-        int missingLevelIds = levelPairs.Count(p => string.IsNullOrWhiteSpace(p.LevelId));
-        int duplicateLevelIds = levelPairs
-            .Where(p => !string.IsNullOrWhiteSpace(p.LevelId))
-            .GroupBy(p => p.LevelId, StringComparer.OrdinalIgnoreCase)
-            .Count(g => g.Count() > 1);
-        bool levelsOk = levelPairs.Count > 0 && missingLevelIds == 0 && duplicateLevelIds == 0;
+        // 5. gis_standard_version strictly by frozen GUID (NEVER fall back to plan.GisStandardVersion)
+        bool stdVerOk;
+        string stdVerFailEn;
+        string stdVerFailJa;
+        if (projectInfo != null)
+        {
+            string rawStd = (projectInfo.StandardVersion ?? string.Empty).Trim();
+            stdVerOk = projectInfo.HasStandardVersionByGuid
+                && int.TryParse(rawStd, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedStd)
+                && parsedStd == plan.GisStandardVersion;
+            stdVerFailEn = !projectInfo.HasStandardVersionByGuid
+                ? "gis_standard_version was not found by its frozen shared-parameter GUID on Project Information."
+                : $"Expected gis_standard_version = '{plan.GisStandardVersion}' by GUID, read back '{rawStd}'.";
+            stdVerFailJa = !projectInfo.HasStandardVersionByGuid
+                ? "プロジェクト情報上で固定 GUID の gis_standard_version が読み戻せませんでした。"
+                : $"固定 GUID の gis_standard_version が一致しません（期待値: '{plan.GisStandardVersion}'、読み戻し: '{rawStd}'）。";
+        }
+        else if (postInitSnapshot != null)
+        {
+            string rawStd = (postInitSnapshot.StandardVersionText ?? string.Empty).Trim();
+            stdVerOk = int.TryParse(rawStd, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedStd)
+                && parsedStd == plan.GisStandardVersion;
+            stdVerFailEn = $"Expected gis_standard_version = '{plan.GisStandardVersion}', read back '{rawStd}'.";
+            stdVerFailJa = $"gis_standard_version が一致しません（期待値: '{plan.GisStandardVersion}'、読み戻し: '{rawStd}'）。";
+        }
+        else
+        {
+            stdVerOk = false;
+            stdVerFailEn = "Post-commit gis_standard_version readback is missing; refusing to assume requested write succeeded.";
+            stdVerFailJa = "コミット後の gis_standard_version 読み戻しがないため検証できません。";
+        }
 
         items.Add(new ProjectInitializationCheckItem(
-            "T9-POST-LEVELIDS",
-            levelsOk ? ProjectInitializationCheckStatus.Pass : ProjectInitializationCheckStatus.Fail,
-            "Unique level_id on every level",
-            "全レベルの固有 level_id 確認",
-            levelsOk
-                ? $"All {levelPairs.Count} level(s) carry distinct, non-empty level_ids."
-                : $"Level identity issue: {missingLevelIds} missing level_id(s), {duplicateLevelIds} duplicate level_id group(s).",
-            levelsOk
-                ? $"全 {levelPairs.Count} レベルに重複のない固有 level_id が設定されています。"
-                : $"レベル ID に不備があります（未設定: {missingLevelIds} 件、重複グループ: {duplicateLevelIds} 件）。"));
+            "T9-POST-STDVER",
+            stdVerOk ? ProjectInitializationCheckStatus.Pass : ProjectInitializationCheckStatus.Fail,
+            "gis_standard_version stamped (GUID readback)",
+            "gis_standard_version の GUID 読み戻し確認",
+            stdVerOk
+                ? $"Project Information carries gis_standard_version = {plan.GisStandardVersion} (verified by frozen GUID)."
+                : stdVerFailEn,
+            stdVerOk
+                ? $"プロジェクト情報の固定 GUID で gis_standard_version = {plan.GisStandardVersion} を確認しました。"
+                : stdVerFailJa));
 
-        // Verify zero hide filters on export views (KZ-VIEW-004)
-        bool hideFiltersClear = postInitSnapshot == null
-            || (postInitSnapshot.ExportViewHideFilterNames ?? Array.Empty<string>())
+        // 6. Verify all 19 frozen shared parameter bindings by GUID, binding kind, and categories
+        bool requireStrictAllGuids = plan.InitializationMode == NewKanizuProjectInitializationMode.CreateFromTemplate
+            || (verificationSnapshot?.RequireStrictGuidBindings == true);
+        if (postInitSnapshot == null)
+        {
+            items.Add(new ProjectInitializationCheckItem(
+                "T9-POST-SHAREDPARAMS",
+                ProjectInitializationCheckStatus.Fail,
+                "Shared parameter GUID bindings verified",
+                "共有パラメータ GUID バインド検証",
+                "Post-commit ReadinessCheckSnapshot is missing; shared parameter GUID bindings were not verified.",
+                "コミット後のスナップショットがないため共有パラメータの GUID バインドを検証できません。"));
+        }
+        else
+        {
+            Dictionary<string, BoundParameterInfo> boundByName = new(StringComparer.Ordinal);
+            foreach (BoundParameterInfo bp in postInitSnapshot.BoundParameters ?? Array.Empty<BoundParameterInfo>())
+            {
+                if (bp != null && !string.IsNullOrWhiteSpace(bp.Name) && !boundByName.ContainsKey(bp.Name))
+                {
+                    boundByName[bp.Name] = bp;
+                }
+            }
+
+            List<string> missingParams = new();
+            List<string> wrongGuidParams = new();
+            List<string> wrongBindingParams = new();
+            List<string> missingCategoryParams = new();
+            List<string> legacyGuidParams = new();
+
+            foreach (GisParameterDefinition def in effectiveStandard.Parameters)
+            {
+                if (!boundByName.TryGetValue(def.Name, out BoundParameterInfo? bound))
+                {
+                    missingParams.Add(def.Name);
+                    continue;
+                }
+
+                if (bound.Binding != def.Binding)
+                {
+                    wrongBindingParams.Add(def.Name);
+                }
+
+                if (bound.Guid != def.Guid)
+                {
+                    if (!requireStrictAllGuids && GisStandardCheck.LegacyParameterNames.Contains(def.Name, StringComparer.Ordinal))
+                    {
+                        legacyGuidParams.Add(def.Name);
+                    }
+                    else
+                    {
+                        wrongGuidParams.Add(def.Name);
+                    }
+                }
+
+                if (def.Categories.Except(bound.Categories, StringComparer.Ordinal).Any())
+                {
+                    missingCategoryParams.Add(def.Name);
+                }
+            }
+
+            if (missingParams.Count > 0 || wrongGuidParams.Count > 0 || wrongBindingParams.Count > 0 || missingCategoryParams.Count > 0)
+            {
+                List<string> problemParts = new();
+                if (missingParams.Count > 0) problemParts.Add($"missing: {string.Join(", ", missingParams)}");
+                if (wrongGuidParams.Count > 0) problemParts.Add($"wrong/non-frozen GUID: {string.Join(", ", wrongGuidParams)}");
+                if (wrongBindingParams.Count > 0) problemParts.Add($"wrong binding: {string.Join(", ", wrongBindingParams)}");
+                if (missingCategoryParams.Count > 0) problemParts.Add($"missing categories: {string.Join(", ", missingCategoryParams)}");
+                string problemText = string.Join("; ", problemParts);
+                items.Add(new ProjectInitializationCheckItem(
+                    "T9-POST-SHAREDPARAMS",
+                    ProjectInitializationCheckStatus.Fail,
+                    "Shared parameter GUID bindings verified",
+                    "共有パラメータ GUID バインド検証",
+                    $"Shared parameter GUID verification failed ({problemText}).",
+                    $"共有パラメータの固定 GUID 検証に失敗しました（{problemText}）。"));
+            }
+            else if (legacyGuidParams.Count > 0)
+            {
+                items.Add(new ProjectInitializationCheckItem(
+                    "T9-POST-SHAREDPARAMS",
+                    ProjectInitializationCheckStatus.Warn,
+                    "Shared parameter GUID bindings verified",
+                    "共有パラメータ GUID バインド検証",
+                    $"Open document retains legacy GUIDs on {string.Join(", ", legacyGuidParams)}; all other shared parameters match frozen GUIDs.",
+                    $"既存ドキュメントの {string.Join(", ", legacyGuidParams)} は旧 GUID を維持しています（その他は固定 GUID と一致）。"));
+            }
+            else
+            {
+                items.Add(new ProjectInitializationCheckItem(
+                    "T9-POST-SHAREDPARAMS",
+                    ProjectInitializationCheckStatus.Pass,
+                    "Shared parameter GUID bindings verified",
+                    "共有パラメータ GUID バインド検証",
+                    $"All {effectiveStandard.Parameters.Count} shared parameters verified with exact frozen GUIDs, bindings, and categories.",
+                    $"全 {effectiveStandard.Parameters.Count} 件の共有パラメータについて固定 GUID・バインド・カテゴリを確認しました。"));
+            }
+        }
+
+        // 7. Verify unique non-empty level_ids AND planned level metadata readback (NEVER fall back to plan.Levels)
+        if (actualLevels == null || actualLevels.Count == 0)
+        {
+            items.Add(new ProjectInitializationCheckItem(
+                "T9-POST-LEVELIDS",
+                ProjectInitializationCheckStatus.Fail,
+                "Unique level_id & metadata on every level",
+                "全レベルの固有 level_id とメタデータ確認",
+                "Post-commit level identity readback is missing; refusing to report readiness from requested level writes.",
+                "コミット後のレベル ID 読み戻しがないため、要求値のみに基づくレディネス合格は行えません。"));
+        }
+        else
+        {
+            List<ExistingLevelIdentityEntry> observedLevels = actualLevels.Where(l => l != null).ToList();
+            int missingLevelIds = observedLevels.Count(p => string.IsNullOrWhiteSpace(p.LevelId));
+            int duplicateLevelIds = observedLevels
+                .Where(p => !string.IsNullOrWhiteSpace(p.LevelId))
+                .GroupBy(p => p.LevelId, StringComparer.OrdinalIgnoreCase)
+                .Count(g => g.Count() > 1);
+
+            List<string> levelReadbackMismatches = new();
+            foreach (PlannedKanizuLevel planned in plan.Levels)
+            {
+                ExistingLevelIdentityEntry? matched = observedLevels.FirstOrDefault(l =>
+                    string.Equals(l.LevelId, planned.LevelId, StringComparison.OrdinalIgnoreCase))
+                    ?? observedLevels.FirstOrDefault(l =>
+                        string.Equals(l.LevelName, planned.Name, StringComparison.OrdinalIgnoreCase));
+
+                if (matched is null)
+                {
+                    levelReadbackMismatches.Add($"'{planned.Name}' missing");
+                    continue;
+                }
+
+                List<string> fieldErrors = new();
+                if (!string.Equals(matched.LevelId, planned.LevelId, StringComparison.OrdinalIgnoreCase))
+                {
+                    fieldErrors.Add($"level_id='{matched.LevelId}' (expected '{planned.LevelId}')");
+                }
+
+                if (!string.Equals(matched.ShortName, planned.ShortName, StringComparison.OrdinalIgnoreCase))
+                {
+                    fieldErrors.Add($"short_name='{matched.ShortName}' (expected '{planned.ShortName}')");
+                }
+
+                if (!matched.Ordinal.HasValue || matched.Ordinal.Value != planned.Ordinal)
+                {
+                    fieldErrors.Add($"ordinal='{(matched.Ordinal.HasValue ? matched.Ordinal.Value.ToString(CultureInfo.InvariantCulture) : "(empty)")}' (expected {planned.Ordinal})");
+                }
+
+                if (fieldErrors.Count > 0)
+                {
+                    levelReadbackMismatches.Add($"'{planned.Name}': {string.Join(", ", fieldErrors)}");
+                }
+            }
+
+            bool levelsOk = observedLevels.Count > 0
+                && missingLevelIds == 0
+                && duplicateLevelIds == 0
+                && levelReadbackMismatches.Count == 0;
+
+            string levelFailEn = levelReadbackMismatches.Count > 0
+                ? $"Level GUID readback mismatch ({string.Join("; ", levelReadbackMismatches)}); missing level_ids={missingLevelIds}, duplicate groups={duplicateLevelIds}."
+                : $"Level identity issue: {missingLevelIds} missing level_id(s), {duplicateLevelIds} duplicate level_id group(s).";
+            string levelFailJa = levelReadbackMismatches.Count > 0
+                ? $"レベルの固定 GUID 読み戻しに不一致があります（{string.Join("; ", levelReadbackMismatches)}）。"
+                : $"レベル ID に不備があります（未設定: {missingLevelIds} 件、重複グループ: {duplicateLevelIds} 件）。";
+
+            items.Add(new ProjectInitializationCheckItem(
+                "T9-POST-LEVELIDS",
+                levelsOk ? ProjectInitializationCheckStatus.Pass : ProjectInitializationCheckStatus.Fail,
+                "Unique level_id & metadata on every level",
+                "全レベルの固有 level_id とメタデータ確認",
+                levelsOk
+                    ? $"All {observedLevels.Count} level(s) verified with distinct level_ids and matching short_name/ordinal readback."
+                    : levelFailEn,
+                levelsOk
+                    ? $"全 {observedLevels.Count} レベルの固有 level_id・short_name・ordinal の読み戻しを確認しました。"
+                    : levelFailJa));
+        }
+
+        // 8. Verify zero hide filters on export views (KZ-VIEW-004) — NEVER pass when snapshot is null
+        bool hideFiltersClear = postInitSnapshot != null
+            && (postInitSnapshot.ExportViewHideFilterNames ?? Array.Empty<string>())
                 .Where(n => !string.IsNullOrWhiteSpace(n) && !ShowcaseExportGuard.IsReservedShowcaseFilterName(n))
                 .Count() == 0;
 
@@ -932,15 +1261,180 @@ public static class NewKanizuProjectPlanner
             "エクスポートビュー非表示フィルタ保護（KZ-VIEW-004）",
             hideFiltersClear
                 ? "Zero visibility-hiding parameter filters attached to GIS Export or GIS_* plan views."
-                : "Detected one or more visibility-hiding parameter filters on GIS Export or GIS_* plan views.",
+                : postInitSnapshot == null
+                    ? "Post-commit ReadinessCheckSnapshot is missing; KZ-VIEW-004 export view hide filters were not verified."
+                    : "Detected one or more visibility-hiding parameter filters on GIS Export or GIS_* plan views.",
             hideFiltersClear
                 ? "GIS Export テンプレートおよび GIS_* ビューに非表示フィルタはありません。"
-                : "GIS Export テンプレートまたは GIS_* ビューに非表示フィルタが検出されました。"));
+                : postInitSnapshot == null
+                    ? "コミット後のスナップショットがないため KZ-VIEW-004 非表示フィルタを検証できません。"
+                    : "GIS Export テンプレートまたは GIS_* ビューに非表示フィルタが検出されました。"));
 
-        ProjectReadinessReport? readinessReport = null;
-        if (postInitSnapshot != null)
+        // 9. Verify real non-template GIS export FloorPlan views exist on every required level with GIS Export template
+        bool exportViewsRequired = plan.PlannedViews.Any(v => v.ViewKind == PlannedKanizuViewKind.GisExportPlan);
+        if (!exportViewsRequired)
         {
-            readinessReport = ProjectReadinessEvaluator.Evaluate(postInitSnapshot, ReadinessMode.Project, standard);
+            items.Add(new ProjectInitializationCheckItem(
+                "T9-POST-EXPORTVIEWS",
+                ProjectInitializationCheckStatus.Pass,
+                "Real GIS export views on required levels",
+                "必須レベルの GIS エクスポートビュー実体確認",
+                "Per-level GIS export plan views were not requested in this plan.",
+                "この計画ではレベル別 GIS エクスポート平面ビュー作成は要求されていません。"));
+        }
+        else if (verificationSnapshot == null)
+        {
+            items.Add(new ProjectInitializationCheckItem(
+                "T9-POST-EXPORTVIEWS",
+                ProjectInitializationCheckStatus.Fail,
+                "Real GIS export views on required levels",
+                "必須レベルの GIS エクスポートビュー実体確認",
+                "Post-commit GIS export views were not read back from Revit; refusing to assume requested views exist.",
+                "コミット後の GIS エクスポートビューが読み戻されていないため存在を確認できません。"));
+        }
+        else
+        {
+            IReadOnlyList<ObservedGisExportViewInfo> observedViews = (verificationSnapshot.ExportViews ?? Array.Empty<ObservedGisExportViewInfo>())
+                .Where(v => v != null && !v.IsTemplate && v.IsFloorPlan && v.ViewName.StartsWith(GisModelFile.GisViewPrefix, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+
+            Dictionary<string, long> persistedLevelIdByName = new(StringComparer.OrdinalIgnoreCase);
+            if (actualLevels != null)
+            {
+                foreach (ExistingLevelIdentityEntry lvl in actualLevels)
+                {
+                    if (lvl != null && !string.IsNullOrWhiteSpace(lvl.LevelName) && !persistedLevelIdByName.ContainsKey(lvl.LevelName))
+                    {
+                        persistedLevelIdByName[lvl.LevelName] = lvl.ElementId;
+                    }
+                }
+            }
+
+            List<string> missingViewLevels = new();
+            List<string> untemplatedViewLevels = new();
+            foreach (PlannedKanizuLevel planned in plan.Levels)
+            {
+                bool hasPersistedId = persistedLevelIdByName.TryGetValue(planned.Name, out long persistedElementId);
+                List<ObservedGisExportViewInfo> matching = observedViews
+                    .Where(v =>
+                        v.GenLevelElementId.HasValue
+                        && (hasPersistedId
+                            ? v.GenLevelElementId.Value == persistedElementId
+                            : string.Equals(v.GenLevelName, planned.Name, StringComparison.OrdinalIgnoreCase)))
+                    .ToList();
+
+                if (matching.Count == 0)
+                {
+                    missingViewLevels.Add(planned.Name);
+                }
+                else if (!matching.Any(v => IsCanonicalExportViewTemplateName(v.AppliedViewTemplateName)))
+                {
+                    untemplatedViewLevels.Add($"{planned.Name} ({string.Join(", ", matching.Select(m => m.ViewName))})");
+                }
+            }
+
+            if (missingViewLevels.Count > 0 || untemplatedViewLevels.Count > 0)
+            {
+                List<string> parts = new();
+                if (missingViewLevels.Count > 0)
+                {
+                    parts.Add($"missing GIS_* FloorPlan view on level(s): {string.Join(", ", missingViewLevels)}");
+                }
+
+                if (untemplatedViewLevels.Count > 0)
+                {
+                    parts.Add($"missing '{TemplateStandardDefinitions.ExportPlanViewTemplateName}' view template on: {string.Join(", ", untemplatedViewLevels)}");
+                }
+
+                string detail = string.Join("; ", parts);
+                items.Add(new ProjectInitializationCheckItem(
+                    "T9-POST-EXPORTVIEWS",
+                    ProjectInitializationCheckStatus.Fail,
+                    "Real GIS export views on required levels",
+                    "必須レベルの GIS エクスポートビュー実体確認",
+                    $"GIS export view verification failed: {detail}.",
+                    $"必須レベルの GIS エクスポートビュー検証に失敗しました: {detail}。"));
+            }
+            else
+            {
+                items.Add(new ProjectInitializationCheckItem(
+                    "T9-POST-EXPORTVIEWS",
+                    ProjectInitializationCheckStatus.Pass,
+                    "Real GIS export views on required levels",
+                    "必須レベルの GIS エクスポートビュー実体確認",
+                    $"Verified real non-template GIS_* FloorPlan export views with '{TemplateStandardDefinitions.ExportPlanViewTemplateName}' template on all {plan.Levels.Count} required level(s).",
+                    $"全 {plan.Levels.Count} 必須レベルで '{TemplateStandardDefinitions.ExportPlanViewTemplateName}' テンプレート適用済みの実体 GIS_* 平面ビューを確認しました。"));
+            }
+        }
+
+        // 10. Verify expected loaded Starter Kit families
+        IReadOnlyList<string> expectedRequiredFamilies = verificationSnapshot?.ExpectedRequiredFamilyNames
+            ?? TemplateSeedResolver.GetExpectedRequiredFamilyNames(kitSpec);
+        if (verificationSnapshot == null)
+        {
+            items.Add(new ProjectInitializationCheckItem(
+                "T9-POST-FAMILIES",
+                ProjectInitializationCheckStatus.Fail,
+                "Expected Starter Kit families loaded",
+                "必須スターターキットファミリのロード確認",
+                "Post-commit loaded families were not read back from Revit; cannot verify Starter Kit family availability.",
+                "コミット後のロード済みファミリが読み戻されていないためスターターキットファミリを検証できません。"));
+        }
+        else
+        {
+            HashSet<string> loadedFamilies = new(
+                (verificationSnapshot.LoadedFamilyNames ?? Array.Empty<string>())
+                    .Where(n => !string.IsNullOrWhiteSpace(n))
+                    .Select(n => n.Trim()),
+                StringComparer.OrdinalIgnoreCase);
+            List<string> missingFamilies = expectedRequiredFamilies
+                .Where(req => !loadedFamilies.Contains(req))
+                .ToList();
+
+            if (missingFamilies.Count == 0)
+            {
+                items.Add(new ProjectInitializationCheckItem(
+                    "T9-POST-FAMILIES",
+                    ProjectInitializationCheckStatus.Pass,
+                    "Expected Starter Kit families loaded",
+                    "必須スターターキットファミリのロード確認",
+                    $"All {expectedRequiredFamilies.Count} expected required Starter Kit family(ies) are loaded.",
+                    $"必須スターターキットファミリ全 {expectedRequiredFamilies.Count} 件がロードされています。"));
+            }
+            else
+            {
+                bool hardFail = plan.InitializationMode == NewKanizuProjectInitializationMode.CreateFromTemplate;
+                string sample = string.Join(", ", missingFamilies.Take(8))
+                    + (missingFamilies.Count > 8 ? $", +{missingFamilies.Count - 8} more" : string.Empty);
+                items.Add(new ProjectInitializationCheckItem(
+                    "T9-POST-FAMILIES",
+                    hardFail ? ProjectInitializationCheckStatus.Fail : ProjectInitializationCheckStatus.Warn,
+                    "Expected Starter Kit families loaded",
+                    "必須スターターキットファミリのロード確認",
+                    hardFail
+                        ? $"Missing {missingFamilies.Count}/{expectedRequiredFamilies.Count} required Starter Kit family(ies): {sample}. Ensure the project was created from KanizuStationStarter.rte."
+                        : $"Open document is missing {missingFamilies.Count}/{expectedRequiredFamilies.Count} Starter Kit family(ies): {sample}. Load them from the Starter Kit families folder when needed.",
+                    hardFail
+                        ? $"必須スターターキットファミリが {missingFamilies.Count}/{expectedRequiredFamilies.Count} 件不足しています: {sample}。KanizuStationStarter.rte から作成したか確認してください。"
+                        : $"開いているドキュメントにスターターキットファミリが {missingFamilies.Count}/{expectedRequiredFamilies.Count} 件不足しています: {sample}。必要に応じてロードしてください。"));
+            }
+        }
+
+        // 11. TemplateReadinessCheck verification (NEVER skipped when snapshot is missing)
+        ProjectReadinessReport? readinessReport = null;
+        if (postInitSnapshot == null)
+        {
+            items.Add(new ProjectInitializationCheckItem(
+                "T9-POST-READINESS",
+                ProjectInitializationCheckStatus.Fail,
+                "TemplateReadinessCheck verification",
+                "TemplateReadinessCheck レディネス検証",
+                "Post-commit ReadinessCheckSnapshot is missing; TemplateReadinessCheck did not run.",
+                "コミット後のスナップショットがないため TemplateReadinessCheck を実行できませんでした。"));
+        }
+        else
+        {
+            readinessReport = ProjectReadinessEvaluator.Evaluate(postInitSnapshot, ReadinessMode.Project, effectiveStandard);
 
             // In a brand-new un-georeferenced project, only project-crs is expected to be pending until Georeference Setup runs.
             List<ReadinessCheckItem> nonCrsFails = readinessReport.Groups
