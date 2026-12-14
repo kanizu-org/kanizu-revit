@@ -12,7 +12,8 @@ namespace RevitGeoSuite.UiTestRunner;
 internal sealed partial class GisStandardRun(RunOptions options, TestHostClient host, Report report)
 {
     private const string Tab = "Kanizu Revit";
-    private const string Panel = "Kanizu Revit";
+    // The Check button (Revit name GisStandard) sits on the Deliver panel.
+    private const string Panel = "Deliver";
     private const string SetupTransaction = "Kanizu GIS: Set up model";
     private const string FixTransaction = "Kanizu GIS: Fix floor types";
     private const string ParametersTransaction = "Kanizu GIS: Parameters";
@@ -251,6 +252,12 @@ internal sealed partial class GisStandardRun(RunOptions options, TestHostClient 
         step.Note($"DevTools port {port} (127.0.0.1), page {Shell.Page.Url}.");
         await Shell.UseEnglishAsync();
         await Shell.GoToAsync("/gis-standard");
+        if (!step.Check(await Shell.ShowsAsync(Shell.Page.GetByTestId("check-model-guide")), "Check waits for an explicit request."))
+        {
+            return;
+        }
+
+        await CheckAgain();
         step.Check(await Shell.ShowsAsync(Shell.Text("Standard version")), "The summary strip shows the standard version cell.");
         foreach (string label in new[] { "Set up model", "Fix floor types", "Audit" })
         {
@@ -571,6 +578,9 @@ internal sealed partial class GisStandardRun(RunOptions options, TestHostClient 
         await Shot(step, "13-gdb-edits");
     }
 
+    internal static bool IsStationReview(string source, string expected, string shown) =>
+        source == "station" && shown.Length > 0 && SamePath(expected, shown);
+
     private async Task OtherModelDrift(StepResult step)
     {
         string fixture = Path.Combine(AppContext.BaseDirectory, "fixtures", "other-model.gis-drift.json");
@@ -578,38 +588,22 @@ internal sealed partial class GisStandardRun(RunOptions options, TestHostClient 
         File.Copy(fixture, copy, overwrite: true);
         await Shell.Button("Pick a drift file…").ClickAsync();
         host.Call("fileDialog", new { path = copy, timeoutMs = 30000 });
-        // "For another model" needs the open model to have a model id, which it gets from its first
-        // export. A copy never exported has none, and the page treats the file as picked by hand.
         ILocator other = Shell.Text("This drift file is for another model");
         ILocator picked = Shell.Text("This drift file was picked by hand");
-        step.Check(await Shell.ShowsAsync(other.Or(picked)), "A warning names the drift file's model and the open model.");
-        bool isOther = await other.CountAsync() > 0;
-        step.Note(isOther
-            ? "The warning says the file is for another model."
-            : "The open copy has no model id (never exported), so the warning says 'picked by hand' instead of 'for another model'.");
-        ILocator accept = Shell.Button(new Regex(isOther ? @"^Accept 0 (value )?change\(s\) from another model$" : @"^Accept \d+ (value )?change\(s\)$"));
-        if (isOther && step.Check(await Shell.ShowsAsync(accept), "The button reads 'Accept 0 value change(s) from another model' (before C4: 'Accept 0 change(s) …')."))
+        ILocator noId = Shell.Text("This model has no id yet");
+        step.Check(await Shell.ShowsAsync(other.Or(picked).Or(noId)), "The page explains how this file relates to the open model.");
+        ILocator decisions = Shell.Page.GetByTestId("drift-row");
+        if (!step.Check(await Shell.ShowsAsync(decisions), "The other model fixture has review rows."))
         {
-            step.Check(await accept.IsDisabledAsync(), "That button is disabled.");
+            return;
         }
 
-        ILocator boxes = Shell.Page.GetByRole(AriaRole.Table).GetByRole(AriaRole.Checkbox);
-        int count = await boxes.CountAsync();
-        int ticked = 0;
-        for (int index = 0; index < count; index++)
-        {
-            ticked += await boxes.Nth(index).IsCheckedAsync() ? 1 : 0;
-        }
-
-        if (isOther)
-        {
-            step.Check(ticked == 0, $"Every row starts unticked ({ticked} of {count} ticked).");
-        }
-        else
-        {
-            step.Note($"{ticked} of {count} row(s) start ticked; only a file for another model starts all unticked.");
-        }
-        step.Note($"{count} row(s); 'will not be written' list shown: {await Shell.Text("will not be written").CountAsync() > 0}.");
+        ILocator accept = Shell.Button(new Regex(@"^Accept 0 (unmatched )?value change\(s\)"));
+        step.Check(await accept.IsDisabledAsync(), "Accept is disabled before a decision.");
+        step.Check(await decisions.GetByRole(AriaRole.Radio, new() { Name = "Undecided", Checked = true }).CountAsync() == await decisions.CountAsync(),
+            "Every value starts undecided.");
+        step.Check(await decisions.GetByRole(AriaRole.Radio, new() { Name = "Keep Revit's" }).CountAsync() == 0,
+            "A picked file cannot change the station's keep answers.");
         await Shot(step, "14-other-model-drift");
     }
 
@@ -618,9 +612,20 @@ internal sealed partial class GisStandardRun(RunOptions options, TestHostClient 
     // accept, transaction and Undo.
     private async Task RealDrift(StepResult step)
     {
+        string expectedPath;
         if (options.RealDrift)
         {
-            await Shell.Button("Check again").Last.ClickAsync();
+            // Check again stays on the picked file. Reopen this tab to review the station file.
+            JsonNode? review = await Shell.RpcAsync("gisDrift.inspect", new { path = string.Empty, pick = false });
+            expectedPath = review?["path"]?.GetValue<string>() ?? string.Empty;
+            await Shell.Page.GetByRole(AriaRole.Radio, new() { Name = "Standard", Exact = true }).ClickAsync();
+            await Shell.Page.GetByTestId("drift-source").WaitForAsync(new() { State = WaitForSelectorState.Detached });
+            await Shell.Page.GetByRole(AriaRole.Radio, new() { Name = "GDB edits", Exact = true }).ClickAsync();
+            if (!step.Check(IsStationReview(review?["source"]?.GetValue<string>() ?? string.Empty, expectedPath,
+                await Shell.Page.GetByTestId("drift-source").GetAttributeAsync("title") ?? string.Empty), "The review shows the model's own station file."))
+            {
+                return;
+            }
         }
         else
         {
@@ -637,29 +642,33 @@ internal sealed partial class GisStandardRun(RunOptions options, TestHostClient 
             JsonNode? drift = await Shell.RpcAsync("gisDrift.inspect", new { path = string.Empty, pick = false });
             string model = drift?["modelKey"]?.GetValue<string>() is { Length: > 0 } key ? key : "uitest";
             string path = Path.Combine(options.OutputFolder, "csv", "uitest.gis-drift.json");
+            expectedPath = path;
             File.WriteAllText(path, DriftFixture.Write(model, uniqueId, current, DriftName));
             step.Note($"Generated {path}: floor {floor} name '{current}' to '{DriftName}' (model '{model}').");
             await Shell.Button("Pick a drift file…").ClickAsync();
             host.Call("fileDialog", new { path, timeoutMs = 30000 });
         }
 
-        ILocator boxes = Shell.Page.GetByRole(AriaRole.Table).GetByRole(AriaRole.Checkbox);
-        if (!step.Check(await Shell.ShowsAsync(boxes, 60000), "The drift file has rows."))
+        await Microsoft.Playwright.Assertions.Expect(Shell.Page.GetByTestId("drift-source")).ToHaveAttributeAsync("title", expectedPath, new() { Timeout = 60000 });
+        ILocator decisions = Shell.Page.GetByTestId("drift-row");
+        if (!step.Check(await Shell.ShowsAsync(decisions, 60000), "The drift file has value rows."))
         {
             return;
         }
 
-        int rows = await boxes.CountAsync();
-        for (int index = 0; index < rows; index++)
+        int rows = await decisions.CountAsync();
+        if (!step.Check(await decisions.GetByRole(AriaRole.Radio, new() { Name = "Undecided", Checked = true }).CountAsync() == rows,
+            "All rows start undecided."))
         {
-            await boxes.Nth(index).SetCheckedAsync(index == 0);
+            return;
         }
 
+        await decisions.First.GetByRole(AriaRole.Radio, new() { Name = "Accept GDB", Exact = true }).ClickAsync();
         int seq = host.LastEvent();
-        await Shell.Button(new Regex(@"^Accept 1 (value )?change\(s\)")).Last.ClickAsync();
+        await Shell.Button(new Regex(@"^Accept 1 (unmatched )?value change\(s\)")).Last.ClickAsync();
         if (await Shell.ShowsAsync(Shell.Page.GetByTestId("drift-confirm"), 3000))
         {
-            await Shell.Page.GetByRole(AriaRole.Dialog).GetByRole(AriaRole.Button, new() { NameRegex = new Regex(@"^Accept 1 (value )?change\(s\)") }).ClickAsync();
+            await Shell.Page.GetByRole(AriaRole.Dialog).GetByRole(AriaRole.Button, new() { NameRegex = new Regex(@"^Accept 1 (unmatched )?value change\(s\)") }).ClickAsync();
         }
 
         step.Check(await Shell.ShowsAsync(Shell.Text("1 GDB value(s) accepted"), 120000), "Banner '1 GDB value(s) accepted'.");
@@ -673,7 +682,9 @@ internal sealed partial class GisStandardRun(RunOptions options, TestHostClient 
         host.PostCommand("undo");
         ExpectEvent(step, seq, "undo", DriftTransaction);
         await Shell.Button("Check again").Last.ClickAsync();
-        step.Check(await Shell.ShowsAsync(boxes) && await boxes.CountAsync() == rows, $"After Undo the row is proposed again ({await boxes.CountAsync()} row(s), were {rows}).");
+        await Microsoft.Playwright.Assertions.Expect(decisions).ToHaveCountAsync(rows, new() { Timeout = 60000 });
+        step.Check(await decisions.GetByRole(AriaRole.Radio, new() { Name = "Undecided", Checked = true }).CountAsync() == rows,
+            "Undo brings back the proposed value without accepting it again.");
         await Shot(step, "15-drift-after-undo");
     }
 
@@ -933,17 +944,13 @@ internal sealed partial class GisStandardRun(RunOptions options, TestHostClient 
 
     private async Task<InspectReply> Inspect() => await Shell.RpcAsync<InspectReply>("gisStandard.inspect");
 
-    // Check again disables itself while the page reads the model; wait until it is enabled again.
+    // The GDB edits card has a different Check again action.
     private async Task CheckAgain()
     {
-        ILocator button = Shell.Button("Check again").First;
-        await button.ClickAsync();
-        await Shell.Page.WaitForTimeoutAsync(300);
-        DateTime end = DateTime.UtcNow + TimeSpan.FromSeconds(120);
-        while (await button.IsDisabledAsync() && DateTime.UtcNow < end)
-        {
-            await Shell.Page.WaitForTimeoutAsync(200);
-        }
+        ILocator header = Shell.Page.Locator("main > section > header");
+        await header.GetByRole(AriaRole.Button, new() { NameRegex = new Regex("^Check (model|again)$") }).ClickAsync();
+        ILocator refreshed = header.GetByRole(AriaRole.Button, new() { Name = "Check again", Exact = true });
+        await Microsoft.Playwright.Assertions.Expect(refreshed).ToBeEnabledAsync(new() { Timeout = 120000 });
     }
 
     private ILocator PreviewCheckboxes() => Shell.Page.GetByRole(AriaRole.Table).GetByRole(AriaRole.Checkbox);

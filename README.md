@@ -50,15 +50,25 @@ One status language runs through every screen. The pill at the top right counts 
 
 ## Modules
 
-All functionality is reached through web-shell entry points on a single **Kanizu Revit** ribbon tab and panel — **Georeference**, **Import**, **Export**, **Send to Kanizu**, and **GIS standard**. Each button opens a shared **WebView2** window hosting a Svelte single-page app, navigated by a left rail (`/georeference`, `/gis-standard`, `/import`, `/export`, `/export/geopackage`, `/send`). C# and the web UI communicate over a typed RPC bridge whose TypeScript contracts are generated from the .NET contract assembly at build time. The UI ships in English and Japanese with a runtime language toggle.
+The **Kanizu Revit** ribbon and the sidebar open the same five workspaces in a shared WebView2 window. Switch between English and Japanese in Settings.
+
+| Panel | Workspace | Where to start |
+|---|---|---|
+| Project | Project | Check the station link, set up coordinates and confirm the height reference for this model. |
+| Station | Kanizu Sync | Review an incoming bundle, review GDB edits or send the station package. |
+| Station | PLATEAU Context | Import the surrounding city and terrain. |
+| Deliver | Export | Export floor plans or 3D Tiles, or prepare a Cesium package. |
+| Deliver | Check | Review the model against the GIS standard. |
+
+Opening Send leaves the model and station files unchanged. The older `/send` and `/send/now` links both open the Send tab for review. See the [station link contract](docs/kanizu-link-contract.md) for how Revit and Kanizu exchange edits.
 
 | Module | Entry | Description |
 |--------|-------|-------------|
-| **Georeference** | Georef | CRS selection with Japanese presets, OSM map-based point picking, PLATEAU grid-tile snapping or direct projected easting/northing entry, and a split survey / project base point apply path with placement preview |
-| **Mesh Inspector** | Georef | Japanese JIS X 0410 mesh code lookup, boundary calculation, and 8-neighbor display as a GeoJSON map overlay |
+| **Georeference** | Project → Coordinates | CRS selection with Japanese presets, OSM map-based point picking, PLATEAU grid-tile snapping or direct projected easting/northing entry, and a split survey / project base point apply path with placement preview |
+| **Mesh Inspector** | Project → Coordinates | Japanese JIS X 0410 mesh code lookup, boundary calculation, and 8-neighbor display as a GeoJSON map overlay |
 | **Validation** | shell-wide | Live, read-only project health checks for coordinate setup and export readiness against the shared `GeoProjectInfo`, surfaced as one problems pill, status-bar line and sidebar marks, with Next problem jumping to the step that fixes each finding |
-| **PLATEAU Import** | Import | Folder scan with codelist parsing and tile indexing, grid-tile selection, building/feature filtering, a shape-based context geometry pipeline (lightweight extrusion, detailed DirectShape, or mass-on-Relief), road/sidewalk outlines, and DXF basemap export |
-| **Ground / Terrain Import** | Import | Native Revit topography surface built from a local DEM (Kiban GML) or online Cesium Ion quantized-mesh terrain, with configurable radius/spacing and geoid-undulation offset to ellipsoidal height |
+| **PLATEAU Import** | PLATEAU Context | Folder scan with codelist parsing and tile indexing, grid-tile selection, building/feature filtering, a shape-based context geometry pipeline (lightweight extrusion, detailed DirectShape, or mass-on-Relief), road/sidewalk outlines, and DXF basemap export |
+| **Ground / Terrain Import** | PLATEAU Context | Native Revit topography surface built from a local DEM (Kiban GML) or online Cesium Ion quantized-mesh terrain, with configurable radius/spacing and geoid-undulation offset to ellipsoidal height |
 | **3D Tiles Export** | Export | Scoped export (whole model or selected 3D view) with per-object metadata, RGBA material colors, level grouping with a manifest, optional precise CRS anchor rebasing, and automatic EGM2008 or manual geoid offset to convert orthometric anchors to WGS84 ellipsoidal height |
 | **Cesium Viewer Handoff** | Export | Combined 3D Tiles and per-building floor-plan GeoPackage packaging from a saved floor-plan profile, with a `cesium-package.json` manifest and optional push to a configured viewer; standalone exports can also be sent to the viewer |
 | **CityGML Export** | *(hidden in v1)* | Lightweight CityGML export library and RPC contracts retained in C# for future re-enablement (hidden from the Kanizu Revit v1 UI) |

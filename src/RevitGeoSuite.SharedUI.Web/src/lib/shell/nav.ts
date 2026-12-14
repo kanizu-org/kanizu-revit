@@ -1,38 +1,43 @@
+import { writable } from 'svelte/store'
 import type { IconName } from '$lib/kit'
 
-/** `ungated` entries carry no "Set up Georeference first" mark: they are where a project gets set up. */
-export type NavEntry = { route: string; labelKey: string; fallback: string; icon: IconName; ungated?: boolean }
+/**
+ * `ungated` entries carry no "Set up Georeference first" mark: they are where a project gets set up.
+ * `under` is the route of the job a smaller page sits beneath; an entry without it is one of the
+ * ribbon's large buttons.
+ */
+export type NavEntry = { route: string; labelKey: string; fallback: string; icon: IconName; ungated?: boolean; under?: string }
 export type NavGroup = { labelKey: string; fallback: string; entries: NavEntry[] }
 
-/** Sidebar groups, in ribbon order: Project / Set up / Import / Export (プロジェクト / 設定 / インポート / エクスポート). */
+/**
+ * Sidebar groups, matching the Kanizu Revit ribbon: the panels Project / Station / Deliver, and in
+ * each the large buttons in ribbon order, on the addresses the ribbon opens. The labels use their
+ * own Shell.Nav keys, so renaming a job here never renames a title or an action inside a page.
+ */
 export const NAV: NavGroup[] = [
   {
-    labelKey: 'Nav.Group.Project',
+    labelKey: 'Shell.Nav.Group.Project',
     fallback: 'Project',
     entries: [
-      { route: '/project', labelKey: 'Nav.Project', fallback: 'Project', icon: 'building-2', ungated: true },
-      { route: '/sync', labelKey: 'Nav.Sync', fallback: 'Kanizu Sync', icon: 'arrow-right-left', ungated: true }
+      { route: '/project', labelKey: 'Shell.Nav.Project', fallback: 'Project', icon: 'building-2', ungated: true },
+      { route: '/georeference', labelKey: 'Shell.Nav.Coordinates', fallback: 'Coordinates', icon: 'map-pin', under: '/project' }
     ]
   },
   {
-    labelKey: 'Nav.Group.SetUp',
-    fallback: 'Set up',
+    labelKey: 'Shell.Nav.Group.Station',
+    fallback: 'Station',
     entries: [
-      { route: '/georeference', labelKey: 'Nav.Georeference', fallback: 'Georeference', icon: 'map-pin' },
-      { route: '/gis-standard', labelKey: 'Nav.GisStandard', fallback: 'GIS standard', icon: 'list-checks' }
+      { route: '/sync', labelKey: 'Shell.Nav.Sync', fallback: 'Kanizu Sync', icon: 'arrow-right-left', ungated: true },
+      { route: '/import', labelKey: 'Shell.Nav.PlateauContext', fallback: 'PLATEAU Context', icon: 'download' }
     ]
   },
   {
-    labelKey: 'Nav.Group.Import',
-    fallback: 'Import',
-    entries: [{ route: '/import', labelKey: 'Nav.ImportData', fallback: 'Import data', icon: 'download' }]
-  },
-  {
-    labelKey: 'Nav.Group.Export',
-    fallback: 'Export',
+    labelKey: 'Shell.Nav.Group.Deliver',
+    fallback: 'Deliver',
     entries: [
-      { route: '/export', labelKey: 'Nav.ExportData', fallback: 'Export data', icon: 'upload' },
-      { route: '/export/geopackage', labelKey: 'Exporter.Title', fallback: 'GeoPackage Export', icon: 'layers' }
+      { route: '/export', labelKey: 'Shell.Nav.Export', fallback: 'Export', icon: 'upload' },
+      { route: '/export/geopackage', labelKey: 'Shell.Nav.GeoPackage', fallback: 'GeoPackage', icon: 'layers', under: '/export' },
+      { route: '/gis-standard', labelKey: 'Shell.Nav.Check', fallback: 'Check', icon: 'list-checks' }
     ]
   }
 ]
@@ -42,6 +47,15 @@ export const ALL_ENTRIES = NAV.flatMap((group) => group.entries)
 // Send to Kanizu moved into Kanizu Sync. The old addresses still open it, on the Send tab; the
 // ribbon's #/send/now no longer sends by itself.
 const MOVED: Record<string, string> = { '/send': '/sync/send', '/send/now': '/sync/send' }
+
+/** The page a new window opens on when the address names none. */
+export const HOME_ROUTE = '/project'
+
+/** Not a page: the address opens the Settings dialog over the page in use. */
+export const SETTINGS_ROUTE = '/settings'
+
+/** True while the Settings dialog is open, from the sidebar or from the address. */
+export const settingsOpen = writable(false)
 
 /** The route an address shows today: a moved address maps to where its page lives now. */
 export function canonicalRoute(route: string): string {

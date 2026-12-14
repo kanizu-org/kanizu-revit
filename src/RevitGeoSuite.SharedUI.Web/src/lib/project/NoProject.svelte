@@ -16,7 +16,7 @@
     </span>
     <h2 class="text-title font-semibold text-foreground">{$t('Project.None.Title', 'No project is open')}</h2>
     <p class="max-w-md text-body text-muted-foreground">
-      {hint ?? $t('Project.None.Hint', 'Open a Revit project to see what it is set up for. To start a new station project, use New Kanizu Project or Sync from Kanizu on the Revit ribbon.')}
+      {hint ?? $t('Project.None.Hint', 'Open a Revit project to see what it is set up for. To start a new station project, use New project or Native Sync from Kanizu on the Revit ribbon.')}
     </p>
   </div>
 {/if}

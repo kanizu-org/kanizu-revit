@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using Newtonsoft.Json;
 using RevitGeoSuite.Core.Coordinates;
+using RevitGeoSuite.FloorPlanExport.Core.StarterKit;
 
 namespace RevitGeoSuite.FloorPlanExport.Core.Bootstrap;
 
@@ -345,6 +346,10 @@ public sealed class BootstrapTemplatePlan
     public BootstrapTemplateAction Action { get; set; }
 
     public string? ResolvedTemplatePath { get; set; }
+
+    public TemplateSeedKind SeedKind { get; set; } = TemplateSeedKind.Unknown;
+
+    public TemplateSeedResolutionSource ResolutionSource { get; set; } = TemplateSeedResolutionSource.None;
 
     public string? SaveAsRvtPath { get; set; }
 }

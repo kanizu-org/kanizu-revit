@@ -509,6 +509,7 @@ public static class TemplateBuilder
             BuiltInCategory.OST_MechanicalEquipment,
             BuiltInCategory.OST_Doors,
             BuiltInCategory.OST_Columns,
+            BuiltInCategory.OST_StructuralColumns,
         };
 
         int created = 0;
@@ -1563,6 +1564,13 @@ public static class TemplateBuilder
                 schedule = ViewSchedule.CreateSchedule(doc, categoryId);
                 schedule.Name = schedPlan.Name;
             }
+            else if (RevitScheduleFilters.TypeConflict(schedule.Definition) is var conflict and not QaScheduleTypeConflict.None)
+            {
+                // Revit throws from ClearFilters on these schedules, and a key schedule cannot check the
+                // model anyway. Leave it untouched; Starter Kit verification reports it.
+                warnings.Add($"Schedule '{schedPlan.Name}' was not built: {TemplateStandardDefinitions.TypeConflictGuidance(schedPlan.Name, conflict)}");
+                continue;
+            }
 
             ScheduleDefinition def = schedule.Definition;
             IList<SchedulableField> schedulable = def.GetSchedulableFields();
@@ -1622,48 +1630,46 @@ public static class TemplateBuilder
                 fieldIdsByParamName[fieldName] = added.FieldId;
             }
 
-            // Replace schedule filters deterministically to match rte.json.
-            def.ClearFilters();
+            // Build every rte.json filter first; replace the schedule's filters only when all of them can
+            // be applied, so a partial set never silently broadens an exception schedule.
+            List<ScheduleFilter> specFilters = new();
+            bool allFiltersReady = true;
             foreach (ManifestFilterRuleEntry filterRule in schedPlan.Filters)
             {
                 if (!fieldIdsByParamName.TryGetValue(filterRule.Parameter, out ScheduleFieldId? fieldId) || fieldId is null)
                 {
                     warnings.Add($"Schedule '{schedPlan.Name}' filter references missing field '{filterRule.Parameter}'.");
+                    allFiltersReady = false;
                     continue;
                 }
 
-                ScheduleFilter? sf = CreateRevitScheduleFilter(fieldId, filterRule.Operator, filterRule.Value);
+                ScheduleFilter? sf = RevitScheduleFilters.TryCreate(def, fieldId, filterRule.Operator, filterRule.Value);
                 if (sf != null)
                 {
-                    def.AddFilter(sf);
+                    specFilters.Add(sf);
                 }
                 else
                 {
-                    warnings.Add($"Schedule '{schedPlan.Name}' uses unsupported filter operator '{filterRule.Operator}'.");
+                    warnings.Add($"Schedule '{schedPlan.Name}' cannot apply filter '{filterRule.Parameter} {filterRule.Operator}'.");
+                    allFiltersReady = false;
                 }
+            }
+
+            if (allFiltersReady)
+            {
+                def.ClearFilters();
+                foreach (ScheduleFilter sf in specFilters)
+                {
+                    def.AddFilter(sf);
+                }
+            }
+            else
+            {
+                warnings.Add($"Schedule '{schedPlan.Name}' kept its existing filters because not every rte.json filter could be applied.");
             }
         }
 
         log.Add($"Ensured {schedules.Count} review and exception schedules (zero OST_Levels schedules).");
-    }
-
-    private static ScheduleFilter? CreateRevitScheduleFilter(ScheduleFieldId fieldId, string op, string value)
-    {
-        switch (op)
-        {
-            case "isEmpty":
-                return new ScheduleFilter(fieldId, ScheduleFilterType.HasNoValue);
-            case "hasValue":
-                return new ScheduleFilter(fieldId, ScheduleFilterType.HasValue);
-            case "equals":
-                return new ScheduleFilter(fieldId, ScheduleFilterType.Equal, value ?? string.Empty);
-            case "notEquals":
-                return new ScheduleFilter(fieldId, ScheduleFilterType.NotEqual, value ?? string.Empty);
-            case "contains":
-                return new ScheduleFilter(fieldId, ScheduleFilterType.Contains, value ?? string.Empty);
-            default:
-                return null;
-        }
     }
 
     private static void EnsureStartingView(

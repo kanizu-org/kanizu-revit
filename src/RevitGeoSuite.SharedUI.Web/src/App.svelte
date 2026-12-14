@@ -8,7 +8,7 @@
   // theme/listener, and i18n fetches localization.getAll.
   import '$lib/ui/theme'
   import '$lib/i18n'
-  import { Sidebar, StatusBar, TitleBar, canonicalRoute, entryFor, refreshReadiness } from '$lib/shell'
+  import { HOME_ROUTE, SETTINGS_ROUTE, Sidebar, StatusBar, TitleBar, canonicalRoute, entryFor, refreshReadiness, settingsOpen } from '$lib/shell'
   import { Toaster } from '$lib/kit'
   import { t } from '$lib/i18n'
   import WindowResizeGrips from '$lib/ui/WindowResizeGrips.svelte'
@@ -23,13 +23,25 @@
   // The route is driven entirely by the URL hash (e.g. index.html#/import). The shell window sets
   // the initial hash via WebShellOptions.InitialRoute; the rail changes it for in-place navigation.
   // A moved address (#/send, #/send/now) shows the page that took it over; the page itself reads the
-  // address it was opened with.
+  // address it was opened with. An empty address opens Project.
+  const addressOf = (url: string) => (url.includes('#') ? url.slice(url.indexOf('#') + 1) : '')
+
   function routeFromHash(): string {
-    const hash = window.location.hash.replace(/^#/, '')
-    return canonicalRoute(hash || '/georeference')
+    return canonicalRoute(addressOf(window.location.hash) || HOME_ROUTE)
   }
 
-  let currentRoute = $state(routeFromHash())
+  // #/settings is the ribbon's Settings button. It is not a page: it opens the Settings dialog over
+  // the page in use (Project in a new window) and hands the address straight back to that page. The
+  // page is never replaced, so it keeps its unsaved work, and because the address is never left on
+  // #/settings every later press is a new navigation that opens the dialog again.
+  function takeSettingsAddress(pageAddress: string): boolean {
+    if (addressOf(window.location.hash) !== SETTINGS_ROUTE) return false
+    history.replaceState(null, '', `#${pageAddress}`)
+    settingsOpen.set(true)
+    return true
+  }
+
+  let currentRoute = $state(takeSettingsAddress(HOME_ROUTE) ? HOME_ROUTE : routeFromHash())
   let meshCode = $state('')
   // Title and CRS come from the one project snapshot, which drops replies for a previous project.
   let documentName = $derived($projectSnapshot.title ?? '')
@@ -37,7 +49,9 @@
   let statusRun = 0
 
   onMount(() => {
-    const onHashChange = () => {
+    const onHashChange = (event: HashChangeEvent) => {
+      const previous = addressOf(event.oldURL ?? '')
+      if (takeSettingsAddress(previous && previous !== SETTINGS_ROUTE ? previous : currentRoute)) return
       currentRoute = routeFromHash()
       void refreshReadiness()
     }

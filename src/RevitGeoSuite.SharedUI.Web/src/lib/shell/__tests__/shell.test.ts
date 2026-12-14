@@ -41,14 +41,42 @@ import SettingsDialog from '../SettingsDialog.svelte'
 import { parseUiLocalizer } from '$lib/bridge/mock/strings'
 import { i18n } from '$lib/i18n'
 import { focusRequest, readiness } from '../readiness'
-import { ALL_ENTRIES, canonicalRoute, entryFor, format } from '../nav'
+import { ALL_ENTRIES, NAV, canonicalRoute, entryFor, format } from '../nav'
 import { stepNumber, workflow } from '../workflow'
 
 describe('nav', () => {
+  // The ribbon's five jobs (REVIT-RIBBON): panel, large button, address.
+  const JOBS = [
+    ['Project', 'Project', '/project'],
+    ['Station', 'Kanizu Sync', '/sync'],
+    ['Station', 'PLATEAU Context', '/import'],
+    ['Deliver', 'Export', '/export'],
+    ['Deliver', 'Check', '/gis-standard']
+  ]
+
+  it('lists the ribbon panels and large buttons, in ribbon order, on the ribbon addresses', () => {
+    const primaries = NAV.flatMap((group) => group.entries.filter((entry) => !entry.under).map((entry) => [group.fallback, entry.fallback, entry.route]))
+    expect(primaries).toEqual(JOBS)
+    expect(NAV.map((group) => group.fallback)).toEqual(['Project', 'Station', 'Deliver'])
+  })
+
+  it('keeps Coordinates under Project and GeoPackage under Export, right after their job', () => {
+    const under = (route: string) => {
+      const group = NAV.find((g) => g.entries.some((entry) => entry.route === route))!
+      const index = group.entries.findIndex((entry) => entry.route === route)
+      return { parent: group.entries[index].under, before: group.entries[index - 1]?.route, label: group.entries[index].fallback }
+    }
+    expect(under('/georeference')).toEqual({ parent: '/project', before: '/project', label: 'Coordinates' })
+    expect(under('/export/geopackage')).toEqual({ parent: '/export', before: '/export', label: 'GeoPackage' })
+  })
+
   it('maps every route, including sub-routes, to its sidebar entry', () => {
-    expect(entryFor('/georeference')?.labelKey).toBe('Nav.Georeference')
+    expect(entryFor('/georeference')?.fallback).toBe('Coordinates')
     expect(entryFor('/export/geopackage')?.route).toBe('/export/geopackage')
     expect(entryFor('/export/tiles3d')?.route).toBe('/export')
+    expect(entryFor('/gis-standard/drift')?.route).toBe('/gis-standard')
+    expect(entryFor('/gis-standard')?.fallback).toBe('Check')
+    expect(entryFor('/settings')).toBeUndefined()
     expect(entryFor('/nowhere')).toBeUndefined()
   })
 
@@ -57,9 +85,27 @@ describe('nav', () => {
     expect(canonicalRoute('/send/now')).toBe('/sync/send')
     expect(canonicalRoute('/export')).toBe('/export')
     expect(entryFor(canonicalRoute('/send/now'))?.route).toBe('/sync')
-    expect(entryFor('/project')?.labelKey).toBe('Nav.Project')
+    expect(entryFor('/project')?.fallback).toBe('Project')
     expect(ALL_ENTRIES.some((entry) => entry.route.startsWith('/send'))).toBe(false)
     expect(new Set(ALL_ENTRIES.map((e) => e.route)).size).toBe(ALL_ENTRIES.length)
+  })
+
+  it('names the frame with its own keys, in English and Japanese, and no page borrows them', () => {
+    const tables = parseUiLocalizer(uiLocalizerSource)
+    const chrome = [...NAV, ...ALL_ENTRIES]
+    for (const { labelKey, fallback } of chrome) {
+      expect(labelKey, labelKey).toMatch(/^Shell\.Nav\./)
+      expect(tables.english[labelKey], labelKey).toBe(fallback)
+      expect(tables.japanese[labelKey], labelKey).toBeTruthy()
+    }
+    expect(new Set(chrome.map((item) => item.labelKey)).size).toBe(chrome.length)
+    // Japanese names every job; only the product and format names stay as they are.
+    const same = chrome.filter(({ labelKey }) => tables.japanese[labelKey] === tables.english[labelKey]).map((item) => item.fallback)
+    expect(same).toEqual(['GeoPackage'])
+
+    const pages = import.meta.glob(['/src/**/*.svelte', '/src/**/*.ts', '!/src/**/__tests__/**', '!/src/lib/shell/nav.ts'], { query: '?raw', import: 'default', eager: true }) as Record<string, string>
+    expect(Object.keys(pages).length).toBeGreaterThan(50)
+    for (const [path, text] of Object.entries(pages)) expect(text.includes('Shell.Nav.'), path).toBe(false)
   })
 
   it('fills numbered placeholders', () => {
@@ -81,6 +127,14 @@ describe('Sidebar', () => {
     document.body.innerHTML = ''
   })
 
+  function sidebar(currentRoute: string) {
+    const target = document.createElement('div')
+    document.body.appendChild(target)
+    instance = mount(Sidebar, { target, props: { currentRoute } })
+    flushSync()
+    return target
+  }
+
   it('marks the active entry and lists its published steps', () => {
     workflow.set({
       route: '/georeference',
@@ -91,14 +145,49 @@ describe('Sidebar', () => {
       current: 'apply',
       completed: new Set(['review'])
     })
-    const target = document.createElement('div')
-    document.body.appendChild(target)
-    instance = mount(Sidebar, { target, props: { currentRoute: '/georeference' } })
-    flushSync()
+    const target = sidebar('/georeference')
 
-    expect(target.querySelector('[aria-current="page"]')?.textContent).toContain('Georeference')
+    expect(target.querySelector('[aria-current="page"]')?.textContent).toContain('Coordinates')
     expect(target.querySelector('[aria-current="step"]')?.textContent).toContain('Apply')
     expect(target.querySelectorAll('ol li')).toHaveLength(2)
+  })
+
+  it('keeps the readiness marks: waiting on the jobs that need coordinates, never on Project or Kanizu Sync', () => {
+    readiness.set({ status: 'blocked', findings: [{ code: 'missing-crs', severity: 'error', message: 'No CRS' } as any], loaded: true })
+    const target = sidebar('/project')
+    const mark = (label: string) =>
+      Array.from(target.querySelectorAll('nav > div button')).find((button) => button.textContent?.trim().startsWith(label))?.querySelector('.sr-only')?.textContent ?? null
+
+    expect(mark('Coordinates')).toBe('1 error(s) to fix here')
+    expect(mark('Project')).toBeNull()
+    expect(mark('Kanizu Sync')).toBeNull()
+    for (const label of ['PLATEAU Context', 'Export', 'GeoPackage', 'Check']) expect(mark(label), label).toBe('Set up Georeference first')
+    // A mark is guidance: every entry still opens its page.
+    expect(target.querySelectorAll('nav > div button:disabled')).toHaveLength(0)
+    readiness.set({ status: 'unknown', findings: [], loaded: false })
+  })
+
+  it('names every entry and Settings for the keyboard and screen readers on the narrow rail', async () => {
+    vi.resetModules()
+    const matchMedia = window.matchMedia
+    window.matchMedia = ((query: string) => ({ matches: true, media: query, addEventListener: () => {}, removeEventListener: () => {} })) as unknown as typeof window.matchMedia
+    try {
+      // A fresh module graph, so the fold query is read again; the component and its runtime go together.
+      const fresh = await import('svelte')
+      const { default: NarrowSidebar } = await import('../Sidebar.svelte')
+      const target = document.createElement('div')
+      document.body.appendChild(target)
+      const rail = fresh.mount(NarrowSidebar, { target, props: { currentRoute: '/import' } })
+      fresh.flushSync()
+
+      const labels = Array.from(target.querySelectorAll('nav button')).map((button) => button.getAttribute('aria-label'))
+      expect(labels).toEqual(['Project', 'Coordinates', 'Kanizu Sync', 'PLATEAU Context', 'Export', 'GeoPackage', 'Check', 'Settings'])
+      expect(target.querySelector('[aria-current="page"]')?.getAttribute('title')).toBe('PLATEAU Context')
+      expect(target.querySelectorAll('nav h2')).toHaveLength(0)
+      fresh.unmount(rail)
+    } finally {
+      window.matchMedia = matchMedia
+    }
   })
 })
 

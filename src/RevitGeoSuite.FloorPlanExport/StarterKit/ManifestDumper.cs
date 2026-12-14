@@ -11,6 +11,7 @@ using RevitGeoSuite.FloorPlanExport.Core.GisTools;
 using RevitGeoSuite.FloorPlanExport.Core.Standards;
 using RevitGeoSuite.FloorPlanExport.Core.StarterKit;
 using RevitGeoSuite.FloorPlanExport.Export;
+using RevitGeoSuite.FloorPlanExport.GisTools;
 using RevitGeoSuite.RevitInterop;
 using RevitGeoSuite.RevitInterop.Storage;
 
@@ -755,7 +756,6 @@ public static class ManifestDumper
             }
 
             ScheduleDefinition def = schedule.Definition;
-            Dictionary<ScheduleFieldId, string> sharedFieldNamesById = new();
             List<string> fields = new();
             int fieldCount = def.GetFieldCount();
             for (int i = 0; i < fieldCount; i++)
@@ -768,24 +768,15 @@ public static class ManifestDumper
                     if (paramName.Length > 0)
                     {
                         fields.Add(paramName);
-                        sharedFieldNamesById[field.FieldId] = paramName;
                     }
                 }
             }
 
-            List<ManifestFilterRuleEntry> filters = new();
-            int filterCount = def.GetFilterCount();
-            for (int i = 0; i < filterCount; i++)
-            {
-                ScheduleFilter sf = def.GetFilter(i);
-                if (!sharedFieldNamesById.TryGetValue(sf.FieldId, out string? paramName) || paramName is null)
-                {
-                    continue;
-                }
-
-                (string op, string val) = MapScheduleFilter(sf);
-                filters.Add(new ManifestFilterRuleEntry(paramName, op, val));
-            }
+            // Every filter, including ones on built-in fields such as Level, so the comparer sees a
+            // template whose exception schedule carries an extra filter.
+            List<ManifestFilterRuleEntry> filters = RevitScheduleFilters.Read(doc, def)
+                .Select(rule => new ManifestFilterRuleEntry(rule.Parameter, rule.Operator, rule.Value))
+                .ToList();
 
             bool hasGisKindFilter = filters.Any(r =>
                 string.Equals(r.Parameter, GisSharedParameters.GisKind, StringComparison.Ordinal) &&
@@ -804,29 +795,11 @@ public static class ManifestDumper
                 isException,
                 fields,
                 hasGisKindFilter,
-                filters));
+                filters,
+                isKeySchedule: def.IsKeySchedule));
         }
 
         return entries;
-    }
-
-    private static (string Op, string Value) MapScheduleFilter(ScheduleFilter sf)
-    {
-        switch (sf.FilterType)
-        {
-            case ScheduleFilterType.HasNoValue:
-                return ("isEmpty", string.Empty);
-            case ScheduleFilterType.HasValue:
-                return ("hasValue", string.Empty);
-            case ScheduleFilterType.Equal:
-                return ("equals", sf.IsStringValue ? sf.GetStringValue() ?? string.Empty : string.Empty);
-            case ScheduleFilterType.NotEqual:
-                return ("notEquals", sf.IsStringValue ? sf.GetStringValue() ?? string.Empty : string.Empty);
-            case ScheduleFilterType.Contains:
-                return ("contains", sf.IsStringValue ? sf.GetStringValue() ?? string.Empty : string.Empty);
-            default:
-                return (sf.FilterType.ToString(), string.Empty);
-        }
     }
 
     private static List<ManifestLineStyleEntry> InspectLineStyles(Document doc)

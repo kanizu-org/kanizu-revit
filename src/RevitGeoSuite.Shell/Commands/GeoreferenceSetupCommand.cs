@@ -9,6 +9,8 @@ namespace RevitGeoSuite.Shell.Commands;
 [Transaction(TransactionMode.Manual)]
 public sealed class GeoreferenceSetupCommand : IExternalCommand
 {
+    public const string Route = "/georeference";
+
     public Result Execute(ExternalCommandData commandData, ref string message, ElementSet elements)
     {
         try
@@ -18,7 +20,7 @@ public sealed class GeoreferenceSetupCommand : IExternalCommand
 
             var options = new WebShellOptions
             {
-                InitialRoute = "/georeference",
+                InitialRoute = Route,
                 TitleKey = "GeoreferenceSetup",
                 OwnerHandle = mainWindowHandle,
                 Handlers = Array.Empty<IRpcHandler>(),
@@ -27,7 +29,7 @@ public sealed class GeoreferenceSetupCommand : IExternalCommand
 
             var window = WebShellWindowManager.Instance.GetOrCreateWindow(options);
 
-            window.NavigateTo("/georeference");
+            window.NavigateTo(Route);
             window.Show();
             window.Activate();
 

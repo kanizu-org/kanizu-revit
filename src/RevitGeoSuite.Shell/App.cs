@@ -1,15 +1,11 @@
 using System;
 using System.Diagnostics;
-using System.Linq;
 using Autodesk.Revit.DB.Events;
 using Autodesk.Revit.UI;
 using Autodesk.Revit.UI.Events;
-using RevitGeoSuite.Core.Modules;
 using RevitGeoSuite.Core.Text;
-using RevitGeoSuite.FloorPlanExport.Core.Handover;
 using RevitGeoSuite.FloorPlanExport.Core.StarterKit;
 using RevitGeoSuite.FloorPlanExport.StarterKit;
-using RevitGeoSuite.Shell.Commands;
 using RevitGeoSuite.Shell.Standards;
 using RevitGeoSuite.Shell.Updates;
 
@@ -35,9 +31,8 @@ public sealed class App : IExternalApplication
         HostJobLifetime.Instance.Attach(application);
 
         EnsureRibbonTab(application);
-        PushButton? standardButton = AddWebShellButtons(application);
-        GisStandardNotifier.Instance.Attach(application, standardButton);
-        AddUpdateButton(application);
+        KanizuRibbon.Instance.Attach(application);
+        GisStandardNotifier.Instance.Attach(application, KanizuRibbon.Instance.CheckButton);
 
         string? starterKitConfigPath = StarterKitBuildStartupSupport.ResolveAutoRunConfigPath(
             Environment.GetEnvironmentVariable(StarterKitBuildConfig.DefaultConfigEnvironmentVariable),
@@ -58,6 +53,7 @@ public sealed class App : IExternalApplication
         application.ControlledApplication.ApplicationInitialized -= OnStarterKitBuildApplicationInitialized;
         application.Idling -= OnPendingStarterKitExitIdling;
         GisStandardNotifier.Instance.Detach(application);
+        KanizuRibbon.Instance.Detach(application);
         ProjectObserver.Instance.Detach();
         SelfUpdater.Instance.Detach(application);
         WebShellWindowManager.Instance.Shutdown();
@@ -260,150 +256,6 @@ public sealed class App : IExternalApplication
             Trace.WriteLine($"Failed to write Starter Kit build error summary: {writeEx}");
             return false;
         }
-    }
-
-    // Adds the web-shell entry points to a single panel: Georeference, Import, Export and Send to
-    // Kanizu, then the GIS standard button last, because its label shows the model's state. Each
-    // opens the shared WebView2 shell on its route; icons are the sidebar's Lucide glyphs.
-    // Returns the GIS standard button, whose label shows the active model's state.
-    private static PushButton? AddWebShellButtons(UIControlledApplication application)
-    {
-        try
-        {
-            RibbonPanel panel = GetOrCreatePanel(application, "Kanizu Revit");
-
-            // Separators between the three large buttons give a little horizontal breathing
-            // room (Revit has no per-button margin API) while keeping the single "Kanizu Revit"
-            // panel label.
-            panel.AddItem(CreateButton(
-                "NewKanizuProject",
-                NewKanizuProjectStrings.RibbonButtonLabel,
-                typeof(NewKanizuProjectCommand),
-                RibbonIconKind.WebNewProject,
-                NewKanizuProjectStrings.RibbonTooltip,
-                typeof(ZeroDocumentCommandAvailability)));
-
-            panel.AddItem(CreateButton(
-                "SyncFromKanizuBootstrap",
-                "Sync from\nKanizu",
-                typeof(SyncFromKanizuBootstrapCommand),
-                RibbonIconKind.WebBootstrapSync,
-                "Create or re-sync a full station project from a Kanizu kanizu-bootstrap.json bundle (coordinates, levels, Site Map DXF, per-floor 2D GDB DXFs, 3D context buildings, and native 3D elements)",
-                typeof(ShellZeroDocumentCommandAvailability)));
-
-            panel.AddSeparator();
-
-            panel.AddItem(CreateButton(
-                "GeoreferenceSetup",
-                "Georeference",
-                typeof(GeoreferenceSetupCommand),
-                RibbonIconKind.WebGeoreference,
-                "Open the georeference workflow"));
-
-            panel.AddSeparator();
-
-            panel.AddItem(CreateButton(
-                "PlateauImportNew",
-                "Import",
-                typeof(ImportCommand),
-                RibbonIconKind.WebImport,
-                "Open the PLATEAU import workflow"));
-
-            panel.AddSeparator();
-
-            panel.AddItem(CreateButton(
-                "ExportNew",
-                "Export",
-                typeof(ExportCommand),
-                RibbonIconKind.WebExport,
-                "Open the export workflow"));
-
-            panel.AddItem(CreateButton(
-                "SendToKanizu",
-                "Send to\nKanizu",
-                typeof(SendToKanizuCommand),
-                RibbonIconKind.WebSend,
-                "Audit the model and write its GIS package to the station folder for Kanizu, without 3D Tiles"));
-
-            panel.AddItem(CreateButton(
-                "ContractorHandoverCheck",
-                ContractorHandoverStrings.RibbonButtonLabel,
-                typeof(ContractorHandoverCheckCommand),
-                RibbonIconKind.WebHandoverCheck,
-                ContractorHandoverStrings.RibbonTooltip));
-
-            panel.AddSeparator();
-
-            return panel.AddItem(CreateButton(
-                "GisStandard",
-                "GIS standard",
-                typeof(GisStandardCommand),
-                RibbonIconKind.Default,
-                "Where the active model stands against the Kanizu GIS standard")) as PushButton;
-        }
-        catch (Exception ex)
-        {
-            Trace.WriteLine($"Failed to add web shell buttons: {ex}");
-            return null;
-        }
-    }
-
-    private static void AddUpdateButton(UIControlledApplication application)
-    {
-        try
-        {
-            RibbonPanel panel = GetOrCreatePanel(application, "Kanizu Revit");
-            panel.AddSeparator();
-            panel.AddItem(CreateButton(
-                "CheckForUpdates",
-                "Check for\nupdates",
-                typeof(CheckForUpdatesCommand),
-                RibbonIconKind.WebUpdate,
-                "Look for a newer Kanizu Revit on GitHub. Nothing is installed without your OK.",
-                typeof(AlwaysAvailable)));
-        }
-        catch (Exception ex)
-        {
-            Trace.WriteLine($"Failed to add the Check for updates button: {ex}");
-        }
-    }
-
-    private static PushButtonData CreateButton(
-        string commandId,
-        string buttonText,
-        Type commandType,
-        RibbonIconKind iconKind,
-        string toolTip,
-        Type? availabilityType = null)
-    {
-        RibbonAvailabilityGuard.ValidateAssembly(commandId, commandType, availabilityType);
-
-        PushButtonData data = new PushButtonData(
-            commandId,
-            buttonText,
-            commandType.Assembly.Location,
-            commandType.FullName)
-        {
-            ToolTip = toolTip,
-            Image = RibbonIconFactory.CreateSmall(iconKind),
-            LargeImage = RibbonIconFactory.CreateLarge(iconKind)
-        };
-
-        if (availabilityType != null)
-        {
-            data.AvailabilityClassName = availabilityType.FullName;
-        }
-
-        return data;
-    }
-
-    private static RibbonPanel GetOrCreatePanel(UIControlledApplication application, string panelName)
-    {
-        RibbonPanel? existing = application
-            .GetRibbonPanels(TabName)
-            .FirstOrDefault(panel => panel.Name == panelName);
-
-        return existing ?? application.CreateRibbonPanel(TabName, panelName);
     }
 
     private static void EnsureRibbonTab(UIControlledApplication application)

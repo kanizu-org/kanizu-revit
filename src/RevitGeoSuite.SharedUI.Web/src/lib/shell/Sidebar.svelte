@@ -2,16 +2,16 @@
   import { t } from '$lib/i18n'
   import { Icon } from '$lib/kit'
   import { narrow } from './layout'
-  import { NAV, entryFor, format, type NavEntry } from './nav'
+  import { NAV, entryFor, format, settingsOpen, type NavEntry } from './nav'
   import { marksFor, problems, readiness } from './readiness'
   import { workflow } from './workflow'
   import SettingsDialog from './SettingsDialog.svelte'
 
   // Kanizu's setup-flow sidebar: 200 px of labelled groups on the frame, with the active route's
-  // steps under its entry. Below 1100 px it folds to a 48 px icon rail with tooltips.
+  // steps under its entry. The groups are the ribbon's panels and the entries its large buttons; a
+  // smaller page sits indented under its job. Below 1100 px it folds to a 48 px icon rail with tooltips.
   let { currentRoute }: { currentRoute: string } = $props()
 
-  let settingsOpen = $state(false)
   const active = $derived(entryFor(currentRoute))
 
   // Marks come from readiness: a red count where errors are fixed, an amber dot for warnings, a
@@ -55,7 +55,9 @@
             aria-label={$narrow ? (mark ? `${label} · ${mark.label}` : label) : undefined}
             class="relative flex items-center gap-2 rounded-control text-left text-body transition-colors {$narrow
               ? 'h-9 w-9 justify-center'
-              : 'h-7 px-2'} {isActive
+              : entry.under
+                ? 'h-7 pl-6 pr-2'
+                : 'h-7 px-2'} {isActive
               ? 'bg-card font-medium text-foreground shadow-[0_0_0_1px_hsl(var(--border))]'
               : 'text-muted-foreground hover:bg-foreground/5 hover:text-foreground'}"
             onclick={() => navigate(entry.route)}
@@ -115,16 +117,17 @@
 
   <button
     type="button"
+    aria-haspopup="dialog"
     title={$narrow ? $t('Nav.Settings', 'Settings') : undefined}
     aria-label={$narrow ? $t('Nav.Settings', 'Settings') : undefined}
     class="mt-2 flex items-center gap-2 rounded-control text-body text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground {$narrow
       ? 'h-9 w-9 justify-center'
       : 'h-7 px-2'}"
-    onclick={() => (settingsOpen = true)}
+    onclick={() => settingsOpen.set(true)}
   >
     <Icon name="settings" size={16} />
     {#if !$narrow}<span>{$t('Nav.Settings', 'Settings')}</span>{/if}
   </button>
 </nav>
 
-<SettingsDialog bind:open={settingsOpen} />
+<SettingsDialog bind:open={$settingsOpen} />

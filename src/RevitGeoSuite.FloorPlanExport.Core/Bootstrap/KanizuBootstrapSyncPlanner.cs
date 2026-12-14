@@ -5,6 +5,8 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using RevitGeoSuite.Core.Coordinates;
+using RevitGeoSuite.FloorPlanExport.Core.GisTools;
+using RevitGeoSuite.FloorPlanExport.Core.Standards;
 using RevitGeoSuite.FloorPlanExport.Core.StarterKit;
 
 namespace RevitGeoSuite.FloorPlanExport.Core.Bootstrap;
@@ -299,12 +301,22 @@ public static class KanizuBootstrapSyncPlanner
         bool succeeded,
         string? mintedModelId,
         ProjectInitializationReadinessSummary? postInitReadiness,
-        IEnumerable<string>? warnings = null)
+        IEnumerable<string>? warnings = null,
+        ResolvedTemplateSeed? resolvedTemplateSeed = null)
     {
         List<string> failures = new();
-        if (!documentCreated)
+        // A project that failed initialization is closed by the bootstrapper, so a missing document is a
+        // failure of its own only when initialization reported success.
+        if (!documentCreated && succeeded)
         {
             failures.Add("StarterKit did not return a Revit document.");
+        }
+
+        if (resolvedTemplateSeed is not null && !resolvedTemplateSeed.IsStarterKit)
+        {
+            failures.Add(
+                $"Resolved template seed is not a verified Kanizu Starter Kit: {resolvedTemplateSeed.DescribeEn()}"
+                + (string.IsNullOrWhiteSpace(resolvedTemplateSeed.Path) ? "." : $" (path='{resolvedTemplateSeed.Path}')."));
         }
 
         if (!succeeded)
@@ -331,14 +343,196 @@ public static class KanizuBootstrapSyncPlanner
 
         if (failures.Count > 0)
         {
+            string seedPrefix = resolvedTemplateSeed is not null
+                ? $"Template seed: {resolvedTemplateSeed.DescribeEn()}. "
+                : string.Empty;
             string warnSuffix = warnings is not null
                 ? string.Join(" | ", warnings.Where(w => !string.IsNullOrWhiteSpace(w)).Take(3))
                 : string.Empty;
-            string detail = string.Join(" ", failures)
+            string detail = seedPrefix + string.Join(" ", failures)
                 + (string.IsNullOrWhiteSpace(warnSuffix) ? string.Empty : $" Warnings: {warnSuffix}");
             throw new KanizuBootstrapPreflightException(
                 "BS-STARTER-INIT",
                 $"Kanizu StarterKit project initialization failed; refusing to fall back to raw NewProjectDocument: {detail}");
+        }
+    }
+
+    /// <summary>
+    /// Verifies post-sync template readiness on a newly created project before <c>TransactionGroup.Assimilate()</c>:
+    /// checks all 19 frozen shared-parameter bindings by GUID, strict GUID readback of Project Information
+    /// (<c>gis_model_role</c>, <c>gis_kit_version</c>, <c>gis_standard_version</c>), expected required Starter Kit
+    /// families loaded, and real non-template FloorPlan <c>GIS_*</c> export views with the canonical
+    /// <c>GIS Export</c> view template on every bound/required level.
+    /// </summary>
+    public static void VerifyFinalCreatedProjectReadiness(
+        IReadOnlyList<BootstrapLevelSyncItem> plannedLevels,
+        IReadOnlyList<PersistedBootstrapLevelBinding> persistedBindings,
+        IReadOnlyList<BoundParameterInfo> boundParameters,
+        ObservedProjectInfoGuidReadback? projectInfoReadback,
+        IReadOnlyList<string> loadedFamilyNames,
+        IReadOnlyList<ObservedGisExportViewInfo> observedExportViews,
+        GisToolStandard? standard = null,
+        StarterKitSpec? kitSpec = null)
+    {
+        if (plannedLevels is null)
+        {
+            throw new ArgumentNullException(nameof(plannedLevels));
+        }
+
+        if (persistedBindings is null)
+        {
+            throw new ArgumentNullException(nameof(persistedBindings));
+        }
+
+        if (boundParameters is null)
+        {
+            throw new ArgumentNullException(nameof(boundParameters));
+        }
+
+        if (loadedFamilyNames is null)
+        {
+            throw new ArgumentNullException(nameof(loadedFamilyNames));
+        }
+
+        if (observedExportViews is null)
+        {
+            throw new ArgumentNullException(nameof(observedExportViews));
+        }
+
+        GisToolStandard effectiveStandard = standard ?? GisToolStandard.LoadEmbedded();
+        List<string> errors = new();
+
+        // 1. All 19 frozen shared-parameter bindings by exact GUID, binding kind, and categories
+        Dictionary<string, BoundParameterInfo> boundByName = new(StringComparer.Ordinal);
+        foreach (BoundParameterInfo bp in boundParameters)
+        {
+            if (bp != null && !string.IsNullOrWhiteSpace(bp.Name) && !boundByName.ContainsKey(bp.Name))
+            {
+                boundByName[bp.Name] = bp;
+            }
+        }
+
+        List<string> paramIssues = new();
+        foreach (GisParameterDefinition def in effectiveStandard.Parameters)
+        {
+            if (!boundByName.TryGetValue(def.Name, out BoundParameterInfo? bound))
+            {
+                paramIssues.Add($"{def.Name} (missing)");
+                continue;
+            }
+
+            if (bound.Guid != def.Guid)
+            {
+                paramIssues.Add($"{def.Name} (GUID mismatch: expected {def.Guid:D}, actual {(bound.Guid.HasValue ? bound.Guid.Value.ToString("D") : "none")})");
+            }
+
+            if (bound.Binding != def.Binding)
+            {
+                paramIssues.Add($"{def.Name} (binding mismatch: expected {def.Binding}, actual {bound.Binding})");
+            }
+
+            if (def.Categories.Except(bound.Categories, StringComparer.Ordinal).Any())
+            {
+                paramIssues.Add($"{def.Name} (missing categories)");
+            }
+        }
+
+        if (paramIssues.Count > 0)
+        {
+            errors.Add($"Shared parameter GUID bindings failed: {string.Join(", ", paramIssues)}.");
+        }
+
+        // 2. Project Information strict GUID readback
+        if (projectInfoReadback is null)
+        {
+            errors.Add("Project Information strict GUID readback was not collected.");
+        }
+        else
+        {
+            if (!projectInfoReadback.HasModelRoleByGuid
+                || !string.Equals(
+                    ShowcaseExportGuard.NormalizeModelRole(projectInfoReadback.ModelRole),
+                    ShowcaseExportGuard.AuthoringModelRole,
+                    StringComparison.Ordinal))
+            {
+                errors.Add($"Project Information gis_model_role GUID readback failed (found='{projectInfoReadback.ModelRole}', byGuid={projectInfoReadback.HasModelRoleByGuid}).");
+            }
+
+            if (!projectInfoReadback.HasKitVersionByGuid || string.IsNullOrWhiteSpace(projectInfoReadback.KitVersion))
+            {
+                errors.Add($"Project Information gis_kit_version GUID readback failed (found='{projectInfoReadback.KitVersion}', byGuid={projectInfoReadback.HasKitVersionByGuid}).");
+            }
+
+            if (!projectInfoReadback.HasStandardVersionByGuid
+                || !int.TryParse((projectInfoReadback.StandardVersion ?? string.Empty).Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int stdVer)
+                || stdVer < 3)
+            {
+                errors.Add($"Project Information gis_standard_version GUID readback failed (found='{projectInfoReadback.StandardVersion}', byGuid={projectInfoReadback.HasStandardVersionByGuid}).");
+            }
+        }
+
+        // 3. Expected required Starter Kit families loaded
+        IReadOnlyList<string> expectedFamilies = TemplateSeedResolver.GetExpectedRequiredFamilyNames(kitSpec);
+        HashSet<string> loadedSet = new(
+            loadedFamilyNames.Where(n => !string.IsNullOrWhiteSpace(n)).Select(n => n.Trim()),
+            StringComparer.OrdinalIgnoreCase);
+        List<string> missingFamilies = expectedFamilies.Where(f => !loadedSet.Contains(f)).ToList();
+        if (missingFamilies.Count > 0)
+        {
+            errors.Add($"Missing {missingFamilies.Count}/{expectedFamilies.Count} required Starter Kit family(ies): {string.Join(", ", missingFamilies)}.");
+        }
+
+        // 4. Real non-template FloorPlan GIS_* export views with canonical GIS Export template on every bound level
+        Dictionary<string, long> levelElementIdByManifestId = new(StringComparer.OrdinalIgnoreCase);
+        foreach (PersistedBootstrapLevelBinding binding in persistedBindings)
+        {
+            if (!string.IsNullOrWhiteSpace(binding.ManifestLevelId) && binding.RevitLevelElementId > 0)
+            {
+                levelElementIdByManifestId[binding.ManifestLevelId.Trim()] = binding.RevitLevelElementId;
+            }
+        }
+
+        List<ObservedGisExportViewInfo> realGisFloorPlans = observedExportViews
+            .Where(v => v != null && !v.IsTemplate && v.IsFloorPlan && v.ViewName.StartsWith(GisModelFile.GisViewPrefix, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+        List<string> missingViews = new();
+        List<string> untemplatedViews = new();
+        foreach (BootstrapLevelSyncItem level in plannedLevels)
+        {
+            bool hasBoundId = levelElementIdByManifestId.TryGetValue(level.LevelId.Trim(), out long levelElemId);
+            List<ObservedGisExportViewInfo> matching = realGisFloorPlans
+                .Where(v =>
+                    v.GenLevelElementId.HasValue
+                    && (hasBoundId
+                        ? v.GenLevelElementId.Value == levelElemId
+                        : string.Equals(v.GenLevelName, level.Name, StringComparison.OrdinalIgnoreCase)))
+                .ToList();
+
+            if (matching.Count == 0)
+            {
+                missingViews.Add(level.Name);
+            }
+            else if (!matching.Any(v => NewKanizuProjectPlanner.IsCanonicalExportViewTemplateName(v.AppliedViewTemplateName)))
+            {
+                untemplatedViews.Add($"{level.Name} ({string.Join(", ", matching.Select(m => m.ViewName))})");
+            }
+        }
+
+        if (missingViews.Count > 0)
+        {
+            errors.Add($"Missing real non-template GIS_* FloorPlan export view on required level(s): {string.Join(", ", missingViews)}.");
+        }
+
+        if (untemplatedViews.Count > 0)
+        {
+            errors.Add($"GIS_* export view(s) missing canonical '{TemplateStandardDefinitions.ExportPlanViewTemplateName}' view template on level(s): {string.Join(", ", untemplatedViews)}.");
+        }
+
+        if (errors.Count > 0)
+        {
+            throw new InvalidOperationException(
+                "Final state verification failed (created project template readiness): " + string.Join(" ", errors));
         }
     }
 
@@ -666,7 +860,8 @@ public static class KanizuBootstrapSyncPlanner
     /// Plans a sync against an existing document exactly as the coordinator executes it: v2 level
     /// <c>sync.adopts</c> from handover preflight are merged into <paramref name="existingState"/>, and the plan
     /// options are the coordinator's. The RPC review and the execution both call this, so the reviewed level
-    /// actions are the executed ones.
+    /// actions are the executed ones. A project created from a template passes the <paramref name="openedTemplateSeed"/>
+    /// Revit opened and the Starter Kit bootstrapper inspected; the plan reports that seed instead of guessing from its file name.
     /// </summary>
     public static KanizuBootstrapSyncPlan PlanAgainstDocument(
         LoadedKanizuBootstrap loaded,
@@ -674,7 +869,7 @@ public static class KanizuBootstrapSyncPlanner
         KanizuBootstrapExistingDocumentState existingState,
         KanizuBootstrapHandoverPreflightResult preflightHandovers,
         bool createdFromTemplate = false,
-        string? resolvedTemplatePath = null)
+        ResolvedTemplateSeed? openedTemplateSeed = null)
     {
         if (options is null)
         {
@@ -699,7 +894,7 @@ public static class KanizuBootstrapSyncPlanner
         KanizuBootstrapSyncOptions planOptions = new()
         {
             Mode = createdFromTemplate ? KanizuBootstrapSyncMode.CreateNewProject : KanizuBootstrapSyncMode.SyncIntoOpenDocument,
-            ExplicitTemplatePath = resolvedTemplatePath ?? options.ExplicitTemplatePath,
+            ExplicitTemplatePath = openedTemplateSeed?.Path ?? options.ExplicitTemplatePath,
             ProjectTemplatesDirectory = options.ProjectTemplatesDirectory,
             PreferJapaneseTemplates = options.PreferJapaneseTemplates,
             DxfOutputDirectory = options.DxfOutputDirectory,
@@ -716,7 +911,7 @@ public static class KanizuBootstrapSyncPlanner
             ContextBuildingsOptions = options.ContextBuildingsOptions ?? new ContextBuildingsPlanOptions(),
         };
 
-        return Plan(loaded, planOptions, existingState);
+        return Plan(loaded, planOptions, existingState, openedTemplateSeed: openedTemplateSeed);
     }
 
     /// <summary>
@@ -730,7 +925,8 @@ public static class KanizuBootstrapSyncPlanner
         LoadedKanizuBootstrap loaded,
         KanizuBootstrapSyncOptions? options = null,
         KanizuBootstrapExistingDocumentState? existingDocument = null,
-        string? siteMapGeoJsonContentOverride = null)
+        string? siteMapGeoJsonContentOverride = null,
+        ResolvedTemplateSeed? openedTemplateSeed = null)
     {
         if (loaded is null)
         {
@@ -765,7 +961,7 @@ public static class KanizuBootstrapSyncPlanner
         warnings.AddRange(coordWarnings);
 
         // Step 1: Template resolution
-        BootstrapTemplatePlan templatePlan = PlanTemplate(effectiveOptions, warnings);
+        BootstrapTemplatePlan templatePlan = PlanTemplate(effectiveOptions, openedTemplateSeed, warnings);
 
         // Step 4: Site Map DXF plan (ImportPlacement.Shared, ThisViewOnly = false)
         List<string> legacyFilesForCleanup = new();
@@ -2130,6 +2326,7 @@ public static class KanizuBootstrapSyncPlanner
 
     private static BootstrapTemplatePlan PlanTemplate(
         KanizuBootstrapSyncOptions options,
+        ResolvedTemplateSeed? openedTemplateSeed,
         List<string> warnings)
     {
         if (options.Mode == KanizuBootstrapSyncMode.SyncIntoOpenDocument)
@@ -2138,11 +2335,34 @@ public static class KanizuBootstrapSyncPlanner
             {
                 Action = BootstrapTemplateAction.UseExistingDocument,
                 ResolvedTemplatePath = null,
+                SeedKind = TemplateSeedKind.OpenDocument,
+                ResolutionSource = TemplateSeedResolutionSource.None,
+                SaveAsRvtPath = options.SaveAsRvtPath,
+            };
+        }
+
+        if (openedTemplateSeed is not null)
+        {
+            // Inspecting the opened seed outranks its file name: a Starter Kit may be saved under any name,
+            // and a file named KanizuStationStarter.rte may lack the kit stamp or a required family.
+            if (!openedTemplateSeed.IsStarterKit)
+            {
+                warnings.Add(
+                    $"Opened {openedTemplateSeed.DescribeEn()}; create-from-bundle requires a verified Kanizu Starter Kit template.");
+            }
+
+            return new BootstrapTemplatePlan
+            {
+                Action = BootstrapTemplateAction.CreateFromTemplate,
+                ResolvedTemplatePath = openedTemplateSeed.Path,
+                SeedKind = openedTemplateSeed.Kind,
+                ResolutionSource = openedTemplateSeed.Source,
                 SaveAsRvtPath = options.SaveAsRvtPath,
             };
         }
 
         string? resolvedPath = null;
+        TemplateSeedResolutionSource source = TemplateSeedResolutionSource.None;
         if (!string.IsNullOrWhiteSpace(options.ExplicitTemplatePath)
             || !string.IsNullOrWhiteSpace(options.ProjectTemplatesDirectory))
         {
@@ -2150,16 +2370,23 @@ public static class KanizuBootstrapSyncPlanner
                 options.ProjectTemplatesDirectory,
                 options.ExplicitTemplatePath,
                 options.PreferJapaneseTemplates);
+            source = !string.IsNullOrWhiteSpace(options.ExplicitTemplatePath)
+                ? TemplateSeedResolutionSource.ExplicitPath
+                : TemplateSeedResolutionSource.ConfiguredTemplatesDirectory;
+
+            warnings.Add(ResolvedTemplateSeed.DescribePendingInspection(resolvedPath));
         }
         else
         {
-            warnings.Add("No explicit .rte template path or templates directory was supplied; Revit runtime will resolve the StarterKit template.");
+            warnings.Add("No explicit .rte template path or templates directory was supplied; Revit runtime will resolve and verify the StarterKit template seed.");
         }
 
         return new BootstrapTemplatePlan
         {
             Action = BootstrapTemplateAction.CreateFromTemplate,
             ResolvedTemplatePath = resolvedPath,
+            SeedKind = TemplateSeedKind.Unknown,
+            ResolutionSource = source,
             SaveAsRvtPath = options.SaveAsRvtPath,
         };
     }

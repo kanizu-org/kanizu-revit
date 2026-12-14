@@ -415,12 +415,48 @@ public sealed class T9NewKanizuProjectTests
             .Select((l, idx) => new ExistingLevelIdentityEntry(idx + 1000, l.Name, l.LevelId, l.Ordinal, l.ShortName, l.ElevationMeters))
             .ToList();
 
+        IReadOnlyList<string> requiredFamilies = TemplateSeedResolver.GetExpectedRequiredFamilyNames(spec);
+        PostInitVerificationSnapshot verification = new()
+        {
+            TemplateSeed = new ResolvedTemplateSeed(
+                "KanizuStationStarter.rte",
+                TemplateSeedKind.StarterKit,
+                TemplateSeedResolutionSource.ExplicitPath,
+                seedKitVersion: plan.KitVersion,
+                preloadedStarterKitFamilyCount: requiredFamilies.Count,
+                expectedStarterKitFamilyCount: requiredFamilies.Count),
+            ProjectInfo = new ObservedProjectInfoGuidReadback
+            {
+                HasModelRoleByGuid = true,
+                ModelRole = plan.ModelRole,
+                HasKitVersionByGuid = true,
+                KitVersion = plan.KitVersion,
+                HasStandardVersionByGuid = true,
+                StandardVersion = plan.GisStandardVersion.ToString(),
+            },
+            LoadedFamilyNames = requiredFamilies.ToList(),
+            ExportViews = plan.Levels
+                .Select((l, idx) => new ObservedGisExportViewInfo(
+                    3000 + idx,
+                    l.ExportPlanViewName,
+                    1000 + idx,
+                    l.Name,
+                    isFloorPlan: true,
+                    isTemplate: false,
+                    appliedViewTemplateName: TemplateStandardDefinitions.ExportPlanViewTemplateName))
+                .ToList(),
+            ExpectedRequiredFamilyNames = requiredFamilies,
+            RequireStrictGuidBindings = true,
+        };
+
         ProjectInitializationReadinessSummary postInit = NewKanizuProjectPlanner.EvaluatePostInitReadiness(
             plan,
             snapshot,
             actualLevels,
             plan.KitVersion,
-            standard);
+            standard,
+            verification,
+            spec);
 
         Assert.True(postInit.IsReady);
         Assert.Equal(0, postInit.FailCount);
@@ -435,7 +471,9 @@ public sealed class T9NewKanizuProjectTests
             snapshot,
             actualLevels,
             plan.KitVersion,
-            standard);
+            standard,
+            verification,
+            spec);
         Assert.False(failedGuard.IsReady);
         Assert.Contains(failedGuard.Items, i => i.Code == "T9-POST-VIEWGUARD" && i.Status == ProjectInitializationCheckStatus.Fail);
     }

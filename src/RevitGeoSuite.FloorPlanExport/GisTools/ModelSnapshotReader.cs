@@ -153,7 +153,7 @@ public static class ModelSnapshotReader
     /// <summary>A text parameter's value, trimmed; empty when the parameter is missing or not text.</summary>
     public static string ReadText(Element? element, string name)
     {
-        Parameter? parameter = element?.LookupParameter(name);
+        Parameter? parameter = FindByName(element, name);
         return parameter is { StorageType: StorageType.String } ? GisToolStandard.Normalize(parameter.AsString()) : string.Empty;
     }
 
@@ -163,7 +163,7 @@ public static class ModelSnapshotReader
     /// </summary>
     public static int? ReadInteger(Element? element, string name)
     {
-        Parameter? parameter = element?.LookupParameter(name);
+        Parameter? parameter = FindByName(element, name);
         if (parameter == null || !parameter.HasValue)
         {
             return null;
@@ -176,6 +176,12 @@ public static class ModelSnapshotReader
 
         return parameter.StorageType == StorageType.String ? GisToolStandard.ParseWholeNumber(parameter.AsString()) : null;
     }
+
+    /// <summary>
+    /// The parameter a snapshot reads and a Parameters cell shows and writes: the one Revit finds by name, whatever
+    /// its GUID. Readiness checks that need the frozen GUID read it themselves.
+    /// </summary>
+    internal static Parameter? FindByName(Element? element, string name) => element?.LookupParameter(name);
 
     private static Dictionary<string, string> ParameterRow(Document document, Element element, string kind)
     {

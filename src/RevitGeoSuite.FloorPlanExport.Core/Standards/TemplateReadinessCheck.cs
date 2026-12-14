@@ -400,16 +400,15 @@ public sealed class ReadinessCheckGroup
 
 public sealed class ProjectReadinessReport
 {
-    private static readonly string[] MandatoryProjectItems =
+    private static readonly string[] MandatoryProjectItems = new[]
     {
         "standard-version", "shared-parameters",
         "gis-materials", "standard-floor-types", "circulation-families", "door-families",
-        "qa-schedule-floors", "qa-schedule-circulation", "qa-schedule-doors",
         "view-template-export-plan", "view-template-hide-filter",
         "project-crs", "model-ids", "level-metadata",
         ShowcaseReadinessEvaluator.FederationItemId,
         ShowcaseReadinessEvaluator.ElementsItemId,
-    };
+    }.Concat(TemplateStandardDefinitions.QaSchedules.Select(schedule => schedule.Id)).ToArray();
 
     public ProjectReadinessReport(
         ReadinessMode mode,
@@ -1490,7 +1489,16 @@ public static class ProjectReadinessEvaluator
         {
             if (pendingById.TryGetValue(definition.Id, out QaSchedulePlanStep? step))
             {
-                if (step.CategoryMismatch)
+                if (step.HasTypeConflict)
+                {
+                    items.Add(new ReadinessCheckItem(
+                        definition.Id,
+                        definition.Name,
+                        ReadinessCheckStatus.Fail,
+                        TemplateStandardDefinitions.TypeConflictGuidance(definition.Name, step.TypeConflict),
+                        ReadinessActionKind.None));
+                }
+                else if (step.CategoryMismatch)
                 {
                     string actual = TemplateStandardDefinitions.CategoryLabel(step.ActualCategoryName);
                     string expected = TemplateStandardDefinitions.CategoryLabel(definition.CategoryName);
@@ -1503,15 +1511,47 @@ public static class ProjectReadinessEvaluator
                 }
                 else
                 {
-                    string detail = step.CreateSchedule
-                        ? $"QA schedule '{definition.Name}' is missing. Run Prepare Template to create it with {string.Join(", ", definition.RequiredFields)}."
-                        : $"QA schedule '{definition.Name}' is missing required field(s): {string.Join(", ", step.MissingFields)}. Run Prepare Template to update it.";
+                    string detail;
+                    if (step.CreateSchedule)
+                    {
+                        detail = $"QA schedule '{definition.Name}' is missing. Run Prepare Template to create it with {string.Join(", ", definition.RequiredFields)}.";
+                    }
+                    else
+                    {
+                        List<string> problems = new();
+                        if (step.MissingFields.Count > 0)
+                        {
+                            problems.Add($"missing required field(s): {string.Join(", ", step.MissingFields)}");
+                        }
+
+                        if (step.MissingFilters.Count > 0)
+                        {
+                            problems.Add($"missing required filter(s): {string.Join(", ", step.MissingFilters.Select(f => f.DisplayLabel))}");
+                        }
+
+                        if (step.HasFilterConflict)
+                        {
+                            problems.Add($"filtered by {string.Join(", ", step.UnexpectedFilters.Select(f => f.DisplayLabel))}, which can hide failing elements so an empty schedule no longer means pass");
+                        }
+
+                        detail = $"QA schedule '{definition.Name}' is {string.Join("; ", problems)}.";
+                        if (step.HasFilterConflict)
+                        {
+                            detail += $" Prepare Template does not remove filters. Remove those filters from '{definition.Name}', or rename the schedule so Prepare Template can create the standard one";
+                            detail += step.IsActionable ? ", then run Prepare Template." : ".";
+                        }
+                        else
+                        {
+                            detail += " Run Prepare Template to update it.";
+                        }
+                    }
+
                     items.Add(new ReadinessCheckItem(
                         definition.Id,
                         definition.Name,
                         ReadinessCheckStatus.Fail,
                         detail,
-                        ReadinessActionKind.PrepareTemplate));
+                        step.IsActionable ? ReadinessActionKind.PrepareTemplate : ReadinessActionKind.None));
                 }
             }
             else

@@ -81,6 +81,12 @@ public static class TemplateStandardWriter
                 Dictionary<string, ElementId> sharedParamIds = SharedParameterIdsByName(document);
                 foreach (QaSchedulePlanStep step in templatePlan.Schedules)
                 {
+                    if (step.HasTypeConflict)
+                    {
+                        log.Add($"Skipped QA schedule {step.Definition.Name}: {TemplateStandardDefinitions.TypeConflictGuidance(step.Definition.Name, step.TypeConflict)}");
+                        continue;
+                    }
+
                     if (step.CategoryMismatch)
                     {
                         string actual = TemplateStandardDefinitions.CategoryLabel(step.ActualCategoryName);
@@ -89,7 +95,17 @@ public static class TemplateStandardWriter
                         continue;
                     }
 
-                    EnsureQaSchedule(document, step, sharedParamIds, log);
+                    if (step.HasFilterConflict)
+                    {
+                        log.Add($"Warning: QA schedule {step.Definition.Name} kept its filters: "
+                            + $"{string.Join(", ", step.UnexpectedFilters.Select(f => f.DisplayLabel))} can hide failing elements, so an empty schedule does not mean pass. "
+                            + "Remove those filters, or rename the schedule so Prepare Template can create the standard one.");
+                    }
+
+                    if (step.IsActionable)
+                    {
+                        EnsureQaSchedule(document, step, sharedParamIds, log);
+                    }
                 }
             }
 
@@ -105,7 +121,45 @@ public static class TemplateStandardWriter
         return log;
     }
 
+    /// <summary>
+    /// Creates or updates one QA schedule in a sub-transaction, so a schedule is either fully updated
+    /// or left as it was. Filters are only added, never removed or replaced.
+    /// </summary>
     private static void EnsureQaSchedule(
+        Document document,
+        QaSchedulePlanStep step,
+        IReadOnlyDictionary<string, ElementId> sharedParamIds,
+        List<string> log)
+    {
+        List<string> stepLog = new();
+        using SubTransaction subTransaction = new(document);
+        subTransaction.Start();
+        try
+        {
+            if (TryEnsureQaSchedule(document, step, sharedParamIds, stepLog))
+            {
+                subTransaction.Commit();
+            }
+            else
+            {
+                subTransaction.RollBack();
+            }
+
+            log.AddRange(stepLog);
+        }
+        catch (Autodesk.Revit.Exceptions.ApplicationException ex)
+        {
+            if (subTransaction.GetStatus() == TransactionStatus.Started)
+            {
+                subTransaction.RollBack();
+            }
+
+            log.Add($"Warning: QA schedule {step.Definition.Name} was left unchanged: Revit refused the update ({ex.Message}).");
+        }
+    }
+
+    /// <summary>Applies one schedule step. Returns false when the caller must roll the schedule back.</summary>
+    private static bool TryEnsureQaSchedule(
         Document document,
         QaSchedulePlanStep step,
         IReadOnlyDictionary<string, ElementId> sharedParamIds,
@@ -114,6 +168,14 @@ public static class TemplateStandardWriter
         ViewSchedule? schedule = step.ExistingScheduleId.HasValue
             ? document.GetElement(new ElementId(step.ExistingScheduleId.Value)) as ViewSchedule
             : FindScheduleByName(document, step.Definition.Name);
+
+        // The plan can be stale, or name a schedule found here by name: check the schedule type before
+        // any edit, so a key schedule or an unfilterable schedule is never partly changed.
+        if (schedule != null && RevitScheduleFilters.TypeConflict(schedule.Definition) is var conflict and not QaScheduleTypeConflict.None)
+        {
+            log.Add($"Skipped QA schedule {step.Definition.Name}: {TemplateStandardDefinitions.TypeConflictGuidance(step.Definition.Name, conflict)}");
+            return false;
+        }
 
         bool created = false;
         if (schedule is null)
@@ -134,6 +196,7 @@ public static class TemplateStandardWriter
         IList<SchedulableField> schedulable = definition.GetSchedulableFields();
         HashSet<long> existingParamIds = new();
         HashSet<Guid> existingSharedGuids = new();
+        Dictionary<Guid, ScheduleFieldId> fieldIdsBySharedGuid = new();
 
         int fieldCount = definition.GetFieldCount();
         for (int i = 0; i < fieldCount; i++)
@@ -145,6 +208,10 @@ public static class TemplateStandardWriter
                 if (document.GetElement(existingField.ParameterId) is SharedParameterElement shared)
                 {
                     existingSharedGuids.Add(shared.GuidValue);
+                    if (!fieldIdsBySharedGuid.ContainsKey(shared.GuidValue))
+                    {
+                        fieldIdsBySharedGuid[shared.GuidValue] = existingField.FieldId;
+                    }
                 }
             }
         }
@@ -170,9 +237,13 @@ public static class TemplateStandardWriter
                 continue;
             }
 
-            if (TryAddSharedParameterField(definition, schedulable, sharedParamIds, paramName, existingParamIds, existingSharedGuids))
+            if (TryAddSharedParameterField(definition, schedulable, sharedParamIds, paramName, existingParamIds, existingSharedGuids, out ScheduleFieldId? addedFieldId))
             {
                 added.Add(paramName);
+                if (addedFieldId != null && GisSharedParameters.TryGet(paramName, out GisParameterDefinition addedDef))
+                {
+                    fieldIdsBySharedGuid[addedDef.Guid] = addedFieldId;
+                }
             }
             else if (requiredSet.Contains(paramName))
             {
@@ -184,15 +255,64 @@ public static class TemplateStandardWriter
             }
         }
 
+        // Build every filter before adding any, so a schedule never ends up with part of its rules.
+        List<ScheduleFilter> filtersToAdd = new();
+        List<string> unavailableFilters = new();
+        foreach (QaScheduleFilterRule rule in step.FiltersToAdd)
+        {
+            ScheduleFilter? filter = GisSharedParameters.TryGet(rule.Parameter, out GisParameterDefinition ruleDef)
+                && fieldIdsBySharedGuid.TryGetValue(ruleDef.Guid, out ScheduleFieldId? fieldId)
+                ? RevitScheduleFilters.TryCreate(definition, fieldId, rule.Operator, rule.Value)
+                : null;
+            if (filter is null)
+            {
+                unavailableFilters.Add(rule.DisplayLabel);
+            }
+            else
+            {
+                filtersToAdd.Add(filter);
+            }
+        }
+
+        if (unavailableFilters.Count > 0)
+        {
+            if (created && step.Definition.EmptyMeansPass)
+            {
+                // Without its filters an exception schedule lists unrelated elements, or nothing in a
+                // model without them; neither result is true, so the schedule is not created.
+                log.Add($"Warning: Skipped creating QA schedule {step.Definition.Name}: cannot apply required filter(s) {string.Join(", ", unavailableFilters)}. "
+                    + "Bind the shared parameters to the schedule's categories, then run Prepare Template again.");
+                return false;
+            }
+
+            filtersToAdd.Clear();
+        }
+
+        foreach (ScheduleFilter filter in filtersToAdd)
+        {
+            definition.AddFilter(filter);
+        }
+
         if (created)
         {
             log.Add(added.Count > 0
                 ? $"Created QA schedule {step.Definition.Name} ({string.Join(", ", added)})"
                 : $"Created QA schedule {step.Definition.Name}");
         }
-        else if (added.Count > 0)
+        else if (added.Count > 0 || filtersToAdd.Count > 0)
         {
-            log.Add($"Updated QA schedule {step.Definition.Name}: added {string.Join(", ", added)}");
+            List<string> changes = new();
+            if (added.Count > 0)
+            {
+                changes.Add($"added {string.Join(", ", added)}");
+            }
+
+            if (filtersToAdd.Count > 0)
+            {
+                changes.Add($"added filter {string.Join(", ", step.FiltersToAdd.Select(f => f.DisplayLabel))}");
+            }
+
+            log.Add($"Updated QA schedule {step.Definition.Name}: {string.Join("; ", changes)}");
         }
 
         if (skippedRequired.Count > 0)
@@ -200,10 +320,17 @@ public static class TemplateStandardWriter
             log.Add($"Warning: QA schedule {step.Definition.Name} skipped unavailable required field(s): {string.Join(", ", skippedRequired)}");
         }
 
+        if (unavailableFilters.Count > 0)
+        {
+            log.Add($"Warning: QA schedule {step.Definition.Name} left its filters unchanged: cannot apply required filter(s) {string.Join(", ", unavailableFilters)}");
+        }
+
         if (skippedExtra.Count > 0)
         {
             log.Add($"Note: QA schedule {step.Definition.Name} skipped unavailable optional field(s): {string.Join(", ", skippedExtra)}");
         }
+
+        return true;
     }
 
     private static void AddDefaultIdentifierColumns(
@@ -250,8 +377,10 @@ public static class TemplateStandardWriter
         IReadOnlyDictionary<string, ElementId> sharedParamIds,
         string paramName,
         HashSet<long> existingParamIds,
-        HashSet<Guid> existingSharedGuids)
+        HashSet<Guid> existingSharedGuids,
+        out ScheduleFieldId? addedFieldId)
     {
+        addedFieldId = null;
         if (!sharedParamIds.TryGetValue(paramName, out ElementId? targetId))
         {
             return false;
@@ -268,7 +397,8 @@ public static class TemplateStandardWriter
             return false;
         }
 
-        definition.AddField(match);
+        ScheduleField added = definition.AddField(match);
+        addedFieldId = added.FieldId;
         existingParamIds.Add(targetId.Value);
         if (GisSharedParameters.TryGet(paramName, out GisParameterDefinition def))
         {

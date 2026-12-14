@@ -9,6 +9,7 @@ using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using RevitGeoSuite.Core.ProjectMetadata;
 using RevitGeoSuite.FloorPlanExport.Core;
+using RevitGeoSuite.FloorPlanExport.Core.GisTools;
 using RevitGeoSuite.FloorPlanExport.Core.Standards;
 using RevitGeoSuite.FloorPlanExport.Core.StarterKit;
 using RevitGeoSuite.FloorPlanExport.Export;
@@ -72,7 +73,8 @@ public sealed class NewKanizuProjectResult
         IReadOnlyList<string> appliedWorksetFilters,
         ProjectInitializationReadinessSummary postInitReadiness,
         IReadOnlyList<string> log,
-        IReadOnlyList<string> warnings)
+        IReadOnlyList<string> warnings,
+        ResolvedTemplateSeed? templateSeed = null)
     {
         Succeeded = succeeded;
         Plan = plan ?? throw new ArgumentNullException(nameof(plan));
@@ -80,6 +82,12 @@ public sealed class NewKanizuProjectResult
         DocumentTitle = documentTitle ?? string.Empty;
         CreatedFromTemplate = createdFromTemplate;
         TemplatePath = templatePath;
+        TemplateSeed = templateSeed ?? (createdFromTemplate
+            ? new ResolvedTemplateSeed(
+                templatePath,
+                TemplateSeedResolver.ClassifyByFileName(templatePath),
+                TemplateSeedResolutionSource.ExplicitPath)
+            : ResolvedTemplateSeed.ForOpenDocument());
         StaleIdentityCleared = staleIdentityCleared;
         WorksharingEnabled = worksharingEnabled;
         Levels = Array.AsReadOnly((levels ?? Array.Empty<InitializedKanizuLevelResult>()).ToArray());
@@ -102,6 +110,8 @@ public sealed class NewKanizuProjectResult
     public bool CreatedFromTemplate { get; }
 
     public string? TemplatePath { get; }
+
+    public ResolvedTemplateSeed TemplateSeed { get; }
 
     public bool StaleIdentityCleared { get; }
 
@@ -134,6 +144,18 @@ public sealed class NewKanizuProjectResult
             ["documentTitle"] = DocumentTitle,
             ["createdFromTemplate"] = CreatedFromTemplate,
             ["templatePath"] = TemplatePath,
+            ["templateSeed"] = new JObject
+            {
+                ["path"] = TemplateSeed.Path,
+                ["fileName"] = TemplateSeed.FileName,
+                ["kind"] = TemplateSeed.KindToken,
+                ["source"] = TemplateSeed.SourceToken,
+                ["isStarterKit"] = TemplateSeed.IsStarterKit,
+                ["isFallbackGeneric"] = TemplateSeed.IsFallbackGeneric,
+                ["seedKitVersion"] = TemplateSeed.SeedKitVersion,
+                ["preloadedStarterKitFamilyCount"] = TemplateSeed.PreloadedStarterKitFamilyCount,
+                ["expectedStarterKitFamilyCount"] = TemplateSeed.ExpectedStarterKitFamilyCount,
+            },
             ["gisModelRole"] = Plan.ModelRole,
             ["gisKitVersion"] = Plan.KitVersion,
             ["gisStandardVersion"] = Plan.GisStandardVersion,
@@ -221,7 +243,8 @@ public static class NewKanizuProjectBootstrapper
         NewKanizuProjectOptions options,
         StarterKitSpec? kitSpec = null,
         string? saveAsRvtPath = null,
-        bool closeAfterSave = false)
+        bool closeAfterSave = false,
+        ResolvedTemplateSeed? resolvedTemplateSeed = null)
     {
         if (application is null)
         {
@@ -249,6 +272,16 @@ public static class NewKanizuProjectBootstrapper
             throw new InvalidOperationException($"Template path '{fullTemplatePath}' must be a Revit .rte template file.");
         }
 
+        ResolvedTemplateSeed preliminarySeed = resolvedTemplateSeed is not null
+            ? new ResolvedTemplateSeed(
+                fullTemplatePath,
+                resolvedTemplateSeed.Kind,
+                resolvedTemplateSeed.Source)
+            : new ResolvedTemplateSeed(
+                fullTemplatePath,
+                TemplateSeedResolver.ClassifyByFileName(fullTemplatePath),
+                TemplateSeedResolutionSource.ExplicitPath);
+
         // Pre-validate options before opening a new document in Revit.
         NewKanizuProjectPlan preCheck = NewKanizuProjectPlanner.Plan(options, existingDocument: null, kitSpec: kitSpec);
         if (!preCheck.IsValid)
@@ -270,7 +303,16 @@ public static class NewKanizuProjectBootstrapper
                 options,
                 kitSpec,
                 createdFromTemplate: true,
-                templatePath: fullTemplatePath);
+                templatePath: fullTemplatePath,
+                preliminaryTemplateSeed: preliminarySeed);
+
+            // Refuse a project that failed readiness before SaveAs, so it never overwrites the chosen .rvt.
+            // This call created the document and nothing has saved it, so closing it discards it.
+            if (!result.Succeeded)
+            {
+                createdDoc.Close(false);
+                return (null, result);
+            }
 
             string? targetSavePath = !string.IsNullOrWhiteSpace(saveAsRvtPath)
                 ? saveAsRvtPath
@@ -348,7 +390,8 @@ public static class NewKanizuProjectBootstrapper
             options,
             kitSpec,
             createdFromTemplate: false,
-            templatePath: options.TemplatePath);
+            templatePath: options.TemplatePath,
+            preliminaryTemplateSeed: ResolvedTemplateSeed.ForOpenDocument());
     }
 
     private static NewKanizuProjectResult InitializeDocumentCore(
@@ -356,7 +399,8 @@ public static class NewKanizuProjectBootstrapper
         NewKanizuProjectOptions options,
         StarterKitSpec? kitSpec,
         bool createdFromTemplate,
-        string? templatePath)
+        string? templatePath,
+        ResolvedTemplateSeed? preliminaryTemplateSeed)
     {
         if (doc.IsFamilyDocument)
         {
@@ -396,6 +440,28 @@ public static class NewKanizuProjectBootstrapper
         List<string> createdWorksets = new();
         List<string> createdViews = new();
         List<string> appliedWorksetFilters = new();
+
+        // Inspect opened template seed BEFORE Step 2 stamps gis_kit_version so fallback generic templates
+        // are distinguished reliably from genuine Kanizu Starter Kit .rte files.
+        IReadOnlyList<string> expectedRequiredFamilies = TemplateSeedResolver.GetExpectedRequiredFamilyNames(kitSpec);
+        ObservedProjectInfoGuidReadback preStampProjectInfo = ReadProjectInfoStrictByGuid(doc);
+        List<string> preloadedFamilyNames = ReadLoadedFamilyNames(doc);
+        bool hasPreStampExportTemplate = ExportViewSetup.FindTemplateByName(
+            doc,
+            TemplateStandardDefinitions.ExportPlanViewTemplateName) != null;
+        ResolvedTemplateSeed verifiedTemplateSeed = TemplateSeedResolver.ClassifyOpenedSeed(
+            preliminaryTemplateSeed,
+            createdFromTemplate,
+            preStampProjectInfo.HasKitVersionByGuid ? preStampProjectInfo.KitVersion : null,
+            hasPreStampExportTemplate,
+            preloadedFamilyNames,
+            expectedRequiredFamilies);
+        log.Add($"Template seed: {verifiedTemplateSeed.DescribeEn()}.");
+        if (createdFromTemplate && verifiedTemplateSeed.IsFallbackGeneric)
+        {
+            warnings.Add(
+                $"Template seed resolved to {verifiedTemplateSeed.DescribeEn()} rather than a verified Kanizu Starter Kit .rte. Generate or select KanizuStationStarter.rte.");
+        }
 
         // Step 1: Enable worksharing BEFORE starting any transaction (Revit API requirement).
         bool worksharingEnabled = doc.IsWorkshared;
@@ -513,37 +579,71 @@ public static class NewKanizuProjectBootstrapper
                 ? $"Recorded federation.mode = '{federationMode}' in gis-model.json."
                 : $"Stored federation.mode = '{federationMode}' in the model; the first export into a station folder writes it to gis-model.json.");
 
-        // Step 3: Post-initialization readiness verification (TemplateReadinessCheck + T9 identity checks).
-        // Re-read persisted Level elements directly from doc after commit so T9-POST-LEVELIDS verifies real Revit state.
+        // Step 3: Post-initialization readiness verification (strict GUID readback + families + real GIS export views + TemplateReadinessCheck).
+        // Re-read persisted Project Information, Level elements, loaded families, and non-template FloorPlan views
+        // directly from doc after commit so readiness NEVER succeeds from requested writes.
         ReadinessCheckSnapshot readinessSnapshot = GisStandardStateReader.ReadReadiness(
             doc,
             existingSnapshot: null,
             modeOverride: ReadinessMode.Project);
-        string actualKitVersion = ReadProjectInfoSharedText(doc, GisSharedParameters.GisKitVersion);
-        List<ExistingLevelIdentityEntry> persistedLevels = ReadPersistedLevelIdentities(doc);
+        ObservedProjectInfoGuidReadback projectInfoReadback = ReadProjectInfoStrictByGuid(doc);
+        List<ExistingLevelIdentityEntry> persistedLevels = ReadPersistedLevelIdentities(doc, strictGuidOnly: createdFromTemplate);
+        List<string> loadedFamilyNames = ReadLoadedFamilyNames(doc);
+        List<ObservedGisExportViewInfo> observedExportViews = ReadObservedGisExportViews(doc);
+
+        PostInitVerificationSnapshot verificationSnapshot = new()
+        {
+            TemplateSeed = verifiedTemplateSeed,
+            ProjectInfo = projectInfoReadback,
+            LoadedFamilyNames = loadedFamilyNames,
+            ExportViews = observedExportViews,
+            ExpectedRequiredFamilyNames = expectedRequiredFamilies,
+            RequireStrictGuidBindings = createdFromTemplate,
+        };
 
         ProjectInitializationReadinessSummary postInitReadiness = NewKanizuProjectPlanner.EvaluatePostInitReadiness(
             plan,
             readinessSnapshot,
             persistedLevels,
-            actualKitVersion);
+            projectInfoReadback.HasKitVersionByGuid ? projectInfoReadback.KitVersion : null,
+            standard: null,
+            verificationSnapshot: verificationSnapshot,
+            kitSpec: kitSpec);
+
+        // Surface actual post-commit readback values for ModelId and levels instead of requested writes.
+        Dictionary<long, ExistingLevelIdentityEntry> persistedById = persistedLevels
+            .GroupBy(l => l.ElementId)
+            .ToDictionary(g => g.Key, g => g.First());
+        List<InitializedKanizuLevelResult> verifiedLevelResults = levelResults
+            .Select(r => persistedById.TryGetValue(r.LevelElementId, out ExistingLevelIdentityEntry? persisted)
+                ? new InitializedKanizuLevelResult(
+                    persisted.ElementId,
+                    persisted.LevelName,
+                    persisted.ShortName,
+                    persisted.Ordinal ?? r.Ordinal,
+                    persisted.ElevationMeters ?? r.ElevationMeters,
+                    persisted.LevelId,
+                    r.WasCreated)
+                : r)
+            .ToList();
 
         return new NewKanizuProjectResult(
             succeeded: postInitReadiness.IsReady,
             plan: plan,
-            modelId: plan.ModelId,
+            modelId: readinessSnapshot.HostModelId ?? string.Empty,
             documentTitle: doc.Title ?? string.Empty,
             createdFromTemplate: createdFromTemplate,
-            templatePath: templatePath,
+            templatePath: verifiedTemplateSeed.Path ?? templatePath,
             staleIdentityCleared: staleCleared,
             worksharingEnabled: worksharingEnabled,
-            levels: levelResults,
+            levels: verifiedLevelResults,
             createdWorksets: createdWorksets,
             createdViews: createdViews,
             appliedWorksetFilters: appliedWorksetFilters,
             postInitReadiness: postInitReadiness,
             log: log,
-            warnings: warnings);
+            warnings: warnings,
+            templateSeed: verifiedTemplateSeed);
     }
 
     private static void ClearStaleIdentityInTransaction(Document doc, List<string> log, List<string> warnings)
@@ -623,13 +723,14 @@ public static class NewKanizuProjectBootstrapper
         List<string> warnings)
     {
         Element projectInfo = doc.ProjectInformation;
-        SetSharedTextParameter(projectInfo, GisSharedParameters.GisModelRole, plan.ModelRole, warnings);
-        SetSharedTextParameter(projectInfo, GisSharedParameters.GisKitVersion, plan.KitVersion, warnings);
+        SetSharedTextParameter(projectInfo, GisSharedParameters.GisModelRole, plan.ModelRole, warnings, allowNameFallback: false);
+        SetSharedTextParameter(projectInfo, GisSharedParameters.GisKitVersion, plan.KitVersion, warnings, allowNameFallback: false);
         SetSharedTextParameter(
             projectInfo,
             GisSharedParameters.GisStandardVersion,
             plan.GisStandardVersion.ToString(CultureInfo.InvariantCulture),
-            warnings);
+            warnings,
+            allowNameFallback: false);
 
         try
         {
@@ -752,9 +853,9 @@ public static class NewKanizuProjectBootstrapper
             claimedIds.Add(level.Id.Value);
             byName[planned.Name] = level;
 
-            SetSharedTextParameter(level, GisSharedParameters.LevelId, planned.LevelId, warnings);
-            SetSharedTextParameter(level, GisSharedParameters.ShortName, planned.ShortName, warnings);
-            SetSharedIntegerOrTextParameter(level, GisSharedParameters.Ordinal, planned.Ordinal, warnings);
+            SetSharedTextParameter(level, GisSharedParameters.LevelId, planned.LevelId, warnings, allowNameFallback: !createdFromTemplate);
+            SetSharedTextParameter(level, GisSharedParameters.ShortName, planned.ShortName, warnings, allowNameFallback: !createdFromTemplate);
+            SetSharedIntegerOrTextParameter(level, GisSharedParameters.Ordinal, planned.Ordinal, warnings, allowNameFallback: !createdFromTemplate);
 
             double actualMeters = UnitUtils.ConvertFromInternalUnits(level.ProjectElevation, UnitTypeId.Meters);
             results.Add(new InitializedKanizuLevelResult(
@@ -891,7 +992,83 @@ public static class NewKanizuProjectBootstrapper
         return ids;
     }
 
-    private static List<ExistingLevelIdentityEntry> ReadPersistedLevelIdentities(Document document)
+    /// <summary>
+    /// Reads <c>gis_model_role</c>, <c>gis_kit_version</c>, and <c>gis_standard_version</c> strictly by their
+    /// frozen shared-parameter GUIDs on <see cref="Document.ProjectInformation"/> (zero name fallback).
+    /// </summary>
+    public static ObservedProjectInfoGuidReadback ReadProjectInfoStrictByGuid(Document document)
+    {
+        if (document is null)
+        {
+            throw new ArgumentNullException(nameof(document));
+        }
+
+        Element? projectInfo = document.ProjectInformation;
+        bool hasRole = TryReadSharedTextStrictByGuid(projectInfo, GisSharedParameters.GisModelRole, out string role);
+        bool hasKit = TryReadSharedTextStrictByGuid(projectInfo, GisSharedParameters.GisKitVersion, out string kit);
+        bool hasStd = TryReadSharedTextStrictByGuid(projectInfo, GisSharedParameters.GisStandardVersion, out string std);
+
+        return new ObservedProjectInfoGuidReadback
+        {
+            HasModelRoleByGuid = hasRole,
+            ModelRole = role,
+            HasKitVersionByGuid = hasKit,
+            KitVersion = kit,
+            HasStandardVersionByGuid = hasStd,
+            StandardVersion = std,
+        };
+    }
+
+    /// <summary>Reads all loaded <see cref="Family"/> element names from <paramref name="document"/> across every category (including columns).</summary>
+    public static List<string> ReadLoadedFamilyNames(Document document)
+    {
+        if (document is null)
+        {
+            throw new ArgumentNullException(nameof(document));
+        }
+
+        return new FilteredElementCollector(document)
+            .OfClass(typeof(Family))
+            .Cast<Family>()
+            .Select(f => (f.Name ?? string.Empty).Trim())
+            .Where(n => n.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    /// <summary>Reads observed <see cref="ViewPlan"/> elements and their applied view template names from <paramref name="document"/>.</summary>
+    public static List<ObservedGisExportViewInfo> ReadObservedGisExportViews(Document document)
+    {
+        if (document is null)
+        {
+            throw new ArgumentNullException(nameof(document));
+        }
+
+        List<ObservedGisExportViewInfo> views = new();
+        foreach (ViewPlan vp in new FilteredElementCollector(document).OfClass(typeof(ViewPlan)).Cast<ViewPlan>())
+        {
+            Level? genLevel = vp.GenLevel;
+            string? templateName = null;
+            if (vp.ViewTemplateId != ElementId.InvalidElementId
+                && document.GetElement(vp.ViewTemplateId) is View templateView)
+            {
+                templateName = templateView.Name;
+            }
+
+            views.Add(new ObservedGisExportViewInfo(
+                vp.Id.Value,
+                vp.Name ?? string.Empty,
+                genLevel?.Id.Value,
+                genLevel?.Name,
+                isFloorPlan: vp.ViewType == ViewType.FloorPlan,
+                isTemplate: vp.IsTemplate,
+                appliedViewTemplateName: templateName));
+        }
+
+        return views;
+    }
+
+    private static List<ExistingLevelIdentityEntry> ReadPersistedLevelIdentities(Document document, bool strictGuidOnly = false)
     {
         List<ExistingLevelIdentityEntry> persisted = new();
         foreach (Level level in new FilteredElementCollector(document)
@@ -899,9 +1076,22 @@ public static class NewKanizuProjectBootstrapper
             .Cast<Level>()
             .OrderBy(l => l.ProjectElevation))
         {
-            string levelId = ReadSharedText(level, GisSharedParameters.LevelId);
-            string shortName = ReadSharedText(level, GisSharedParameters.ShortName);
-            int? ordinal = ModelSnapshotReader.ReadInteger(level, GisSharedParameters.Ordinal);
+            string levelId;
+            string shortName;
+            int? ordinal;
+            if (strictGuidOnly)
+            {
+                TryReadSharedTextStrictByGuid(level, GisSharedParameters.LevelId, out levelId);
+                TryReadSharedTextStrictByGuid(level, GisSharedParameters.ShortName, out shortName);
+                TryReadSharedIntStrictByGuid(level, GisSharedParameters.Ordinal, out ordinal);
+            }
+            else
+            {
+                levelId = ReadSharedText(level, GisSharedParameters.LevelId);
+                shortName = ReadSharedText(level, GisSharedParameters.ShortName);
+                ordinal = ModelSnapshotReader.ReadInteger(level, GisSharedParameters.Ordinal);
+            }
+
             double elevMeters = UnitUtils.ConvertFromInternalUnits(level.ProjectElevation, UnitTypeId.Meters);
             persisted.Add(new ExistingLevelIdentityEntry(
                 level.Id.Value,
@@ -1372,12 +1562,67 @@ public static class NewKanizuProjectBootstrapper
         return param.Set(string.Empty);
     }
 
-    private static void SetSharedTextParameter(Element element, string paramName, string value, List<string> warnings)
+    private static bool TryReadSharedTextStrictByGuid(Element? element, string paramName, out string value)
     {
-        Parameter? param = GisStandardStateReader.FindSharedParameter(element, paramName, allowNameFallback: true);
+        value = string.Empty;
+        if (element is null || !GisSharedParameters.TryGet(paramName, out GisParameterDefinition def))
+        {
+            return false;
+        }
+
+        Parameter? param = element.get_Parameter(def.Guid);
+        if (param is null)
+        {
+            return false;
+        }
+
+        if (param.HasValue)
+        {
+            value = (param.StorageType == StorageType.String ? param.AsString() : param.AsValueString())?.Trim() ?? string.Empty;
+        }
+
+        return true;
+    }
+
+    private static bool TryReadSharedIntStrictByGuid(Element? element, string paramName, out int? value)
+    {
+        value = null;
+        if (element is null || !GisSharedParameters.TryGet(paramName, out GisParameterDefinition def))
+        {
+            return false;
+        }
+
+        Parameter? param = element.get_Parameter(def.Guid);
+        if (param is null)
+        {
+            return false;
+        }
+
+        if (!param.HasValue)
+        {
+            return true;
+        }
+
+        if (param.StorageType == StorageType.Integer)
+        {
+            value = param.AsInteger();
+        }
+        else if (param.StorageType == StorageType.String)
+        {
+            value = GisToolStandard.ParseWholeNumber(param.AsString());
+        }
+
+        return true;
+    }
+
+    private static void SetSharedTextParameter(Element element, string paramName, string value, List<string> warnings, bool allowNameFallback = true)
+    {
+        Parameter? param = allowNameFallback
+            ? GisStandardStateReader.FindSharedParameter(element, paramName, allowNameFallback: true)
+            : (GisSharedParameters.TryGet(paramName, out GisParameterDefinition def) ? element.get_Parameter(def.Guid) : null);
         if (param is null || param.StorageType != StorageType.String)
         {
-            warnings.Add($"Shared text parameter '{paramName}' was not found on element {element.Id.Value}.");
+            warnings.Add($"Shared text parameter '{paramName}'{(allowNameFallback ? string.Empty : " (by frozen GUID)")} was not found on element {element.Id.Value}.");
             return;
         }
 
@@ -1387,15 +1632,20 @@ public static class NewKanizuProjectBootstrapper
             return;
         }
 
-        param.Set(value ?? string.Empty);
+        if (!param.Set(value ?? string.Empty))
+        {
+            warnings.Add($"Revit Parameter.Set returned false while writing shared text parameter '{paramName}' on element {element.Id.Value}.");
+        }
     }
 
-    private static void SetSharedIntegerOrTextParameter(Element element, string paramName, int value, List<string> warnings)
+    private static void SetSharedIntegerOrTextParameter(Element element, string paramName, int value, List<string> warnings, bool allowNameFallback = true)
     {
-        Parameter? param = GisStandardStateReader.FindSharedParameter(element, paramName, allowNameFallback: true);
+        Parameter? param = allowNameFallback
+            ? GisStandardStateReader.FindSharedParameter(element, paramName, allowNameFallback: true)
+            : (GisSharedParameters.TryGet(paramName, out GisParameterDefinition def) ? element.get_Parameter(def.Guid) : null);
         if (param is null)
         {
-            warnings.Add($"Shared parameter '{paramName}' was not found on element {element.Id.Value}.");
+            warnings.Add($"Shared parameter '{paramName}'{(allowNameFallback ? string.Empty : " (by frozen GUID)")} was not found on element {element.Id.Value}.");
             return;
         }
 
@@ -1405,13 +1655,19 @@ public static class NewKanizuProjectBootstrapper
             return;
         }
 
+        bool setOk = false;
         if (param.StorageType == StorageType.Integer)
         {
-            param.Set(value);
+            setOk = param.Set(value);
         }
         else if (param.StorageType == StorageType.String)
         {
-            param.Set(value.ToString(CultureInfo.InvariantCulture));
+            setOk = param.Set(value.ToString(CultureInfo.InvariantCulture));
+        }
+
+        if (!setOk)
+        {
+            warnings.Add($"Revit Parameter.Set returned false while writing shared parameter '{paramName}' on element {element.Id.Value}.");
         }
     }
 }

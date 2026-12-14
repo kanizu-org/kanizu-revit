@@ -130,7 +130,7 @@ public static class GisStandardWriter
             foreach (ParameterTableChange change in changes)
             {
                 Element? element = document.GetElement(new ElementId(long.Parse(change.ElementId, System.Globalization.CultureInfo.InvariantCulture)));
-                Parameter? parameter = element?.LookupParameter(change.Column);
+                Parameter? parameter = ModelSnapshotReader.FindByName(element, change.Column);
                 if (parameter == null || parameter.IsReadOnly)
                 {
                     skipped.Add($"Skipped {change.Label()}: the parameter is missing or read-only.");

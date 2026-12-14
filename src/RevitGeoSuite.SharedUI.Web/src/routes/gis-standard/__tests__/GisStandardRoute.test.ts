@@ -203,29 +203,54 @@ describe('GisStandardRoute readiness checklist & Prepare Template', () => {
     vi.restoreAllMocks()
   })
 
-  async function mountRoute(initialMode: 'template' | 'project' = 'template', prepared = false) {
+  const flushWith = (flushSync: () => void) => async () => {
+    await Promise.resolve()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    flushSync()
+  }
+
+  const headerButton = (target: HTMLElement, name: RegExp) =>
+    Array.from(target.querySelectorAll<HTMLButtonElement>('header button')).find((btn) => name.test(btn.textContent ?? ''))
+
+  /** Opens the page as the ribbon does. Nothing has asked Revit to audit the model yet. */
+  async function openRoute() {
     const { flushSync, mount, unmount } = await import('svelte')
     const { default: GisStandardRoute } = await import('../GisStandardRoute.svelte')
-
-    const flush = async () => {
-      await Promise.resolve()
-      await new Promise((resolve) => setTimeout(resolve, 0))
-      flushSync()
-    }
+    const flush = flushWith(flushSync)
 
     const target = document.createElement('div')
     document.body.appendChild(target)
     const instance = mount(GisStandardRoute, { target })
     cleanupInstance = () => unmount(instance)
     flushSync()
-
-    const initialInspect = sent('gisStandard.inspect')[0]
-    expect(initialInspect).toBeDefined()
-    reply(initialInspect, sampleInspect(initialMode, prepared))
     await flush()
 
     return { target, flush }
   }
+
+  /** Presses Check model, the one way the page starts an audit before it has a result. */
+  async function pressCheckModel(target: HTMLElement, flush: () => Promise<void>) {
+    const before = sent('gisStandard.inspect').length
+    const button = headerButton(target, /^\s*Check model\s*$/)
+    expect(button, 'Check model is offered').toBeDefined()
+    expect(button!.disabled).toBe(false)
+    button!.click()
+    await flush()
+    expect(sent('gisStandard.inspect')).toHaveLength(before + 1)
+    return sent('gisStandard.inspect')[before]
+  }
+
+  /** Opens the page and checks the model on request. */
+  async function openChecked(payload: unknown) {
+    const { target, flush } = await openRoute()
+    expect(sent('gisStandard.inspect')).toEqual([])
+    reply(await pressCheckModel(target, flush), payload)
+    await flush()
+    return { target, flush }
+  }
+
+  const mountRoute = (initialMode: 'template' | 'project' = 'template', prepared = false) =>
+    openChecked(sampleInspect(initialMode, prepared))
 
   it('switches between Template and Project mode via keyboard arrow keys and re-inspects with mode', async () => {
     const { target, flush } = await mountRoute('template', true)
@@ -255,20 +280,7 @@ describe('GisStandardRoute readiness checklist & Prepare Template', () => {
   })
 
   it('shows mode-aware not-applicable label for template-hygiene in Project mode', async () => {
-    const { flushSync, mount, unmount } = await import('svelte')
-    const { default: GisStandardRoute } = await import('../GisStandardRoute.svelte')
-
-    const flush = async () => {
-      await Promise.resolve()
-      await new Promise((resolve) => setTimeout(resolve, 0))
-      flushSync()
-    }
-
-    const target = document.createElement('div')
-    document.body.appendChild(target)
-    const instance = mount(GisStandardRoute, { target })
-    cleanupInstance = () => unmount(instance)
-    flushSync()
+    const { target, flush } = await openRoute()
 
     const payload = sampleInspect('project', true)
     payload.readiness.groups.splice(2, 0, {
@@ -291,7 +303,7 @@ describe('GisStandardRoute readiness checklist & Prepare Template', () => {
       ]
     })
 
-    reply(sent('gisStandard.inspect')[0], payload)
+    reply(await pressCheckModel(target, flush), payload)
     await flush()
 
     expect(target.textContent).toContain('Template zero-identity hygiene')
@@ -448,12 +460,10 @@ describe('GisStandardRoute readiness checklist & Prepare Template', () => {
     expect(resultsText).not.toContain('No .rfa family files were found')
   })
 
-  it('keeps auto-detection on Check again and resets explicit mode override on document.changed', async () => {
+  it('keeps auto-detection on Check again, and a new document waits for Check model with the mode override reset', async () => {
     const { target, flush } = await mountRoute('template', true)
 
-    const refreshButton = Array.from(target.querySelectorAll<HTMLButtonElement>('button')).find((btn) =>
-      /Check again/.test(btn.textContent ?? '')
-    )
+    const refreshButton = headerButton(target, /Check again/)
     expect(refreshButton).toBeDefined()
     refreshButton!.click()
     await flush()
@@ -474,54 +484,220 @@ describe('GisStandardRoute readiness checklist & Prepare Template', () => {
 
     emitEvent('document.changed', { documentId: 'doc-2', documentTitle: 'StationB.rvt' })
     await flush()
-    expect(sent('gisStandard.inspect')).toHaveLength(4)
-    expect(sent('gisStandard.inspect')[3].payload).toEqual({ stationFolder: '' })
+
+    // The other document is not audited until asked, and nothing of the last one stays on screen.
+    expect(sent('gisStandard.inspect')).toHaveLength(3)
+    expect(target.querySelector('[data-testid="check-model-guide"]')?.textContent).toContain('The active model changed')
+    expect(target.textContent).not.toContain('Standard version')
+    expect(target.textContent).not.toContain('No georeference CRS configured yet.')
+    expect(headerButton(target, /Check again/)).toBeUndefined()
+
+    const next = await pressCheckModel(target, flush)
+    expect(next.payload).toEqual({ stationFolder: '' })
   })
 
-  it('discards stale inspection response from an earlier document after document.changed', async () => {
-    const { flushSync, mount, unmount } = await import('svelte')
-    const { default: GisStandardRoute } = await import('../GisStandardRoute.svelte')
+  describe('entering Check', () => {
+    it('audits nothing on entry and says how to start, on every tab', async () => {
+      const { target, flush } = await openRoute()
 
-    const flush = async () => {
-      await Promise.resolve()
-      await new Promise((resolve) => setTimeout(resolve, 0))
-      flushSync()
-    }
+      expect(sent('gisStandard.inspect')).toEqual([])
+      const guide = target.querySelector('[data-testid="check-model-guide"]')
+      expect(guide?.textContent).toContain('This model has not been checked yet')
+      expect(guide?.textContent).toContain('Check model')
+      expect(guide?.textContent).toContain('changes nothing')
+      expect(headerButton(target, /^\s*Check model\s*$/)!.disabled).toBe(false)
+      expect(target.textContent).not.toContain('Reading the model')
+      expect(target.textContent).not.toContain('Standard version')
+      expect(target.querySelector('[data-testid="continue-bar"]')).toBeNull()
 
-    const target = document.createElement('div')
-    document.body.appendChild(target)
-    const instance = mount(GisStandardRoute, { target })
-    cleanupInstance = () => unmount(instance)
-    flushSync()
+      const tabs = Array.from(target.querySelectorAll<HTMLButtonElement>('[role="radio"]'))
+      expect(tabs.map((tab) => tab.textContent?.trim())).toEqual(['Standard', 'Parameters', 'GDB edits', 'Network'])
+      for (const tab of [...tabs.slice(1), tabs[0]]) {
+        tab.click()
+        await flush()
+        expect(tab.getAttribute('aria-checked')).toBe('true')
+        expect(sent('gisStandard.inspect')).toEqual([])
+      }
+      // Back on Standard the guide is still there.
+      expect(target.querySelector('[data-testid="check-model-guide"]')).not.toBeNull()
+    })
 
-    const docAReq = sent('gisStandard.inspect')[0]
-    expect(docAReq).toBeDefined()
+    it('opens the drift address on GDB edits, which reads the drift file and not the model audit', async () => {
+      window.location.hash = '#/gis-standard/drift'
+      const { target } = await openRoute()
 
-    emitEvent('document.changed', { documentId: 'doc-b', documentTitle: 'ModelB.rvt' })
-    await flush()
+      const tab = Array.from(target.querySelectorAll('[role="radio"]')).find((radio) => radio.getAttribute('aria-checked') === 'true')
+      expect(tab?.textContent?.trim()).toBe('GDB edits')
+      expect(sent('gisDrift.inspect')).toHaveLength(1)
+      expect(sent('gisDrift.inspect')[0].payload).toEqual({ path: '', pick: false })
+      expect(sent('gisStandard.inspect')).toEqual([])
+    })
 
-    const docBReq = sent('gisStandard.inspect')[1]
-    expect(docBReq).toBeDefined()
+    it('reads the model once per press, shows it is reading, and then offers Check again', async () => {
+      const { target, flush } = await openRoute()
 
-    const docBPayload = {
-      ...sampleInspect('project', true),
-      documentTitle: 'ModelB.rvt',
-      findings: [{ severity: 'warning', topic: 'levels', message: 'Model B finding', elementIds: [], fix: '', fixTargetId: 0 }]
-    }
-    const docAPayload = {
+      const request = await pressCheckModel(target, flush)
+      expect(request.payload).toEqual({ stationFolder: '' })
+      expect(target.textContent).toContain('Reading the model')
+      expect(target.querySelector('[data-testid="check-model-guide"]')).toBeNull()
+      // Busy: a second press cannot start a second audit.
+      const reading = headerButton(target, /Check model/)!
+      expect(reading.disabled).toBe(true)
+      reading.click()
+      await flush()
+      expect(sent('gisStandard.inspect')).toHaveLength(1)
+
+      reply(request, sampleInspect('template', false))
+      await flush()
+
+      expect(target.textContent).toContain('Standard version')
+      expect(target.querySelector('[data-testid="check-model-guide"]')).toBeNull()
+      expect(headerButton(target, /^\s*Check model\s*$/)).toBeUndefined()
+      expect(headerButton(target, /Check again/)!.disabled).toBe(false)
+      expect(target.querySelector('[data-testid="continue-bar"]')).not.toBeNull()
+    })
+
+    it('keeps the guide and the action when the check fails', async () => {
+      const { target, flush } = await openRoute()
+      const request = await pressCheckModel(target, flush)
+      messageHandlers.forEach((handler) =>
+        handler(
+          new MessageEvent('message', {
+            data: { kind: 'res', id: request.id, method: request.method, error: { code: 'failed', message: 'No model is open.' } } satisfies RpcEnvelope
+          })
+        )
+      )
+      await flush()
+
+      expect(target.querySelector('[role="alert"]')?.textContent).toContain('No model is open.')
+      expect(target.querySelector('[data-testid="check-model-guide"]')).not.toBeNull()
+      expect(headerButton(target, /^\s*Check model\s*$/)!.disabled).toBe(false)
+    })
+  })
+
+  describe('replies for a document that is no longer active', () => {
+    const repairable = (title: string, message: string) => ({
       ...sampleInspect('template', false),
-      documentTitle: 'ModelA.rvt',
-      findings: [{ severity: 'error', topic: 'families', message: 'Stale Model A finding', elementIds: [], fix: '', fixTargetId: 0 }]
-    }
+      documentTitle: title,
+      findings: [{ severity: 'error', topic: 'floor types', message, elementIds: [11], fix: 'resetFloorType', fixTargetId: 11 }]
+    })
+    const repairButtons = (target: HTMLElement) =>
+      Array.from(target.querySelectorAll<HTMLButtonElement>('button')).filter((btn) =>
+        /Reset to standard|Prepare template|Apply \d+ change|Apply to \d+ type|Select \d+/.test(btn.textContent ?? '')
+      )
 
-    reply(docBReq, docBPayload)
-    await flush()
-    expect(target.textContent).toContain('Model B finding')
+    it('drops a late audit of the earlier document: nothing of it shows and nothing can be repaired', async () => {
+      const { target, flush } = await openRoute()
+      const docAReq = await pressCheckModel(target, flush)
 
-    reply(docAReq, docAPayload)
+      emitEvent('document.changed', { documentId: 'doc-b', documentTitle: 'ModelB.rvt' })
+      await flush()
+
+      // No audit of the new document starts by itself, and the page is not left reading.
+      expect(sent('gisStandard.inspect')).toHaveLength(1)
+      expect(target.textContent).not.toContain('Reading the model')
+      expect(headerButton(target, /^\s*Check model\s*$/)!.disabled).toBe(false)
+
+      reply(docAReq, repairable('ModelA.rvt', 'Stale Model A finding'))
+      await flush()
+
+      expect(target.textContent).not.toContain('Stale Model A finding')
+      expect(target.textContent).not.toContain('Standard version')
+      expect(target.textContent).not.toContain('Bind parameter gis_category')
+      expect(repairButtons(target)).toEqual([])
+      expect(target.querySelector('[data-testid="continue-bar"]')).toBeNull()
+      expect(target.querySelector('[data-testid="check-model-guide"]')?.textContent).toContain('The active model changed')
+      expect(sent('gisStandard.inspect')).toHaveLength(1)
+      expect(postedMessages.filter((message) => /^gisStandard\.(setup|prepareTemplate|fixFloorTypes|resetFloorType)$/.test(message.method))).toEqual([])
+    })
+
+    it('shows the new document when the earlier audit answers after it', async () => {
+      const { target, flush } = await openRoute()
+      const docAReq = await pressCheckModel(target, flush)
+
+      emitEvent('document.changed', { documentId: 'doc-b', documentTitle: 'ModelB.rvt' })
+      await flush()
+      const docBReq = await pressCheckModel(target, flush)
+
+      reply(docBReq, {
+        ...sampleInspect('project', true),
+        documentTitle: 'ModelB.rvt',
+        findings: [{ severity: 'warning', topic: 'levels', message: 'Model B finding', elementIds: [], fix: '', fixTargetId: 0 }]
+      })
+      await flush()
+      expect(target.textContent).toContain('Model B finding')
+
+      reply(docAReq, repairable('ModelA.rvt', 'Stale Model A finding'))
+      await flush()
+      expect(target.textContent).toContain('Model B finding')
+      expect(target.textContent).not.toContain('Stale Model A finding')
+      expect(repairButtons(target)).toEqual([])
+    })
+
+    it('drops the earlier audit when it answers while the new document is being read', async () => {
+      const { target, flush } = await openRoute()
+      const docAReq = await pressCheckModel(target, flush)
+      emitEvent('document.changed', { documentId: 'doc-b', documentTitle: 'ModelB.rvt' })
+      await flush()
+      const docBReq = await pressCheckModel(target, flush)
+
+      reply(docAReq, repairable('ModelA.rvt', 'Stale Model A finding'))
+      await flush()
+
+      // Still reading B: A's answer neither shows nor ends the read.
+      expect(target.textContent).not.toContain('Stale Model A finding')
+      expect(repairButtons(target)).toEqual([])
+      expect(target.textContent).toContain('Reading the model')
+      expect(headerButton(target, /Check model/)!.disabled).toBe(true)
+
+      reply(docBReq, repairable('ModelB.rvt', 'Model B finding'))
+      await flush()
+      expect(target.textContent).toContain('Model B finding')
+      expect(repairButtons(target).length).toBeGreaterThan(0)
+    })
+
+    it('drops a late repair reply of the earlier document and does not audit the new one for it', async () => {
+      const { target, flush } = await openChecked(repairable('ModelA.rvt', 'Model A finding'))
+
+      repairButtons(target).find((btn) => /Reset to standard/.test(btn.textContent ?? ''))!.click()
+      await flush()
+      const resetReq = sent('gisStandard.resetFloorType')[0]
+      expect(resetReq.payload).toEqual({ floorTypeId: 11 })
+
+      emitEvent('document.changed', { documentId: 'doc-b', documentTitle: 'ModelB.rvt' })
+      await flush()
+      expect(repairButtons(target)).toEqual([])
+      // The repair is still running in Revit, so a check cannot start over it.
+      expect(headerButton(target, /Check model/)!.disabled).toBe(true)
+
+      reply(resetReq, { log: ['Reset floor type 11'], skipped: [] })
+      await flush()
+
+      expect(target.textContent).not.toContain('Floor type reset to the standard')
+      expect(target.textContent).not.toContain('Model A finding')
+      expect(repairButtons(target)).toEqual([])
+      expect(sent('gisStandard.inspect')).toHaveLength(1)
+      expect(headerButton(target, /^\s*Check model\s*$/)!.disabled).toBe(false)
+    })
+  })
+
+  it('reads the model again after an explicit repair, without another press', async () => {
+    const { target, flush } = await openChecked({
+      ...sampleInspect('template', false),
+      findings: [{ severity: 'error', topic: 'floor types', message: 'Changed category', elementIds: [], fix: 'resetFloorType', fixTargetId: 11 }]
+    })
+
+    Array.from(target.querySelectorAll<HTMLButtonElement>('button')).find((btn) => /Reset to standard/.test(btn.textContent ?? ''))!.click()
     await flush()
-    expect(target.textContent).toContain('Model B finding')
-    expect(target.textContent).not.toContain('Stale Model A finding')
+    reply(sent('gisStandard.resetFloorType')[0], { log: ['Reset floor type 11'], skipped: [] })
+    await flush()
+
+    expect(sent('gisStandard.inspect')).toHaveLength(2)
+    expect(sent('gisStandard.inspect')[1].payload).toEqual({ stationFolder: '' })
+    reply(sent('gisStandard.inspect')[1], sampleInspect('template', false))
+    await flush()
+    expect(target.textContent).toContain('Floor type reset to the standard')
+    expect(target.textContent).not.toContain('Changed category')
   })
 
   it('exposes named ui-sdk controls to createAgent and allows switching mode via agent.act', async () => {
@@ -552,20 +728,7 @@ describe('GisStandardRoute readiness checklist & Prepare Template', () => {
   })
 
   it('names Project mode button for what it creates, replaces Set up model button with Included in the step above, and shows only one pine primary button in the bottom bar (rgs-13, rgs-17)', async () => {
-    const { flushSync, mount, unmount } = await import('svelte')
-    const { default: GisStandardRoute } = await import('../GisStandardRoute.svelte')
-
-    const flush = async () => {
-      await Promise.resolve()
-      await new Promise((resolve) => setTimeout(resolve, 0))
-      flushSync()
-    }
-
-    const target = document.createElement('div')
-    document.body.appendChild(target)
-    const instance = mount(GisStandardRoute, { target })
-    cleanupInstance = () => unmount(instance)
-    flushSync()
+    const { target, flush } = await openRoute()
 
     const payload: Record<string, any> = sampleInspect('project', false)
     payload.readiness.prepareTemplateLines = [
@@ -588,7 +751,7 @@ describe('GisStandardRoute readiness checklist & Prepare Template', () => {
       }
     ]
 
-    reply(sent('gisStandard.inspect')[0], payload)
+    reply(await pressCheckModel(target, flush), payload)
     await flush()
 
     // Page header keeps only Check again + problems pill, no committing buttons.
@@ -619,20 +782,7 @@ describe('GisStandardRoute readiness checklist & Prepare Template', () => {
   })
 
   it('falls through to Set up model on a Project-mode model when schedules & view template already exist', async () => {
-    const { flushSync, mount, unmount } = await import('svelte')
-    const { default: GisStandardRoute } = await import('../GisStandardRoute.svelte')
-
-    const flush = async () => {
-      await Promise.resolve()
-      await new Promise((resolve) => setTimeout(resolve, 0))
-      flushSync()
-    }
-
-    const target = document.createElement('div')
-    document.body.appendChild(target)
-    const instance = mount(GisStandardRoute, { target })
-    cleanupInstance = () => unmount(instance)
-    flushSync()
+    const { target, flush } = await openRoute()
 
     const payload = sampleInspect('project', false)
     // C# sets canPrepareTemplate = canSetupModel || templatePlan.HasActionableSteps.
@@ -642,7 +792,7 @@ describe('GisStandardRoute readiness checklist & Prepare Template', () => {
     payload.readiness.prepareTemplateLines = []
     payload.setupLines = ['Bind parameter gis_category', 'Set gis_standard_version 2']
 
-    reply(sent('gisStandard.inspect')[0], payload)
+    reply(await pressCheckModel(target, flush), payload)
     await flush()
 
     // Must NOT claim "Included in the step above" when no prepare preview exists.

@@ -7,7 +7,7 @@ export { default as TitleBar } from './TitleBar.svelte'
 export { default as ToolSheet } from './ToolSheet.svelte'
 export { mapCursor } from './cursor'
 export { narrow, FOLD_BELOW } from './layout'
-export { NAV, canonicalRoute, entryFor, format } from './nav'
+export { NAV, HOME_ROUTE, SETTINGS_ROUTE, canonicalRoute, entryFor, format, settingsOpen } from './nav'
 export { workflow, stepNumber, type Workflow, type WorkflowStep } from './workflow'
 export type { ReadinessStatus } from './status'
 export {

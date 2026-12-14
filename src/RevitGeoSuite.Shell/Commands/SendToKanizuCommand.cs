@@ -9,14 +9,13 @@ using RevitGeoSuite.SharedUI.Shell.Handlers;
 namespace RevitGeoSuite.Shell.Commands;
 
 /// <summary>
-/// The Send to Kanizu ribbon button: opens the Send page, which audits the model and, when the
-/// audit has no errors, writes the GIS package to the remembered station folder at once.
+/// The earlier Send to Kanizu ribbon command, kept so old shortcuts and scripts still work. It is no
+/// longer on the ribbon: it opens Kanizu Sync on its Send tab, which sends only when the user does.
 /// </summary>
 [Transaction(TransactionMode.Manual)]
 public sealed class SendToKanizuCommand : IExternalCommand
 {
-    /// <summary>/send/now starts sending as soon as the page opens; /send, from the sidebar, waits for a click.</summary>
-    public const string Route = "/send/now";
+    public const string Route = "/sync/send";
 
     public Result Execute(ExternalCommandData commandData, ref string message, ElementSet elements)
     {
@@ -37,9 +36,6 @@ public sealed class SendToKanizuCommand : IExternalCommand
                 Handlers = Array.Empty<IRpcHandler>(),
                 RegisterHandlers = WebShellHandlerRegistry.RegisterAll,
             });
-            // A new window opens on InitialRoute and ignores NavigateTo until it has loaded; an open
-            // window reloads on the route. Either way the page starts one send, and the run handler
-            // refuses a second while one is running.
             window.NavigateTo(Route);
             window.Show();
             window.Activate();

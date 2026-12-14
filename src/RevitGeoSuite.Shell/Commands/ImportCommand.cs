@@ -11,6 +11,8 @@ namespace RevitGeoSuite.Shell.Commands;
 [Transaction(TransactionMode.Manual)]
 public sealed class ImportCommand : IExternalCommand
 {
+    public const string Route = "/import";
+
     public Result Execute(ExternalCommandData commandData, ref string message, ElementSet elements)
     {
         try
@@ -20,7 +22,7 @@ public sealed class ImportCommand : IExternalCommand
 
             var options = new WebShellOptions
             {
-                InitialRoute = "/import",
+                InitialRoute = Route,
                 TitleKey = "Import",
                 OwnerHandle = mainWindowHandle,
                 Handlers = Array.Empty<IRpcHandler>(),
@@ -31,7 +33,7 @@ public sealed class ImportCommand : IExternalCommand
             // route's handlers so rail navigation between GEO/IMP/EXP works regardless of entry point.
             var window = WebShellWindowManager.Instance.GetOrCreateWindow(options);
 
-            window.NavigateTo("/import");
+            window.NavigateTo(Route);
             window.Show();
             window.Activate();
 

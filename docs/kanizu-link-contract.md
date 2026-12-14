@@ -209,6 +209,14 @@ Two rows that carry one `revit_key` read as a split that waits for Revit, not as
 
 A core field maps to its parameter by name: unit and fixture `name` to `name`, `alt_name` to `short_name`, unit `category` to `category`, `direction` to `gis_direction`, and level `ordinal` to `ordinal` and `short_name` to `short_name`. Fixture `category` and level `name` have no parameter: a fixture's category only marks it a fixture, and a level's name is the Revit level's own. Unit `restrict` has no parameter: the GDB holds IMDF restrictions there (`employeesonly`), while the type's `gis_restriction` is the side of the ticket gates and picks the category code. A unit `category` row writes `gdbCategory`, not the station code; when the element's floor type has another restriction than `gdbRestriction`, it is listed for a floor type change by hand. Other core fields have no parameter and are listed for a change by hand. The button leaves out rows the model already agrees with and leaves conflicts unticked.
 
+### Reviewing GDB values and shapes in Revit
+
+Open **Kanizu Sync → Review edits**. Each value starts undecided. Compare the two values and choose **Accept GDB** to write the GDB value into Revit or **Keep Revit’s** to record an answer for Kanizu. Keep is available only for the linked model’s station file. Submit each action separately. A kept row stays in the drift file until Kanizu updates it, so it can appear again as undecided. Shape edits have their own review and apply action.
+
+The client echoes the opaque `reviewStamp` from `gisDrift.inspect` on Accept, Keep and Apply shapes. The host checks the open document, project revision, station, model, path and file contents before it writes. A missing or outdated stamp yields `GIS_DRIFT_REVIEW_STALE`. Inspect again before retrying.
+
+After a write, compare the next inspection with the host’s `expectedReviewStamp`. Carry over an unsent choice only when that stamp, the review header and every field of one uniquely matched row agree. Clear sent choices even for skipped rows. A manual review starts over.
+
 ## `gis-drift/<model id>.gis-keep.json` (version 1)
 
 RevitGeoSuite's record of drift rows answered **"Keep Revit's"** in **Review GDB edits** (`gisDrift.keep`), stored beside the model's drift file under the same sanitized file stem (ASCII letters, digits and `-` kept; everything else `_`). Kanizu remains the sole writer of the GDB: it reads the file, lists each entry in its Revit models review, and writes Revit's value into the GDB only during an apply when the entry is ticked and both sides still match its recorded values exactly. The two implementations are [`GisKeep`](../src/RevitGeoSuite.FloorPlanExport.Core/Standards/GisKeep.cs) and Kanizu's `kanizu-core/src/revit/keep.rs`.

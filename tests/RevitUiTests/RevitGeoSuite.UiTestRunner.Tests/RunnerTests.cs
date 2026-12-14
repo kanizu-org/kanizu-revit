@@ -244,3 +244,26 @@ public class DriftFixtureTests
             written["rows"]![0]!.AsObject().Select(pair => pair.Key).OrderBy(key => key));
     }
 }
+
+public class ReviewInputTests
+{
+    [Theory]
+    [InlineData("station", "one.json", "one.json", true)]
+    [InlineData("picked", "one.json", "one.json", false)]
+    [InlineData("station", "one.json", "two.json", false)]
+    [InlineData("station", "", "", false)]
+    [InlineData("none", "", "one.json", false)]
+    public void RealDriftRequiresTheStationFileOnScreen(string source, string expected, string shown, bool allowed)
+    {
+        Assert.Equal(allowed, GisStandardRun.IsStationReview(source, expected, shown));
+    }
+
+    [Fact]
+    public void ADirectSendRequiresTheLinkStampFromTheStateRead()
+    {
+        var state = new JsonObject { ["linkStamp"] = "station-A" };
+        Assert.Equal("station-A", GisStandardRun.SendStamp(state));
+        Assert.Throws<InvalidOperationException>(() => GisStandardRun.SendStamp(new JsonObject()));
+        Assert.Throws<InvalidOperationException>(() => GisStandardRun.SendStamp(null));
+    }
+}

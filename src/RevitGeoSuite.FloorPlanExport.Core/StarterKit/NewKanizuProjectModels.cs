@@ -955,3 +955,74 @@ public sealed class NewKanizuProjectPlan
         return root.ToString(indented ? Formatting.Indented : Formatting.None).Replace("\r\n", "\n") + (indented ? "\n" : string.Empty);
     }
 }
+
+/// <summary>Observed Revit plan view read back after initialization to verify real GIS export views per required level.</summary>
+public sealed class ObservedGisExportViewInfo
+{
+    public ObservedGisExportViewInfo(
+        long viewElementId,
+        string viewName,
+        long? genLevelElementId,
+        string? genLevelName,
+        bool isFloorPlan,
+        bool isTemplate,
+        string? appliedViewTemplateName)
+    {
+        ViewElementId = viewElementId;
+        ViewName = (viewName ?? string.Empty).Trim();
+        GenLevelElementId = genLevelElementId;
+        GenLevelName = (genLevelName ?? string.Empty).Trim();
+        IsFloorPlan = isFloorPlan;
+        IsTemplate = isTemplate;
+        AppliedViewTemplateName = string.IsNullOrWhiteSpace(appliedViewTemplateName) ? null : appliedViewTemplateName!.Trim();
+    }
+
+    public long ViewElementId { get; }
+
+    public string ViewName { get; }
+
+    public long? GenLevelElementId { get; }
+
+    public string GenLevelName { get; }
+
+    public bool IsFloorPlan { get; }
+
+    public bool IsTemplate { get; }
+
+    public string? AppliedViewTemplateName { get; }
+}
+
+/// <summary>Strict frozen-GUID readback of Project Information shared parameters (never via name fallback).</summary>
+public sealed class ObservedProjectInfoGuidReadback
+{
+    public bool HasModelRoleByGuid { get; set; }
+
+    public string ModelRole { get; set; } = string.Empty;
+
+    public bool HasKitVersionByGuid { get; set; }
+
+    public string KitVersion { get; set; } = string.Empty;
+
+    public bool HasStandardVersionByGuid { get; set; }
+
+    public string StandardVersion { get; set; } = string.Empty;
+}
+
+/// <summary>
+/// Post-commit readback state supplied to <see cref="NewKanizuProjectPlanner.EvaluatePostInitReadiness"/>
+/// so readiness is always evaluated from real Revit state rather than requested writes.
+/// </summary>
+public sealed class PostInitVerificationSnapshot
+{
+    public ResolvedTemplateSeed? TemplateSeed { get; set; }
+
+    public ObservedProjectInfoGuidReadback? ProjectInfo { get; set; }
+
+    public IReadOnlyList<string> LoadedFamilyNames { get; set; } = Array.Empty<string>();
+
+    public IReadOnlyList<ObservedGisExportViewInfo> ExportViews { get; set; } = Array.Empty<ObservedGisExportViewInfo>();
+
+    public IReadOnlyList<string>? ExpectedRequiredFamilyNames { get; set; }
+
+    public bool RequireStrictGuidBindings { get; set; }
+}

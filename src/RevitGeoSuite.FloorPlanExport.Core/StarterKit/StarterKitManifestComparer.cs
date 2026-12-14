@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using RevitGeoSuite.FloorPlanExport.Core.Standards;
 
 namespace RevitGeoSuite.FloorPlanExport.Core.StarterKit;
 
@@ -300,6 +301,18 @@ public static class StarterKitManifestComparer
         CompareScalar("schedules", expected.Name, "category", expected.Category, actual.Category, findings);
         CompareScalar("schedules", expected.Name, "emptyMeansPass", expected.EmptyMeansPass.ToString(), actual.EmptyMeansPass.ToString(), findings);
         CompareScalar("schedules", expected.Name, "hasGisKindFilter", expected.HasGisKindFilter.ToString(), actual.HasGisKindFilter.ToString(), findings);
+        if (actual.IsKeySchedule && !expected.IsKeySchedule)
+        {
+            findings.Add(new ManifestDiffFinding(
+                ManifestDiffKind.Mismatch,
+                "schedules",
+                expected.Name,
+                "isKeySchedule",
+                bool.FalseString,
+                bool.TrueString,
+                TemplateStandardDefinitions.TypeConflictGuidance(expected.Name, QaScheduleTypeConflict.KeySchedule)));
+        }
+
         CompareStringList("schedules", expected.Name, "fields", expected.Fields, actual.Fields, findings);
         CompareFilterRuleList("schedules", expected.Name, "filters", expected.Filters, actual.Filters, findings);
     }
