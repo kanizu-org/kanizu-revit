@@ -12,6 +12,7 @@ using RevitGeoSuite.Core.Plateau.Tiles3D;
 using RevitGeoSuite.Core.ProjectMetadata;
 using RevitGeoSuite.Core.Storage;
 using RevitGeoSuite.Core.Workflow;
+using RevitGeoSuite.FloorPlanExport.Core;
 using RevitGeoSuite.FloorPlanExport.Core.Bootstrap;
 using RevitGeoSuite.FloorPlanExport.Core.GisTools;
 using RevitGeoSuite.FloorPlanExport.Core.ShellImport;
@@ -100,6 +101,8 @@ public sealed class KanizuBootstrapSyncResult
 
     public List<string> LegacyFilesForCleanup { get; set; } = new();
 
+    public string? PreservedDxfBackupDirectory { get; set; }
+
     public List<KanizuBootstrapStepSummary> Steps { get; set; } = new();
 
     public List<string> Warnings { get; set; } = new();
@@ -111,6 +114,11 @@ public sealed class KanizuBootstrapSyncResult
         if (!Succeeded && !string.IsNullOrWhiteSpace(FailureReason))
         {
             sb.AppendLine($"Failure: {FailureReason}");
+        }
+
+        if (!string.IsNullOrWhiteSpace(PreservedDxfBackupDirectory))
+        {
+            sb.AppendLine($"Preserved DXF Backups: {PreservedDxfBackupDirectory}");
         }
 
         sb.AppendLine($"Document: {DocumentTitle} | CRS: EPSG:{ProjectEpsg}");
@@ -237,7 +245,16 @@ public static class KanizuBootstrapSyncCoordinator
             state.ExistingNorthReference ??= syncState.AdoptedAnchor?.NorthReference;
         }
 
-        state.LiveTransform = SampleLiveSharedCoordinateTransform(doc);
+        if (TrySampleLiveSharedCoordinateTransform(doc, out SampledSharedCoordinateTransformSnapshot? liveTransform, out string? liveSampleError))
+        {
+            state.LiveTransform = liveTransform;
+            state.LiveTransformSamplingError = null;
+        }
+        else
+        {
+            state.LiveTransform = null;
+            state.LiveTransformSamplingError = liveSampleError;
+        }
 
         // Group non-template FloorPlan views by GenLevel ID and pick the preferred working/non-export view.
         Dictionary<long, List<ViewPlan>> floorPlanGroups = GroupFloorPlansByLevelId(doc);
@@ -324,28 +341,66 @@ public static class KanizuBootstrapSyncCoordinator
     /// <summary>
     /// Samples Revit's live <see cref="Document.ActiveProjectLocation"/> and <see cref="Document.SiteLocation"/>
     /// at the exact <see cref="BasePoint.GetSurveyPoint"/> anchor used by <see cref="ProjectLocationWriter"/> (P0-4).
+    /// Throws on sampling errors so live drift verification fails closed instead of silently skipping drift checks.
     /// </summary>
-    public static SampledSharedCoordinateTransformSnapshot? SampleLiveSharedCoordinateTransform(Document doc)
+    public static SampledSharedCoordinateTransformSnapshot SampleLiveSharedCoordinateTransform(Document doc)
     {
-        if (doc is null || doc.IsFamilyDocument)
+        if (!TrySampleLiveSharedCoordinateTransform(doc, out SampledSharedCoordinateTransformSnapshot? snapshot, out string? error)
+            || snapshot is null)
         {
-            return null;
+            throw new InvalidOperationException(
+                error ?? "Failed to sample live shared-coordinate transform from active Revit document.");
+        }
+
+        return snapshot;
+    }
+
+    /// <summary>
+    /// Attempts to sample Revit's live <see cref="Document.ActiveProjectLocation"/> and <see cref="Document.SiteLocation"/>
+    /// at <see cref="BasePoint.GetSurveyPoint"/>, returning a diagnostic <paramref name="error"/> whenever sampling fails
+    /// so callers can fail closed on adopted documents rather than silently skipping drift verification.
+    /// </summary>
+    public static bool TrySampleLiveSharedCoordinateTransform(
+        Document doc,
+        out SampledSharedCoordinateTransformSnapshot? snapshot,
+        out string? error)
+    {
+        snapshot = null;
+        error = null;
+
+        if (doc is null)
+        {
+            error = "Document is null.";
+            return false;
+        }
+
+        if (doc.IsFamilyDocument)
+        {
+            error = "Cannot sample shared-coordinate transform on a family document.";
+            return false;
         }
 
         try
         {
             ProjectLocation? activeLoc = doc.ActiveProjectLocation;
-            BasePoint? surveyPoint = BasePoint.GetSurveyPoint(doc);
-            if (activeLoc is null || surveyPoint is null)
+            if (activeLoc is null)
             {
-                return null;
+                error = "Document.ActiveProjectLocation is null.";
+                return false;
+            }
+
+            BasePoint? surveyPoint = BasePoint.GetSurveyPoint(doc);
+            if (surveyPoint is null)
+            {
+                error = "BasePoint.GetSurveyPoint(doc) returned null.";
+                return false;
             }
 
             ProjectPosition surveyPos = activeLoc.GetProjectPosition(surveyPoint.Position);
             double angleRad = ProjectLocationTransformHelper.GetTrueNorthAngleRadians(activeLoc);
             SiteLocation? siteLoc = doc.SiteLocation;
 
-            return new SampledSharedCoordinateTransformSnapshot
+            snapshot = new SampledSharedCoordinateTransformSnapshot
             {
                 ActiveProjectLocationName = activeLoc.Name ?? string.Empty,
                 ActiveProjectLocationUniqueId = activeLoc.UniqueId ?? string.Empty,
@@ -356,10 +411,12 @@ public static class KanizuBootstrapSyncCoordinator
                 SurveyPointElevationMeters = surveyPos.Elevation * FeetToMeters,
                 TrueNorthAngleRadians = angleRad,
             };
+            return true;
         }
-        catch (Exception)
+        catch (Exception ex)
         {
-            return null;
+            error = $"Exception sampling ActiveProjectLocation / SurveyPoint transform: {ex.Message}";
+            return false;
         }
     }
 
@@ -409,12 +466,37 @@ public static class KanizuBootstrapSyncCoordinator
         // Preflight plan for CreateNewProject before opening/creating any Revit document (enforces ModelId clone guard, template path, etc.).
         KanizuBootstrapSyncPlanner.Plan(loaded, effectiveOptions, existingDocument: null);
 
-        // CreateNewProject mode: Step 1 resolves StarterKit template and opens a fresh project document.
-        (Document createdDoc, string resolvedTemplatePath, bool usedStarterKitBootstrapper, HashSet<long> step1CreatedLevelIds, List<string> templateWarnings) =
+        // CreateNewProject mode: Step 1 resolves StarterKit template and opens a fresh project document (fail-closed, no raw fallback).
+        (Document createdDoc, string resolvedTemplatePath, string starterMintedModelId, HashSet<long> step1CreatedLevelIds, List<string> templateWarnings) =
             CreateNewProjectDocument(application, loaded, effectiveOptions);
 
         try
         {
+            // P0-4 / Finding 9: Run SaveAs inside ExecuteOnDocument AFTER TransactionGroup assimilation
+            // while external DXF backups are still retained, so a SaveAs failure cleanly restores external DXFs.
+            Action<Document, KanizuBootstrapSyncResult>? saveAsBeforeDxfCommit = null;
+            if (!string.IsNullOrWhiteSpace(effectiveOptions.SaveAsRvtPath))
+            {
+                string fullSavePath = Path.GetFullPath(effectiveOptions.SaveAsRvtPath!.Trim());
+                saveAsBeforeDxfCommit = (docToSave, syncRes) =>
+                {
+                    string? saveDir = Path.GetDirectoryName(fullSavePath);
+                    if (!string.IsNullOrEmpty(saveDir))
+                    {
+                        Directory.CreateDirectory(saveDir);
+                    }
+
+                    SaveAsOptions saveOptions = new()
+                    {
+                        OverwriteExistingFile = true,
+                        Compact = true,
+                    };
+                    docToSave.SaveAs(fullSavePath, saveOptions);
+                    syncRes.SavedRvtPath = fullSavePath;
+                    syncRes.DocumentTitle = docToSave.Title ?? Path.GetFileNameWithoutExtension(fullSavePath);
+                };
+            }
+
             KanizuBootstrapSyncResult result = ExecuteOnDocument(
                 createdDoc,
                 loaded,
@@ -422,33 +504,14 @@ public static class KanizuBootstrapSyncCoordinator
                 preflightHandovers,
                 createdFromTemplate: true,
                 resolvedTemplatePath: resolvedTemplatePath,
-                usedStarterKitBootstrapper: usedStarterKitBootstrapper,
+                expectedCreatedModelId: starterMintedModelId,
                 step1CreatedLevelIds: step1CreatedLevelIds,
-                initialWarnings: templateWarnings);
+                initialWarnings: templateWarnings,
+                afterAssimilateBeforeDxfCommit: saveAsBeforeDxfCommit);
 
             if (!result.Succeeded)
             {
                 throw new InvalidOperationException(result.FailureReason ?? "Kanizu Bootstrap Sync did not complete successfully.");
-            }
-
-            // P0-4: Run SaveAs ONLY after successful TransactionGroup assimilation and verification.
-            if (!string.IsNullOrWhiteSpace(effectiveOptions.SaveAsRvtPath))
-            {
-                string fullSavePath = Path.GetFullPath(effectiveOptions.SaveAsRvtPath!.Trim());
-                string? saveDir = Path.GetDirectoryName(fullSavePath);
-                if (!string.IsNullOrEmpty(saveDir))
-                {
-                    Directory.CreateDirectory(saveDir);
-                }
-
-                SaveAsOptions saveOptions = new()
-                {
-                    OverwriteExistingFile = true,
-                    Compact = true,
-                };
-                createdDoc.SaveAs(fullSavePath, saveOptions);
-                result.SavedRvtPath = fullSavePath;
-                result.DocumentTitle = createdDoc.Title ?? Path.GetFileNameWithoutExtension(fullSavePath);
             }
 
             if (closeCreatedDocumentAfterSave)
@@ -484,9 +547,10 @@ public static class KanizuBootstrapSyncCoordinator
         KanizuBootstrapHandoverPreflightResult preflightHandovers,
         bool createdFromTemplate,
         string? resolvedTemplatePath = null,
-        bool usedStarterKitBootstrapper = false,
+        string? expectedCreatedModelId = null,
         HashSet<long>? step1CreatedLevelIds = null,
-        IReadOnlyList<string>? initialWarnings = null)
+        IReadOnlyList<string>? initialWarnings = null,
+        Action<Document, KanizuBootstrapSyncResult>? afterAssimilateBeforeDxfCommit = null)
     {
         EnsureEditableProjectDocument(doc);
 
@@ -518,6 +582,29 @@ public static class KanizuBootstrapSyncCoordinator
         // Pure planning + all P0-1 / P0-3 / P0-4 guards run BEFORE staging external DXFs or starting any Revit transaction.
         KanizuBootstrapSyncPlan plan = KanizuBootstrapSyncPlanner.Plan(loaded, planOptions, existingState);
 
+        // Finding 12: Resolve model-owned handover linkage OR validate/migrate legacy v1 sidecars read-only BEFORE
+        // staging external DXFs or starting any Revit transaction (rejects corrupt/ambiguous/unmatched sidecars fail-fast).
+        Func<string, bool> elementExistsInDoc = uid => !string.IsNullOrWhiteSpace(uid) && doc.GetElement(uid) is not null;
+        HandoverLinkResolutionResult<ShellImportLinkFile> resolvedShellLink =
+            plan.ShellImportPlan.Action == BootstrapHandoverAction.ExecuteImport
+                ? KanizuBootstrapLegacySidecarMigrator.ResolveShellLink(
+                    existingSyncState?.LegacyShellLinkJson,
+                    plan.ShellImportPlan.FilePath,
+                    loaded.Manifest,
+                    isExistingProjectSync: !createdFromTemplate,
+                    elementExistsInDoc)
+                : new HandoverLinkResolutionResult<ShellImportLinkFile>(null, null, 0, 0, Array.Empty<string>());
+
+        HandoverLinkResolutionResult<VerticalImportLinkFile> resolvedVerticalLink =
+            plan.VerticalImportPlan.Action == BootstrapHandoverAction.ExecuteImport
+                ? KanizuBootstrapLegacySidecarMigrator.ResolveVerticalLink(
+                    existingSyncState?.LegacyVerticalLinkJson,
+                    plan.VerticalImportPlan.FilePath,
+                    loaded.Manifest,
+                    isExistingProjectSync: !createdFromTemplate,
+                    elementExistsInDoc)
+                : new HandoverLinkResolutionResult<VerticalImportLinkFile>(null, null, 0, 0, Array.Empty<string>());
+
         KanizuBootstrapSyncResult result = new()
         {
             Succeeded = false,
@@ -535,15 +622,36 @@ public static class KanizuBootstrapSyncCoordinator
         }
 
         result.Warnings.AddRange(plan.Warnings);
+        result.Warnings.AddRange(resolvedShellLink.Warnings);
+        result.Warnings.AddRange(resolvedVerticalLink.Warnings);
 
         // Stage all external DXF files BEFORE opening the Revit TransactionGroup, retaining byte-for-byte backups.
         using KanizuBootstrapExternalDxfStage dxfStage = new(loaded.Paths.BootstrapDirectory);
         Dictionary<string, BootstrapDxfPlanResult> stagedDxfPlansByPath = new(StringComparer.OrdinalIgnoreCase);
 
-        StagePlannedDxf(plan.SiteMapDxfPlan, plan.CoordinatePlan, dxfStage, stagedDxfPlansByPath, result);
-        foreach (BootstrapDxfLinkPlan floorPlan in plan.FloorGdbDxfPlans)
+        try
         {
-            StagePlannedDxf(floorPlan, plan.CoordinatePlan, dxfStage, stagedDxfPlansByPath, result);
+            StagePlannedDxf(loaded.Paths.BootstrapDirectory, plan.SiteMapDxfPlan, plan.CoordinatePlan, dxfStage, stagedDxfPlansByPath, result);
+            foreach (BootstrapDxfLinkPlan floorPlan in plan.FloorGdbDxfPlans)
+            {
+                StagePlannedDxf(loaded.Paths.BootstrapDirectory, floorPlan, plan.CoordinatePlan, dxfStage, stagedDxfPlansByPath, result);
+            }
+        }
+        catch (Exception ex)
+        {
+            dxfStage.Rollback();
+            result.Succeeded = false;
+            if (dxfStage.HasRollbackErrors)
+            {
+                result.PreservedDxfBackupDirectory = dxfStage.BackupDirectoryPath;
+                result.Warnings.AddRange(dxfStage.RollbackErrors);
+                string combined = $"{ex.Message} {dxfStage.FormatRollbackErrorReport()}";
+                result.FailureReason = combined;
+                throw new InvalidOperationException(combined, ex);
+            }
+
+            result.FailureReason = ex.Message;
+            throw;
         }
 
         // Start ONE outer TransactionGroup covering all Revit document mutations.
@@ -551,6 +659,14 @@ public static class KanizuBootstrapSyncCoordinator
         if (outerGroup.Start() != TransactionStatus.Started)
         {
             dxfStage.Rollback();
+            if (dxfStage.HasRollbackErrors)
+            {
+                result.PreservedDxfBackupDirectory = dxfStage.BackupDirectoryPath;
+                result.Warnings.AddRange(dxfStage.RollbackErrors);
+                throw new InvalidOperationException(
+                    $"Revit failed to start the outer Kanizu Bootstrap Sync transaction group. {dxfStage.FormatRollbackErrorReport()}");
+            }
+
             throw new InvalidOperationException("Revit failed to start the outer Kanizu Bootstrap Sync transaction group.");
         }
 
@@ -562,15 +678,20 @@ public static class KanizuBootstrapSyncCoordinator
                 "Template",
                 "ok",
                 createdFromTemplate
-                    ? $"Created from '{Path.GetFileName(resolvedTemplatePath ?? "template.rte")}'"
-                        + (usedStarterKitBootstrapper ? " via Kanizu StarterKit bootstrapper." : ".")
+                    ? $"Created from '{Path.GetFileName(resolvedTemplatePath ?? "template.rte")}' via Kanizu StarterKit bootstrapper."
                     : $"Re-syncing open document '{doc.Title}'."));
 
             // Step 2: Shared coordinates & geodetic metadata (skipped when unchanged already-adopted frame)
-            string resolvedModelId = ApplySharedCoordinatesAndMetadata(doc, loaded, plan.CoordinatePlan, result);
+            string resolvedModelId = ApplySharedCoordinatesAndMetadata(
+                doc,
+                loaded,
+                plan.CoordinatePlan,
+                createdFromTemplate,
+                expectedCreatedModelId,
+                result);
             result.ModelId = resolvedModelId;
 
-            // Step 3: Create / match levels and FloorPlan views (preserving existing equal/unrelated metadata)
+            // Step 3: Create / match levels and FloorPlan views (strict required metadata writes)
             Dictionary<string, (Level Level, ViewPlan FloorPlan)> levelsByKey =
                 SyncLevelsAndFloorPlans(doc, plan.Levels, step1CreatedLevelIds, result, out List<PersistedBootstrapLevelBinding> levelBindings);
 
@@ -590,12 +711,12 @@ public static class KanizuBootstrapSyncCoordinator
             // Step 6: Lightweight 3D Surrounding PLATEAU Buildings (KNZ_Ref_ContextBuildings_3D)
             ExecuteContextBuildingsStep(doc, plan.ContextBuildingsPlan, plan.CoordinatePlan, result);
 
-            // Step 7: Native 3D ShellImport (inside outer group, zero sidecars in B, fail-fast)
+            // Step 7: Native 3D ShellImport (inside outer group, zero sidecars in B, fail-fast, live SkipExisting verification)
             ShellImportLinkFile? updatedShellLink = ExecuteShellImportStep(
                 doc,
                 plan.ShellImportPlan,
                 preflightHandovers,
-                existingSyncState,
+                resolvedShellLink.LinkFile,
                 result);
 
             // Step 8: Native 3D VerticalImport (inside outer group, StairsEditScope outside transactions, zero sidecars in B, fail-fast)
@@ -603,10 +724,10 @@ public static class KanizuBootstrapSyncCoordinator
                 doc,
                 plan.VerticalImportPlan,
                 preflightHandovers,
-                existingSyncState,
+                resolvedVerticalLink.LinkFile,
                 result);
 
-            // Step 9: Persist bindings, station identity, adopted anchor, sampled live transform, and in-model v1 handover linkage.
+            // Step 9: Persist bindings, station identity, preserved/updated adopted baseline, and in-model v1 handover linkage.
             PersistBootstrapSyncState(
                 doc,
                 loaded,
@@ -617,7 +738,7 @@ public static class KanizuBootstrapSyncCoordinator
                 updatedShellLink,
                 updatedVerticalLink);
 
-            // Step 10: Final state verification before assimilation.
+            // Step 10: Final state verification (including bound level metadata readback!) BEFORE assimilation.
             VerifyFinalDocumentState(doc, plan, resolvedModelId, loaded.Paths.BootstrapDirectory);
 
             TransactionStatus assimilateStatus = outerGroup.Assimilate();
@@ -627,8 +748,11 @@ public static class KanizuBootstrapSyncCoordinator
                     $"Revit did not assimilate the Kanizu Bootstrap Sync transaction group (status: {assimilateStatus}).");
             }
 
-            // Finalize external DXF backups ONLY after successful assimilation.
-            dxfStage.Commit();
+            // Finding 9: Retain external DXF backups through post-assimilate persistence (SaveAs for new projects),
+            // deleting backups ONLY after SaveAs succeeds and restoring backups cleanly if SaveAs fails.
+            dxfStage.CommitAfter(afterAssimilateBeforeDxfCommit is null
+                ? null
+                : () => afterAssimilateBeforeDxfCommit(doc, result));
 
             if (result.LegacyFilesForCleanup.Count > 0)
             {
@@ -655,12 +779,29 @@ public static class KanizuBootstrapSyncCoordinator
 
             dxfStage.Rollback();
             result.Succeeded = false;
+
+            if (dxfStage.HasRollbackErrors)
+            {
+                result.PreservedDxfBackupDirectory = dxfStage.BackupDirectoryPath;
+                result.Warnings.AddRange(dxfStage.RollbackErrors);
+                string report = dxfStage.FormatRollbackErrorReport();
+                bool alreadyReported = ex.Message.IndexOf(dxfStage.BackupDirectoryPath, StringComparison.OrdinalIgnoreCase) >= 0;
+                string combinedMessage = alreadyReported ? ex.Message : $"{ex.Message} {report}";
+                result.FailureReason = combinedMessage;
+                if (alreadyReported)
+                {
+                    throw;
+                }
+
+                throw new InvalidOperationException(combinedMessage, ex);
+            }
+
             result.FailureReason = ex.Message;
             throw;
         }
     }
 
-    private static (Document Document, string TemplatePath, bool UsedStarterKitBootstrapper, HashSet<long> Step1CreatedLevelIds, List<string> Warnings) CreateNewProjectDocument(
+    private static (Document Document, string TemplatePath, string MintedModelId, HashSet<long> Step1CreatedLevelIds, List<string> Warnings) CreateNewProjectDocument(
         Application app,
         LoadedKanizuBootstrap loaded,
         KanizuBootstrapSyncOptions options)
@@ -683,51 +824,63 @@ public static class KanizuBootstrapSyncCoordinator
                 desiredLevelId: l.Id.Trim()))
             .ToList();
 
-        // Try full Kanizu StarterKit bootstrap first (mints ModelId, stamps authoring role & standard v3, levels, GIS views).
+        // Finding 4: Fail closed on ANY StarterKit identity, readiness, or initialization failure.
+        // NEVER catch exceptions or ignore starterResult.Succeeded to fall back to raw NewProjectDocument!
+        NewKanizuProjectOptions starterOptions = new()
+        {
+            StationName = loaded.Manifest.StationName.Trim(),
+            StationCode = loaded.Manifest.StationId.Trim(),
+            InitializationMode = NewKanizuProjectInitializationMode.CreateFromTemplate,
+            TemplatePath = templatePath,
+            Levels = starterLevels,
+            CreateExportPlanViews = true,
+            CreateWorkingPlanViews = true,
+            CreateAreaPlanViews = false,
+        };
+
+        (Document? doc, NewKanizuProjectResult starterResult) = NewKanizuProjectBootstrapper.CreateNewProject(
+            app,
+            starterOptions,
+            kitSpec: null,
+            saveAsRvtPath: null,
+            closeAfterSave: false);
+
         try
         {
-            NewKanizuProjectOptions starterOptions = new()
+            KanizuBootstrapSyncPlanner.EnsureStarterKitInitializationSucceeded(
+                documentCreated: doc is not null,
+                succeeded: starterResult is not null && starterResult.Succeeded,
+                mintedModelId: starterResult?.ModelId,
+                postInitReadiness: starterResult?.PostInitReadiness,
+                warnings: starterResult?.Warnings);
+        }
+        catch
+        {
+            if (doc is not null && doc.IsValidObject)
             {
-                StationName = loaded.Manifest.StationName.Trim(),
-                StationCode = loaded.Manifest.StationId.Trim(),
-                InitializationMode = NewKanizuProjectInitializationMode.CreateFromTemplate,
-                TemplatePath = templatePath,
-                Levels = starterLevels,
-                CreateExportPlanViews = true,
-                CreateWorkingPlanViews = true,
-                CreateAreaPlanViews = false,
-            };
-
-            (Document? doc, NewKanizuProjectResult starterResult) = NewKanizuProjectBootstrapper.CreateNewProject(
-                app,
-                starterOptions,
-                kitSpec: null,
-                saveAsRvtPath: null,
-                closeAfterSave: false);
-
-            if (doc is not null)
-            {
-                warnings.AddRange(starterResult.Warnings);
-                foreach (InitializedKanizuLevelResult lvl in starterResult.Levels)
+                try
                 {
-                    if (lvl.WasCreated && lvl.LevelElementId > 0)
-                    {
-                        step1CreatedLevelIds.Add(lvl.LevelElementId);
-                    }
+                    doc.Close(false);
                 }
+                catch (Exception)
+                {
+                    // Best-effort cleanup of rejected new project document.
+                }
+            }
 
-                return (doc, templatePath, true, step1CreatedLevelIds, warnings);
+            throw;
+        }
+
+        warnings.AddRange(starterResult!.Warnings);
+        foreach (InitializedKanizuLevelResult lvl in starterResult.Levels)
+        {
+            if (lvl.WasCreated && lvl.LevelElementId > 0)
+            {
+                step1CreatedLevelIds.Add(lvl.LevelElementId);
             }
         }
-        catch (Exception ex)
-        {
-            warnings.Add(
-                $"StarterKit template bootstrapper fell back to plain NewProjectDocument('{Path.GetFileName(templatePath)}'): {ex.Message}");
-        }
 
-        Document fallbackDoc = app.NewProjectDocument(templatePath)
-            ?? throw new InvalidOperationException($"Revit failed to create a new project document from '{templatePath}'.");
-        return (fallbackDoc, templatePath, false, step1CreatedLevelIds, warnings);
+        return (doc!, templatePath, starterResult.ModelId.Trim(), step1CreatedLevelIds, warnings);
     }
 
     private static string ResolveRuntimeTemplatePath(Application app, KanizuBootstrapSyncOptions options)
@@ -785,6 +938,8 @@ public static class KanizuBootstrapSyncCoordinator
         Document doc,
         LoadedKanizuBootstrap loaded,
         BootstrapCoordinateSetupPlan coordPlan,
+        bool createdFromTemplate,
+        string? expectedCreatedModelId,
         KanizuBootstrapSyncResult result)
     {
         GeoProjectInfoStorage geoStore = new();
@@ -835,9 +990,29 @@ public static class KanizuBootstrapSyncCoordinator
             updatedInfo = applyResult.SavedGeoProjectInfo;
         }
 
-        // P0-3 Hard Rule 2: Preserve existing ModelId (or mint fresh for an unbound project), preserve federation
-        // metadata, and persist station binding alongside GeoProjectInfo JSON.
-        if (!string.IsNullOrWhiteSpace(previousInfo?.ModelId))
+        // P0-3 Hard Rule 2 & Finding 4:
+        // For new projects, require the freshly minted StarterKit ModelId (never silently inherit template identity).
+        // For existing projects, preserve existing ModelId or mint fresh for an unbound project.
+        if (createdFromTemplate)
+        {
+            if (string.IsNullOrWhiteSpace(expectedCreatedModelId))
+            {
+                throw new KanizuBootstrapPreflightException(
+                    "BS-STARTER-INIT",
+                    "New project is missing the freshly minted StarterKit ModelId.");
+            }
+
+            if (string.IsNullOrWhiteSpace(previousInfo?.ModelId)
+                || !string.Equals(previousInfo!.ModelId!.Trim(), expectedCreatedModelId!.Trim(), StringComparison.OrdinalIgnoreCase))
+            {
+                throw new KanizuBootstrapPreflightException(
+                    "BS-STARTER-INIT",
+                    $"New project GeoProjectInfo.ModelId ('{previousInfo?.ModelId ?? "(none)"}') does not match StarterKit minted ModelId '{expectedCreatedModelId}'.");
+            }
+
+            updatedInfo.ModelId = expectedCreatedModelId.Trim();
+        }
+        else if (!string.IsNullOrWhiteSpace(previousInfo?.ModelId))
         {
             updatedInfo.ModelId = previousInfo!.ModelId;
         }
@@ -919,14 +1094,8 @@ public static class KanizuBootstrapSyncCoordinator
 
     private static CrsReference BuildCrsReference(int projectEpsg)
     {
-        CrsRegistry registry = new();
-        return registry.TryGetByEpsgCode(projectEpsg, out CrsDefinition? definition) && definition is not null
-            ? definition.ToReference()
-            : new CrsReference
-            {
-                EpsgCode = projectEpsg,
-                NameSnapshot = $"EPSG:{projectEpsg}",
-            };
+        // Finding 5: Strictly resolve from CrsRegistry; NEVER construct a fallback CrsReference for unsupported codes.
+        return KanizuBootstrapManifestLoader.ResolveSupportedMetricProjectedCrs(projectEpsg).ToReference();
     }
 
     private static Dictionary<string, (Level Level, ViewPlan FloorPlan)> SyncLevelsAndFloorPlans(
@@ -944,110 +1113,123 @@ public static class KanizuBootstrapSyncCoordinator
             .Cast<ViewFamilyType>()
             .FirstOrDefault(vft => vft.ViewFamily == ViewFamily.FloorPlan);
 
-        RunVerifiedTransaction(doc, "Kanizu Bootstrap: Sync Levels & Floor Plans", () =>
+        bool needsLevelMetadataWrites = levelPlans.Any(i => i.WriteGisLevelId || i.WriteGisShortName || i.WriteGisOrdinal);
+        string? sharedParamsPath = needsLevelMetadataWrites ? ScopedSharedParametersFile.EnsureShippedFilePath() : null;
+
+        using (sharedParamsPath is not null ? new ScopedSharedParametersFile(doc.Application, sharedParamsPath) : null)
         {
-            Dictionary<long, List<ViewPlan>> existingPlanGroups = GroupFloorPlansByLevelId(doc);
-
-            foreach (BootstrapLevelSyncItem item in levelPlans)
+            RunVerifiedTransaction(doc, "Kanizu Bootstrap: Sync Levels & Floor Plans", () =>
             {
-                double targetFeet = item.InternalElevationMeters * MetersToFeet;
-                Level? level = null;
-
-                if (item.MatchedLevelElementId.HasValue)
+                if (needsLevelMetadataWrites)
                 {
-                    level = doc.GetElement(new ElementId(item.MatchedLevelElementId.Value)) as Level;
+                    new SharedParameterManager(doc).EnsureParameters(result.Warnings);
+                    doc.Regenerate();
                 }
 
-                if (level is null)
+                Dictionary<long, List<ViewPlan>> existingPlanGroups = GroupFloorPlansByLevelId(doc);
+
+                foreach (BootstrapLevelSyncItem item in levelPlans)
                 {
-                    level = Level.Create(doc, targetFeet);
-                    TryRenameElement(level, item.Name);
-                    result.LevelsCreated++;
-                }
-                else
-                {
-                    double deltaFeet = targetFeet - level.ProjectElevation;
-                    if (Math.Abs(deltaFeet) > LevelMoveToleranceFeet)
+                    double targetFeet = item.InternalElevationMeters * MetersToFeet;
+                    Level? level = null;
+
+                    if (item.MatchedLevelElementId.HasValue)
                     {
-                        ElementTransformUtils.MoveElement(doc, level.Id, new XYZ(0.0d, 0.0d, deltaFeet));
+                        level = doc.GetElement(new ElementId(item.MatchedLevelElementId.Value)) as Level;
                     }
 
-                    if (step1CreatedLevelIds is not null && step1CreatedLevelIds.Contains(level.Id.Value))
+                    if (level is null)
                     {
+                        level = Level.Create(doc, targetFeet);
+                        TryRenameElement(level, item.Name);
                         result.LevelsCreated++;
                     }
                     else
                     {
-                        result.LevelsReused++;
+                        double deltaFeet = targetFeet - level.ProjectElevation;
+                        if (Math.Abs(deltaFeet) > LevelMoveToleranceFeet)
+                        {
+                            ElementTransformUtils.MoveElement(doc, level.Id, new XYZ(0.0d, 0.0d, deltaFeet));
+                        }
+
+                        if (step1CreatedLevelIds is not null && step1CreatedLevelIds.Contains(level.Id.Value))
+                        {
+                            result.LevelsCreated++;
+                        }
+                        else
+                        {
+                            result.LevelsReused++;
+                        }
                     }
-                }
 
-                // P0-3 Hard Rule 5: Only write fields that are genuinely empty or explicitly authorized for overwrite.
-                if (item.WriteGisLevelId)
-                {
-                    TrySetSharedString(level, GisSharedParameters.LevelId, item.LevelId);
-                }
-
-                if (item.WriteGisShortName)
-                {
-                    TrySetSharedString(level, GisSharedParameters.ShortName, item.Name);
-                }
-
-                if (item.WriteGisOrdinal)
-                {
-                    TrySetSharedInt(level, GisSharedParameters.Ordinal, item.Ordinal);
-                }
-
-                bindings.Add(new PersistedBootstrapLevelBinding
-                {
-                    ManifestLevelId = item.LevelId,
-                    RevitLevelUniqueId = level.UniqueId ?? string.Empty,
-                    RevitLevelElementId = level.Id.Value,
-                    SyncKey = item.LevelId,
-                    HandoverLabels = item.HandoverLabels.ToList(),
-                });
-
-                ViewPlan? floorPlan = null;
-                if (item.MatchedFloorPlanViewId.HasValue)
-                {
-                    ViewPlan? matched = doc.GetElement(new ElementId(item.MatchedFloorPlanViewId.Value)) as ViewPlan;
-                    if (matched is not null
-                        && !matched.Name.StartsWith("GIS_Export_", StringComparison.OrdinalIgnoreCase))
+                    // P0-3 Hard Rule 5 & Finding 6: Write fields that are genuinely empty or explicitly authorized
+                    // for overwrite, and FAIL immediately on missing, read-only, incompatible, or Set()==false parameters.
+                    if (item.WriteGisLevelId)
                     {
-                        floorPlan = matched;
+                        SetRequiredSharedString(level, GisSharedParameters.LevelId, item.LevelId);
                     }
-                }
 
-                if (floorPlan is null)
-                {
-                    floorPlan = SelectPreferredFloorPlan(item.Name, level.Id.Value, existingPlanGroups);
-                }
-
-                if (floorPlan is null && floorPlanType is not null)
-                {
-                    floorPlan = ViewPlan.Create(doc, floorPlanType.Id, level.Id);
-                    TryRenameElement(floorPlan, item.TargetFloorPlanViewName);
-                    if (!existingPlanGroups.TryGetValue(level.Id.Value, out List<ViewPlan>? group))
+                    if (item.WriteGisShortName)
                     {
-                        group = new List<ViewPlan>();
-                        existingPlanGroups[level.Id.Value] = group;
+                        SetRequiredSharedString(level, GisSharedParameters.ShortName, item.Name);
                     }
 
-                    group.Add(floorPlan);
-                    result.FloorPlanViewsCreated++;
-                }
+                    if (item.WriteGisOrdinal)
+                    {
+                        SetRequiredSharedInt(level, GisSharedParameters.Ordinal, item.Ordinal);
+                    }
 
-                if (floorPlan is not null)
-                {
-                    map[item.LevelId] = (level, floorPlan);
-                    map[item.Name] = (level, floorPlan);
+                    bindings.Add(new PersistedBootstrapLevelBinding
+                    {
+                        ManifestLevelId = item.LevelId,
+                        RevitLevelUniqueId = level.UniqueId ?? string.Empty,
+                        RevitLevelElementId = level.Id.Value,
+                        SyncKey = item.LevelId,
+                        HandoverLabels = item.HandoverLabels.ToList(),
+                    });
+
+                    ViewPlan? floorPlan = null;
+                    if (item.MatchedFloorPlanViewId.HasValue)
+                    {
+                        ViewPlan? matched = doc.GetElement(new ElementId(item.MatchedFloorPlanViewId.Value)) as ViewPlan;
+                        if (matched is not null
+                            && !matched.Name.StartsWith("GIS_Export_", StringComparison.OrdinalIgnoreCase))
+                        {
+                            floorPlan = matched;
+                        }
+                    }
+
+                    if (floorPlan is null)
+                    {
+                        floorPlan = SelectPreferredFloorPlan(item.Name, level.Id.Value, existingPlanGroups);
+                    }
+
+                    if (floorPlan is null && floorPlanType is not null)
+                    {
+                        floorPlan = ViewPlan.Create(doc, floorPlanType.Id, level.Id);
+                        TryRenameElement(floorPlan, item.TargetFloorPlanViewName);
+                        if (!existingPlanGroups.TryGetValue(level.Id.Value, out List<ViewPlan>? group))
+                        {
+                            group = new List<ViewPlan>();
+                            existingPlanGroups[level.Id.Value] = group;
+                        }
+
+                        group.Add(floorPlan);
+                        result.FloorPlanViewsCreated++;
+                    }
+
+                    if (floorPlan is not null)
+                    {
+                        map[item.LevelId] = (level, floorPlan);
+                        map[item.Name] = (level, floorPlan);
+                    }
+                    else
+                    {
+                        result.Warnings.Add($"No FloorPlan ViewFamilyType found; level '{item.Name}' has no floor plan view for 2D GDB linking.");
+                    }
                 }
-                else
-                {
-                    result.Warnings.Add($"No FloorPlan ViewFamilyType found; level '{item.Name}' has no floor plan view for 2D GDB linking.");
-                }
-            }
-        });
+            });
+        }
 
         levelBindings = bindings;
         result.Steps.Add(new KanizuBootstrapStepSummary(
@@ -1060,6 +1242,7 @@ public static class KanizuBootstrapSyncCoordinator
     }
 
     private static void StagePlannedDxf(
+        string bootstrapDirectory,
         BootstrapDxfLinkPlan linkPlan,
         BootstrapCoordinateSetupPlan coordPlan,
         KanizuBootstrapExternalDxfStage dxfStage,
@@ -1106,6 +1289,8 @@ public static class KanizuBootstrapSyncCoordinator
 
         dxfStage.StageWrite(linkPlan.OutputDxfPath, targetPath =>
         {
+            // Finding 1 defense in depth: re-verify destination file path itself is not a symlink/reparse point before opening.
+            KanizuBootstrapDxfPathResolver.ValidateOutputFilePath(bootstrapDirectory, targetPath);
             using StreamWriter writer = new(targetPath, append: false, encoding: Encoding.ASCII);
             PlateauContextOutlinesDxfWriter.WriteResult writeResult = PlateauContextOutlinesDxfWriter.Write(
                 writer,
@@ -1414,7 +1599,7 @@ public static class KanizuBootstrapSyncCoordinator
         Document doc,
         BootstrapHandoverStepPlan shellPlan,
         KanizuBootstrapHandoverPreflightResult preflightHandovers,
-        KanizuBootstrapSyncState? existingSyncState,
+        ShellImportLinkFile? existingLink,
         KanizuBootstrapSyncResult result)
     {
         if (shellPlan.Action != BootstrapHandoverAction.ExecuteImport || string.IsNullOrWhiteSpace(shellPlan.FilePath))
@@ -1434,7 +1619,6 @@ public static class KanizuBootstrapSyncCoordinator
                 "BS-HO-SHELL-UNCACHED",
                 $"Station shell handover '{shellPlan.FilePath}' was not validated in preflight.");
 
-        ShellImportLinkFile? existingLink = TryDeserializeLink<ShellImportLinkFile>(existingSyncState?.LegacyShellLinkJson);
         ShellImportPlanRequest request = new()
         {
             Path = shellPlan.FilePath!,
@@ -1459,7 +1643,14 @@ public static class KanizuBootstrapSyncCoordinator
         KanizuBootstrapHandoverPreflight.ValidateApplyOutcome(
             "station-shell",
             apply.Failed,
-            apply.Results?.Select(r => (r.Id ?? string.Empty, r.Kind ?? string.Empty, r.Action ?? string.Empty, r.Status ?? string.Empty, r.Message ?? string.Empty)));
+            apply.Results?.Select(r => (
+                r.Id ?? string.Empty,
+                r.Kind ?? string.Empty,
+                r.Action ?? string.Empty,
+                r.Status ?? string.Empty,
+                r.Message ?? string.Empty,
+                (string?)r.UniqueId)),
+            uid => !string.IsNullOrWhiteSpace(uid) && doc.GetElement(uid) is not null);
 
         result.ShellElementsCreated = apply.Created;
         result.ShellElementsUpdated = apply.Updated;
@@ -1487,7 +1678,7 @@ public static class KanizuBootstrapSyncCoordinator
         Document doc,
         BootstrapHandoverStepPlan verticalPlan,
         KanizuBootstrapHandoverPreflightResult preflightHandovers,
-        KanizuBootstrapSyncState? existingSyncState,
+        VerticalImportLinkFile? existingLink,
         KanizuBootstrapSyncResult result)
     {
         if (verticalPlan.Action != BootstrapHandoverAction.ExecuteImport || string.IsNullOrWhiteSpace(verticalPlan.FilePath))
@@ -1507,7 +1698,6 @@ public static class KanizuBootstrapSyncCoordinator
                 "BS-HO-VERTICAL-UNCACHED",
                 $"Vertical circulation handover '{verticalPlan.FilePath}' was not validated in preflight.");
 
-        VerticalImportLinkFile? existingLink = TryDeserializeLink<VerticalImportLinkFile>(existingSyncState?.LegacyVerticalLinkJson);
         VerticalImportPlanRequest request = new()
         {
             Path = verticalPlan.FilePath!,
@@ -1532,7 +1722,14 @@ public static class KanizuBootstrapSyncCoordinator
         KanizuBootstrapHandoverPreflight.ValidateApplyOutcome(
             "vertical-circulation",
             apply.Failed,
-            apply.Results?.Select(r => (r.Id ?? string.Empty, r.Kind ?? string.Empty, r.Action ?? string.Empty, r.Status ?? string.Empty, r.Message ?? string.Empty)));
+            apply.Results?.Select(r => (
+                r.Id ?? string.Empty,
+                r.Kind ?? string.Empty,
+                r.Action ?? string.Empty,
+                r.Status ?? string.Empty,
+                r.Message ?? string.Empty,
+                (string?)r.UniqueId)),
+            uid => !string.IsNullOrWhiteSpace(uid) && doc.GetElement(uid) is not null);
 
         result.VerticalElementsCreated = apply.Created;
         result.VerticalElementsUpdated = apply.Updated;
@@ -1566,24 +1763,11 @@ public static class KanizuBootstrapSyncCoordinator
         ShellImportLinkFile? updatedShellLink,
         VerticalImportLinkFile? updatedVerticalLink)
     {
-        SampledSharedCoordinateTransformSnapshot? liveTransform = SampleLiveSharedCoordinateTransform(doc)
-            ?? throw new InvalidOperationException("Could not sample active ProjectLocation shared-coordinate transform after placement.");
-
-        AdoptedBootstrapAnchorSnapshot adoptedAnchor = new()
-        {
-            ProjectEpsg = coordPlan.ProjectEpsg,
-            VerticalDatumEpsg = coordPlan.VerticalDatumEpsg,
-            NorthReference = coordPlan.NorthReference,
-            CombinedScaleFactor = coordPlan.CombinedScaleFactor,
-            MeridianConvergenceRad = coordPlan.MeridianConvergenceRad,
-            AnchorRevision = coordPlan.AnchorRevision ?? existingSyncState?.AdoptedAnchor?.AnchorRevision,
-            Latitude = coordPlan.Latitude,
-            Longitude = coordPlan.Longitude,
-            EastingMeters = coordPlan.EastingMeters,
-            NorthingMeters = coordPlan.NorthingMeters,
-            ElevationTpMeters = coordPlan.ElevationTpMeters,
-            TrueNorthAngleDeg = coordPlan.TrueNorthAngleDeg,
-        };
+        // Finding 7 & Finding 8: Always verify live transform can be sampled (fail closed on error),
+        // and preserve the ORIGINAL adopted anchor + transform baseline when placement was skipped!
+        SampledSharedCoordinateTransformSnapshot liveTransform = SampleLiveSharedCoordinateTransform(doc);
+        (AdoptedBootstrapAnchorSnapshot nextAnchor, SampledSharedCoordinateTransformSnapshot nextTransform) =
+            KanizuBootstrapSyncPlanner.ResolveNextPersistedBaseline(coordPlan, existingSyncState, liveTransform);
 
         KanizuBootstrapSyncState nextState = new()
         {
@@ -1592,8 +1776,8 @@ public static class KanizuBootstrapSyncCoordinator
             StationId = loaded.Manifest.StationId.Trim(),
             StationName = loaded.Manifest.StationName.Trim(),
             ModelId = resolvedModelId,
-            AdoptedAnchor = adoptedAnchor,
-            AdoptedTransform = liveTransform,
+            AdoptedAnchor = nextAnchor,
+            AdoptedTransform = nextTransform,
             LevelBindings = levelBindings,
             LastSyncedAtUtc = DateTime.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture),
             LegacyShellLinkJson = updatedShellLink is not null
@@ -1637,6 +1821,27 @@ public static class KanizuBootstrapSyncCoordinator
             throw new InvalidOperationException("Final state verification failed: adopted anchor and transform state were not persisted.");
         }
 
+        // Finding 6: Read back all bound Revit level metadata (level_id, short_name, ordinal) and confirm exact match before assimilation!
+        List<ExistingBootstrapLevelSnapshot> actualLevels = new FilteredElementCollector(doc)
+            .OfClass(typeof(Level))
+            .Cast<Level>()
+            .Select(lvl => new ExistingBootstrapLevelSnapshot
+            {
+                ElementId = lvl.Id.Value,
+                UniqueId = lvl.UniqueId,
+                Name = lvl.Name ?? string.Empty,
+                InternalElevationMeters = lvl.ProjectElevation * FeetToMeters,
+                GisLevelId = ReadSharedString(lvl, GisSharedParameters.LevelId),
+                GisShortName = ReadSharedString(lvl, GisSharedParameters.ShortName),
+                GisOrdinal = ReadSharedInt(lvl, GisSharedParameters.Ordinal),
+            })
+            .ToList();
+
+        KanizuBootstrapSyncPlanner.VerifyFinalLevelMetadataReadback(
+            plan.Levels,
+            storedState.LevelBindings ?? new List<PersistedBootstrapLevelBinding>(),
+            actualLevels);
+
         // Verify no planned CAD link ended up pointing inside the replaceable bootstrap bundle directory B.
         if (KanizuBootstrapDxfPathResolver.IsEqualOrBeneath(plan.DxfOutputDirectory, bootstrapDirectory))
         {
@@ -1671,24 +1876,6 @@ public static class KanizuBootstrapSyncCoordinator
             }
 
             throw;
-        }
-    }
-
-    private static T? TryDeserializeLink<T>(string? json)
-        where T : class
-    {
-        if (string.IsNullOrWhiteSpace(json))
-        {
-            return null;
-        }
-
-        try
-        {
-            return JsonConvert.DeserializeObject<T>(json!);
-        }
-        catch (JsonException)
-        {
-            return null;
         }
     }
 
@@ -2153,28 +2340,62 @@ public static class KanizuBootstrapSyncCoordinator
         return null;
     }
 
-    private static void TrySetSharedString(Element element, string parameterName, string value)
+    private static void SetRequiredSharedString(Element element, string parameterName, string value)
     {
         Parameter? param = GisSharedParameters.TryGet(parameterName, out GisParameterDefinition def)
             ? element.get_Parameter(def.Guid)
             : null;
         param ??= element.LookupParameter(parameterName);
-        if (param is not null && !param.IsReadOnly && param.StorageType == StorageType.String)
+
+        bool found = param is not null;
+        bool isReadOnly = found && param!.IsReadOnly;
+        bool compatible = found && param!.StorageType == StorageType.String;
+        bool setOk = false;
+        if (found && !isReadOnly && compatible)
         {
-            param.Set(value ?? string.Empty);
+            setOk = param!.Set(value ?? string.Empty);
         }
+
+        KanizuBootstrapSyncPlanner.VerifyRequiredParameterWrite(
+            element.Name ?? string.Empty,
+            element.Id.Value,
+            parameterName,
+            parameterFound: found,
+            isReadOnly: isReadOnly,
+            storageTypeCompatible: compatible,
+            expectedStorageType: nameof(StorageType.String),
+            actualStorageType: found ? param!.StorageType.ToString() : "None",
+            setSucceeded: setOk);
     }
 
-    private static void TrySetSharedInt(Element element, string parameterName, int value)
+    private static void SetRequiredSharedInt(Element element, string parameterName, int value)
     {
         Parameter? param = GisSharedParameters.TryGet(parameterName, out GisParameterDefinition def)
             ? element.get_Parameter(def.Guid)
             : null;
         param ??= element.LookupParameter(parameterName);
-        if (param is not null && !param.IsReadOnly && param.StorageType == StorageType.Integer)
+
+        bool found = param is not null;
+        bool isReadOnly = found && param!.IsReadOnly;
+        bool compatible = found && (param!.StorageType == StorageType.Integer || param.StorageType == StorageType.String);
+        bool setOk = false;
+        if (found && !isReadOnly && compatible)
         {
-            param.Set(value);
+            setOk = param!.StorageType == StorageType.Integer
+                ? param.Set(value)
+                : param.Set(value.ToString(CultureInfo.InvariantCulture));
         }
+
+        KanizuBootstrapSyncPlanner.VerifyRequiredParameterWrite(
+            element.Name ?? string.Empty,
+            element.Id.Value,
+            parameterName,
+            parameterFound: found,
+            isReadOnly: isReadOnly,
+            storageTypeCompatible: compatible,
+            expectedStorageType: "Integer or String",
+            actualStorageType: found ? param!.StorageType.ToString() : "None",
+            setSucceeded: setOk);
     }
 
     private static string? NormalizeOptional(string? value)

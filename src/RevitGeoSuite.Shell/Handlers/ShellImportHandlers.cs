@@ -321,6 +321,7 @@ internal static class ShellImportWork
             IncludeOpenings = request.IncludeOpenings,
             IncludeTicketGates = request.IncludeTicketGates,
             UpdateExistingOnChange = request.UpdateExistingOnChange,
+            ElementExistsByUniqueId = uid => !string.IsNullOrWhiteSpace(uid) && doc.GetElement(uid) is not null,
         };
 
         if (request.MinWallLengthMeters.HasValue && request.MinWallLengthMeters.Value >= 0.05d)
@@ -580,7 +581,7 @@ internal static class ShellImportWork
                                 }
                             }
 
-                            results.Add(SkippedResult(wall.Id, "wall", wall.Action, wall.BuildMode.ToString()));
+                            results.Add(SkippedResult(wall.Id, "wall", wall.Action, wall.BuildMode.ToString(), previousById));
                             continue;
                         }
 
@@ -663,7 +664,7 @@ internal static class ShellImportWork
                         {
                             skipped++;
                             CarryOverOrRecordSkip(nextLink, previousById, opening.Id, "opening", opening.Action);
-                            results.Add(SkippedResult(opening.Id, "opening", opening.Action, opening.BuildMode.ToString()));
+                            results.Add(SkippedResult(opening.Id, "opening", opening.Action, opening.BuildMode.ToString(), previousById));
                             continue;
                         }
 
@@ -745,7 +746,7 @@ internal static class ShellImportWork
                         {
                             skipped++;
                             CarryOverOrRecordSkip(nextLink, previousById, gate.Id, "ticket_gate", effectiveAction);
-                            results.Add(SkippedResult(gate.Id, "ticket_gate", effectiveAction, gate.BuildMode.ToString()));
+                            results.Add(SkippedResult(gate.Id, "ticket_gate", effectiveAction, gate.BuildMode.ToString(), previousById));
                             continue;
                         }
 
@@ -817,21 +818,21 @@ internal static class ShellImportWork
                 {
                     skipped++;
                     CarryOverOrRecordSkip(nextLink, previousById, wall.Id, "wall", wall.Action);
-                    results.Add(SkippedResult(wall.Id, "wall", wall.Action, wall.BuildMode.ToString()));
+                    results.Add(SkippedResult(wall.Id, "wall", wall.Action, wall.BuildMode.ToString(), previousById));
                 }
 
                 foreach (OpeningPlan opening in plan.Openings)
                 {
                     skipped++;
                     CarryOverOrRecordSkip(nextLink, previousById, opening.Id, "opening", opening.Action);
-                    results.Add(SkippedResult(opening.Id, "opening", opening.Action, opening.BuildMode.ToString()));
+                    results.Add(SkippedResult(opening.Id, "opening", opening.Action, opening.BuildMode.ToString(), previousById));
                 }
 
                 foreach (TicketGatePlan gate in plan.TicketGates)
                 {
                     skipped++;
                     CarryOverOrRecordSkip(nextLink, previousById, gate.Id, "ticket_gate", gate.Action);
-                    results.Add(SkippedResult(gate.Id, "ticket_gate", gate.Action, gate.BuildMode.ToString()));
+                    results.Add(SkippedResult(gate.Id, "ticket_gate", gate.Action, gate.BuildMode.ToString(), previousById));
                 }
             }
 
@@ -1936,16 +1937,27 @@ internal static class ShellImportWork
         string id,
         string kind,
         ShellImportElementAction action,
-        string buildMode) =>
-        new()
+        string buildMode,
+        Dictionary<string, ShellImportLinkElement>? previousById = null)
+    {
+        ShellImportLinkElement? existing = null;
+        if (action == ShellImportElementAction.SkipExisting && previousById is not null)
+        {
+            previousById.TryGetValue(id, out existing);
+        }
+
+        return new ShellImportApplyResultItem
         {
             Id = id,
             Kind = kind,
             Action = action.ToString(),
             Status = "Skipped",
+            ElementId = existing?.ElementId,
+            UniqueId = existing?.ElementUniqueId ?? string.Empty,
             BuildMode = buildMode,
             Message = action == ShellImportElementAction.SkipExisting ? "Unchanged" : action.ToString(),
         };
+    }
 
     private static List<VerticalImportTargetLevel> ReadTargetLevels(Document doc, out GisLevelOption[] modelLevels)
     {

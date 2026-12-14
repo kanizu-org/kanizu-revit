@@ -300,6 +300,13 @@ public sealed class KanizuBootstrapExistingDocumentState
 
     public SampledSharedCoordinateTransformSnapshot? LiveTransform { get; set; }
 
+    /// <summary>
+    /// Diagnostic error captured when sampling the live Revit <c>ActiveProjectLocation</c> / <c>SurveyPoint</c>
+    /// transform fails. Non-empty values (or a null <see cref="LiveTransform"/> whenever <see cref="PersistedTransform"/>
+    /// exists) cause P0-4 live drift verification to fail closed instead of silently skipping drift checks.
+    /// </summary>
+    public string? LiveTransformSamplingError { get; set; }
+
     public List<PersistedBootstrapLevelBinding> PersistedLevelBindings { get; set; } = new();
 
     /// <summary>Optional explicit <c>sync.adopts</c> map from manifest level ID (or handover label) to target Revit <c>Level.UniqueId</c>.</summary>

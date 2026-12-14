@@ -99,6 +99,94 @@ public static class KanizuBootstrapDxfPathResolver
     }
 
     /// <summary>
+    /// Validates a destination DXF file path itself (not just its parent directory) before opening,
+    /// backing up, writing, or restoring (P0-1). Rejects any destination whose parent or file path is
+    /// equal to or beneath <paramref name="bootstrapDirectory"/>, any existing directory at the file
+    /// path, any symbolic link or reparse point at the destination file path (including dangling links),
+    /// and any file whose resolved physical path lands inside <paramref name="bootstrapDirectory"/>.
+    /// </summary>
+    public static string ValidateOutputFilePath(string bootstrapDirectory, string targetFilePath)
+    {
+        if (string.IsNullOrWhiteSpace(bootstrapDirectory))
+        {
+            throw new ArgumentException("Bootstrap directory is required.", nameof(bootstrapDirectory));
+        }
+
+        if (string.IsNullOrWhiteSpace(targetFilePath))
+        {
+            throw new ArgumentException("Target DXF file path is required.", nameof(targetFilePath));
+        }
+
+        string logicalB = NormalizeLogicalPath(bootstrapDirectory);
+        string physicalB = ResolvePhysicalPathOrThrow(logicalB, allowMissingTail: true, rejectReparseEscapeTarget: null);
+
+        string candidateFile = NormalizeLogicalPath(targetFilePath);
+        string? targetDir = Path.GetDirectoryName(candidateFile);
+        if (string.IsNullOrEmpty(targetDir))
+        {
+            throw new InvalidOperationException($"Cannot determine target directory for DXF '{candidateFile}'.");
+        }
+
+        // 1. Validate parent directory is strictly external to B (including ancestor reparse points).
+        ResolveOutputDirectory(logicalB, targetDir);
+
+        // 2. Reject logical containment of the file path itself.
+        if (IsEqualOrBeneath(candidateFile, logicalB) || IsEqualOrBeneath(candidateFile, physicalB))
+        {
+            throw new InvalidOperationException(
+                $"Destination DXF file '{candidateFile}' cannot be inside the replaceable bootstrap bundle directory '{logicalB}'.");
+        }
+
+        // 3. Reject if the destination file path itself is a symlink/reparse point (including dangling symlinks!).
+        if (IsReparsePointOrSymlinkEntry(candidateFile))
+        {
+            throw new InvalidOperationException(
+                $"Destination DXF file '{candidateFile}' is a symbolic link or reparse point and cannot be opened, backed up, or overwritten.");
+        }
+
+        // 4. Reject if an existing directory occupies the file path.
+        if (Directory.Exists(candidateFile))
+        {
+            throw new InvalidOperationException(
+                $"Destination DXF file '{candidateFile}' points to an existing directory.");
+        }
+
+        // 5. If the destination file already exists, resolve its physical path and ensure it does not land inside B.
+        if (File.Exists(candidateFile))
+        {
+            string resolvedFile = ResolveExistingPhysicalPathOrThrow(candidateFile, candidateFile);
+            if (IsEqualOrBeneath(resolvedFile, logicalB) || IsEqualOrBeneath(resolvedFile, physicalB))
+            {
+                throw new InvalidOperationException(
+                    $"Destination DXF file '{candidateFile}' physically resolves to '{resolvedFile}', which is inside the replaceable bootstrap bundle directory '{logicalB}'.");
+            }
+        }
+
+        return candidateFile;
+    }
+
+    /// <summary>
+    /// Best-effort canonical physical path normalization for comparing existing CAD link paths against
+    /// expected external or legacy bundle paths.
+    /// </summary>
+    public static string TryNormalizeCanonicalPath(string? rawPath)
+    {
+        if (string.IsNullOrWhiteSpace(rawPath))
+        {
+            return string.Empty;
+        }
+
+        try
+        {
+            return TryResolvePhysicalPathBestEffort(rawPath!);
+        }
+        catch (Exception)
+        {
+            return rawPath!.Trim();
+        }
+    }
+
+    /// <summary>
     /// Returns true when <paramref name="candidatePath"/> is equal to or strictly beneath
     /// <paramref name="baseDirectory"/> using normalized, case-insensitive, separator-aware comparison.
     /// </summary>
@@ -340,7 +428,47 @@ public static class KanizuBootstrapDxfPathResolver
 
     private static bool IsReparsePointEntryPresent(string path)
     {
-        return TryGetReparsePointAttribute(path, out bool isReparse) && isReparse;
+        return IsReparsePointOrSymlinkEntry(path);
+    }
+
+    /// <summary>
+    /// Returns true if <paramref name="path"/> itself is a Windows reparse point (file symlink,
+    /// directory symlink, junction, or dangling symlink) or a POSIX symbolic link.
+    /// </summary>
+    public static bool IsReparsePointOrSymlinkEntry(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return false;
+        }
+
+        if (TryGetReparsePointAttribute(path, out bool isReparse) && isReparse)
+        {
+            return true;
+        }
+
+#if NET6_0_OR_GREATER
+        try
+        {
+            FileInfo fi = new(path);
+            if (fi.LinkTarget is not null)
+            {
+                return true;
+            }
+
+            DirectoryInfo di = new(path);
+            if (di.LinkTarget is not null)
+            {
+                return true;
+            }
+        }
+        catch (Exception)
+        {
+            // Ignore metadata probe errors when path does not exist.
+        }
+#endif
+
+        return false;
     }
 
     private static bool TryGetReparsePointAttribute(string path, out bool isReparsePoint)

@@ -692,11 +692,13 @@ public static class ShellImportPlanner
 
         (ShellImportElementAction action, string? existingUniqueId) = ResolveAction(opening.Id, contentHash, existingById, options);
 
-        // Deleting & recreating a host wall in Revit deletes its hosted doors, so upgrade SkipExisting -> Update when the host wall is being updated.
-        if (hostWallPlan.Action == ShellImportElementAction.Update &&
+        // Deleting & recreating a host wall in Revit deletes its hosted doors, so upgrade SkipExisting -> Update when the host wall is being updated or recreated.
+        if ((hostWallPlan.Action == ShellImportElementAction.Update || hostWallPlan.Action == ShellImportElementAction.Create) &&
             action == ShellImportElementAction.SkipExisting)
         {
-            action = ShellImportElementAction.Update;
+            action = hostWallPlan.Action == ShellImportElementAction.Create && string.IsNullOrWhiteSpace(existingUniqueId)
+                ? ShellImportElementAction.Create
+                : ShellImportElementAction.Update;
         }
 
         return BuildOpeningPlan(
@@ -1356,6 +1358,12 @@ public static class ShellImportPlanner
         ShellImportPlanOptions options)
     {
         if (!existingById.TryGetValue(canonicalId, out ShellImportLinkElement? existing))
+        {
+            return (ShellImportElementAction.Create, null);
+        }
+
+        if (string.IsNullOrWhiteSpace(existing.ElementUniqueId)
+            || (options.ElementExistsByUniqueId is not null && !options.ElementExistsByUniqueId(existing.ElementUniqueId)))
         {
             return (ShellImportElementAction.Create, null);
         }

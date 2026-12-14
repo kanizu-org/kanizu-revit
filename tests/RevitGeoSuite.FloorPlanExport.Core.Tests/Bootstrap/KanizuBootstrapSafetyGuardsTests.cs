@@ -8,7 +8,9 @@ using System.Runtime.InteropServices;
 using System.Text;
 using RevitGeoSuite.Core.Coordinates;
 using RevitGeoSuite.FloorPlanExport.Core.Bootstrap;
+using RevitGeoSuite.FloorPlanExport.Core.ShellImport;
 using RevitGeoSuite.FloorPlanExport.Core.StarterKit;
+using RevitGeoSuite.FloorPlanExport.Core.VerticalImport;
 using Xunit;
 
 namespace RevitGeoSuite.FloorPlanExport.Core.Tests.Bootstrap;
@@ -834,6 +836,754 @@ public sealed class KanizuBootstrapSafetyGuardsTests : IDisposable
     }
 
     // -------------------------------------------------------------------------
+    // Round-2 Audit Regression Tests (Findings 1 through 12)
+    // -------------------------------------------------------------------------
+
+    [Fact]
+    public void R2_F01_DestinationDxfFileSymlinkIntoBundle_RejectedBeforeBackupOrWrite()
+    {
+        string externalDir = KanizuBootstrapDxfPathResolver.GetDefaultExternalDirectory(_bundleDir);
+        Directory.CreateDirectory(externalDir);
+
+        string bundleSecretFile = Path.Combine(_bundleDir, "protected-target.dxf");
+        byte[] sentinelBytes = Encoding.ASCII.GetBytes("0\nSECTION\nPROTECTED_BUNDLE_FILE\n0\nEOF\n");
+        File.WriteAllBytes(bundleSecretFile, sentinelBytes);
+
+        // Case A: File symlink at the destination DXF path pointing into B.
+        string fileSymlinkPath = Path.Combine(externalDir, "KNZ_Ref_SiteMap.dxf");
+        if (TryCreateFileSymlink(fileSymlinkPath, bundleSecretFile))
+        {
+            Assert.Throws<InvalidOperationException>(() =>
+                KanizuBootstrapDxfPathResolver.ValidateOutputFilePath(_bundleDir, fileSymlinkPath));
+
+            using KanizuBootstrapExternalDxfStage stage = new(_bundleDir);
+            Assert.Throws<InvalidOperationException>(() =>
+                stage.StageWriteText(fileSymlinkPath, "OVERWRITTEN"));
+            Assert.Equal(0, stage.StagedFileCount);
+            Assert.Equal(sentinelBytes, File.ReadAllBytes(bundleSecretFile));
+        }
+
+        // Case B: Reparse point / directory junction occupying the exact destination DXF path (works without elevation on Windows).
+        string junctionAtFilePath = Path.Combine(externalDir, "KNZ_Ref_GDB_1F.dxf");
+        if (TryCreateDirectoryLink(junctionAtFilePath, _bundleDir))
+        {
+            try
+            {
+                Assert.Throws<InvalidOperationException>(() =>
+                    KanizuBootstrapDxfPathResolver.ValidateOutputFilePath(_bundleDir, junctionAtFilePath));
+
+                using KanizuBootstrapExternalDxfStage stage = new(_bundleDir);
+                Assert.Throws<InvalidOperationException>(() =>
+                    stage.StageWriteText(junctionAtFilePath, "OVERWRITTEN"));
+                Assert.Equal(0, stage.StagedFileCount);
+            }
+            finally
+            {
+                try
+                {
+                    Directory.Delete(junctionAtFilePath, recursive: false);
+                }
+                catch
+                {
+                    // Ignore cleanup failure.
+                }
+            }
+        }
+    }
+
+    [Fact]
+    public void R2_F02_UnrelatedSameFilenameCadLink_NeverMatchedOrRepointed()
+    {
+        LoadedKanizuBootstrap loaded = LoadSyntheticManifest(checkFilesExist: false);
+        string otherProjectDir = Path.Combine(_tempRoot, "other-station-project");
+        string unrelatedSiteDxf = Path.Combine(otherProjectDir, "KNZ_Ref_SiteMap.dxf");
+        string unrelated1fDxf = Path.Combine(otherProjectDir, "KNZ_Ref_GDB_1F.dxf");
+
+        KanizuBootstrapExistingDocumentState existingDoc = BuildAdoptedDocumentState();
+        // Same filenames AND matching owner views, but from an unrelated external project directory -> MUST NOT match!
+        existingDoc.ExistingCadLinks.Add(new ExistingCadLinkSnapshot
+        {
+            CadLinkTypeId = 801,
+            FileName = "KNZ_Ref_SiteMap.dxf",
+            FullPath = unrelatedSiteDxf,
+            IsViewSpecific = false,
+        });
+        existingDoc.ExistingCadLinks.Add(new ExistingCadLinkSnapshot
+        {
+            CadLinkTypeId = 802,
+            FileName = "KNZ_Ref_GDB_1F.dxf",
+            FullPath = unrelated1fDxf,
+            IsViewSpecific = true,
+            OwnerViewId = 201,
+        });
+        // Blank FullPath with matching filename -> MUST NOT match!
+        existingDoc.ExistingCadLinks.Add(new ExistingCadLinkSnapshot
+        {
+            CadLinkTypeId = 803,
+            FileName = "KNZ_Ref_GDB_B1F.dxf",
+            FullPath = string.Empty,
+            IsViewSpecific = true,
+            OwnerViewId = 200,
+        });
+
+        KanizuBootstrapSyncPlan plan = KanizuBootstrapSyncPlanner.Plan(
+            loaded,
+            new KanizuBootstrapSyncOptions { Mode = KanizuBootstrapSyncMode.SyncIntoOpenDocument },
+            existingDoc,
+            siteMapGeoJsonContentOverride: "{}");
+
+        Assert.Equal(BootstrapDxfLinkAction.CreateNewLink, plan.SiteMapDxfPlan.Action);
+        Assert.Null(plan.SiteMapDxfPlan.ExistingCadLinkTypeId);
+        Assert.False(plan.SiteMapDxfPlan.IsMigrationFromLegacyBundleDir);
+
+        foreach (BootstrapDxfLinkPlan floorDxf in plan.FloorGdbDxfPlans)
+        {
+            Assert.Equal(BootstrapDxfLinkAction.CreateNewLink, floorDxf.Action);
+            Assert.Null(floorDxf.ExistingCadLinkTypeId);
+            Assert.False(floorDxf.IsMigrationFromLegacyBundleDir);
+        }
+
+        Assert.Empty(plan.LegacyFilesForCleanup);
+
+        // Positive control: canonical expected external path + matching owner view DOES reload in place.
+        string expectedExternalDir = KanizuBootstrapDxfPathResolver.GetDefaultExternalDirectory(_bundleDir);
+        existingDoc.ExistingCadLinks.Add(new ExistingCadLinkSnapshot
+        {
+            CadLinkTypeId = 804,
+            FileName = "KNZ_Ref_SiteMap.dxf",
+            FullPath = Path.Combine(expectedExternalDir, "KNZ_Ref_SiteMap.dxf"),
+            IsViewSpecific = false,
+        });
+
+        KanizuBootstrapSyncPlan matchedPlan = KanizuBootstrapSyncPlanner.Plan(
+            loaded,
+            new KanizuBootstrapSyncOptions { Mode = KanizuBootstrapSyncMode.SyncIntoOpenDocument },
+            existingDoc,
+            siteMapGeoJsonContentOverride: "{}");
+        Assert.Equal(BootstrapDxfLinkAction.ReloadExistingLink, matchedPlan.SiteMapDxfPlan.Action);
+        Assert.Equal(804, matchedPlan.SiteMapDxfPlan.ExistingCadLinkTypeId);
+        Assert.False(matchedPlan.SiteMapDxfPlan.IsMigrationFromLegacyBundleDir);
+    }
+
+    [Fact]
+    public void R2_F03_FailedDxfBackupRestore_PreservesBackupDirectoryAndReportsPath()
+    {
+        string externalDir = KanizuBootstrapDxfPathResolver.GetDefaultExternalDirectory(_bundleDir);
+        Directory.CreateDirectory(externalDir);
+
+        string existingDxf = Path.Combine(externalDir, "KNZ_Ref_SiteMap.dxf");
+        byte[] originalBytes = Encoding.ASCII.GetBytes("0\nSECTION\nORIGINAL_LOCKED\n0\nEOF\n");
+        File.WriteAllBytes(existingDxf, originalBytes);
+
+        string? preservedBackupDir = null;
+        try
+        {
+            using KanizuBootstrapExternalDxfStage stage = new(_bundleDir);
+            stage.StageWriteText(existingDxf, "0\nSECTION\nMUTATED_CONTENT\n0\nEOF\n");
+            preservedBackupDir = stage.BackupDirectoryPath;
+            Assert.True(Directory.Exists(preservedBackupDir));
+
+            // Lock destination file exclusively on Windows so File.Copy(..., overwrite: true) fails during Rollback.
+            using (FileStream lockStream = new(existingDxf, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                stage.Rollback();
+            }
+
+            if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+            {
+                Assert.True(stage.HasRollbackErrors);
+                Assert.True(stage.BackupDirectoryPreserved);
+                Assert.True(Directory.Exists(preservedBackupDir));
+                string[] backupFiles = Directory.GetFiles(preservedBackupDir, "*.bak");
+                Assert.Single(backupFiles);
+                Assert.Equal(originalBytes, File.ReadAllBytes(backupFiles[0]));
+
+                string report = stage.FormatRollbackErrorReport();
+                Assert.Contains(preservedBackupDir, report, StringComparison.OrdinalIgnoreCase);
+                Assert.Contains("KNZ_Ref_SiteMap.dxf", report, StringComparison.OrdinalIgnoreCase);
+            }
+        }
+        finally
+        {
+            if (!string.IsNullOrWhiteSpace(preservedBackupDir) && Directory.Exists(preservedBackupDir))
+            {
+                try
+                {
+                    Directory.Delete(preservedBackupDir, recursive: true);
+                }
+                catch
+                {
+                    // Ignore temp cleanup failure.
+                }
+            }
+        }
+    }
+
+    [Fact]
+    public void R2_F04_StarterKitRejection_FailsClosedWithNoRawFallback()
+    {
+        ProjectInitializationReadinessSummary ready = new(
+            "post-init",
+            new[]
+            {
+                new ProjectInitializationCheckItem("T9-POST-MODELID", ProjectInitializationCheckStatus.Pass, "ModelId", "ModelId", "ok", "ok"),
+            });
+
+        // Happy path passes.
+        KanizuBootstrapSyncPlanner.EnsureStarterKitInitializationSucceeded(
+            documentCreated: true,
+            succeeded: true,
+            mintedModelId: SyntheticModelId,
+            postInitReadiness: ready);
+
+        // Succeeded=false -> fails closed!
+        KanizuBootstrapPreflightException exFailed = Assert.Throws<KanizuBootstrapPreflightException>(() =>
+            KanizuBootstrapSyncPlanner.EnsureStarterKitInitializationSucceeded(
+                documentCreated: true,
+                succeeded: false,
+                mintedModelId: SyntheticModelId,
+                postInitReadiness: ready));
+        Assert.Equal("BS-STARTER-INIT", exFailed.Code);
+
+        // Failing readiness item -> fails closed with check code!
+        ProjectInitializationReadinessSummary notReady = new(
+            "post-init",
+            new[]
+            {
+                new ProjectInitializationCheckItem("T9-STALE-ID", ProjectInitializationCheckStatus.Fail, "Stale", "Stale", "Template carried stale ModelId", "stale"),
+            });
+        KanizuBootstrapPreflightException exReadiness = Assert.Throws<KanizuBootstrapPreflightException>(() =>
+            KanizuBootstrapSyncPlanner.EnsureStarterKitInitializationSucceeded(
+                documentCreated: true,
+                succeeded: true,
+                mintedModelId: SyntheticModelId,
+                postInitReadiness: notReady));
+        Assert.Equal("BS-STARTER-INIT", exReadiness.Code);
+        Assert.Contains("T9-STALE-ID", exReadiness.Message, StringComparison.Ordinal);
+
+        // Missing minted ModelId -> fails closed!
+        KanizuBootstrapPreflightException exNoId = Assert.Throws<KanizuBootstrapPreflightException>(() =>
+            KanizuBootstrapSyncPlanner.EnsureStarterKitInitializationSucceeded(
+                documentCreated: true,
+                succeeded: true,
+                mintedModelId: "  ",
+                postInitReadiness: ready));
+        Assert.Equal("BS-STARTER-INIT", exNoId.Code);
+    }
+
+    [Theory]
+    [InlineData(4326)]   // WGS84 geographic (degrees)
+    [InlineData(6668)]   // JGD2011 geographic (degrees)
+    [InlineData(3857)]   // Web Mercator (unsupported in CrsRegistry)
+    [InlineData(10267)]  // Legacy invalid JGD2024 placeholder code
+    [InlineData(999999)] // Arbitrary unknown EPSG
+    [InlineData(0)]
+    [InlineData(-6677)]
+    public void R2_F05_UnsupportedGeographicOrNonMetricEpsg_RejectedDuringPreflight(int invalidEpsg)
+    {
+        // 1. Manifest loader rejects during preflight.
+        InvalidOperationException loaderEx = Assert.Throws<InvalidOperationException>(() =>
+            LoadSyntheticManifest(checkFilesExist: false, projectEpsg: invalidEpsg));
+        Assert.Contains("projectEpsg", loaderEx.Message, StringComparison.OrdinalIgnoreCase);
+
+        // 2. Direct resolver throws BS-CRS-UNSUPPORTED (never constructs fallback CrsReference).
+        KanizuBootstrapPreflightException resEx = Assert.Throws<KanizuBootstrapPreflightException>(() =>
+            KanizuBootstrapManifestLoader.ResolveSupportedMetricProjectedCrs(invalidEpsg));
+        Assert.Equal("BS-CRS-UNSUPPORTED", resEx.Code);
+
+        // 3. Planner also enforces strict registry check if a manifest object was mutated in memory.
+        LoadedKanizuBootstrap validLoaded = LoadSyntheticManifest(checkFilesExist: false, projectEpsg: 6677);
+        validLoaded.Manifest.Crs!.ProjectEpsg = invalidEpsg;
+        KanizuBootstrapPreflightException planEx = Assert.Throws<KanizuBootstrapPreflightException>(() =>
+            KanizuBootstrapSyncPlanner.Plan(
+                validLoaded,
+                new KanizuBootstrapSyncOptions { Mode = KanizuBootstrapSyncMode.CreateNewProject },
+                existingDocument: null,
+                siteMapGeoJsonContentOverride: "{}"));
+        Assert.Equal("BS-CRS-UNSUPPORTED", planEx.Code);
+    }
+
+    [Fact]
+    public void R2_F06_LevelMetadataWriteFailureAndReadbackMismatch_FailClosed()
+    {
+        // Parameter write checks: missing, read-only, incompatible storage type, Set()==false all throw.
+        Assert.Throws<InvalidOperationException>(() =>
+            KanizuBootstrapSyncPlanner.VerifyRequiredParameterWrite("1F", 101, "level_id", parameterFound: false, isReadOnly: false, storageTypeCompatible: false, "String", "None", setSucceeded: false));
+        Assert.Throws<InvalidOperationException>(() =>
+            KanizuBootstrapSyncPlanner.VerifyRequiredParameterWrite("1F", 101, "short_name", parameterFound: true, isReadOnly: true, storageTypeCompatible: true, "String", "String", setSucceeded: false));
+        Assert.Throws<InvalidOperationException>(() =>
+            KanizuBootstrapSyncPlanner.VerifyRequiredParameterWrite("1F", 101, "ordinal", parameterFound: true, isReadOnly: false, storageTypeCompatible: false, "Integer", "Double", setSucceeded: false));
+        Assert.Throws<InvalidOperationException>(() =>
+            KanizuBootstrapSyncPlanner.VerifyRequiredParameterWrite("1F", 101, "level_id", parameterFound: true, isReadOnly: false, storageTypeCompatible: true, "String", "String", setSucceeded: false));
+
+        // Valid write passes.
+        KanizuBootstrapSyncPlanner.VerifyRequiredParameterWrite("1F", 101, "level_id", parameterFound: true, isReadOnly: false, storageTypeCompatible: true, "String", "String", setSucceeded: true);
+
+        // Readback verification
+        LoadedKanizuBootstrap loaded = LoadSyntheticManifest(checkFilesExist: false);
+        KanizuBootstrapExistingDocumentState doc = BuildAdoptedDocumentState();
+        KanizuBootstrapSyncPlan plan = KanizuBootstrapSyncPlanner.Plan(
+            loaded,
+            new KanizuBootstrapSyncOptions { Mode = KanizuBootstrapSyncMode.SyncIntoOpenDocument },
+            doc,
+            siteMapGeoJsonContentOverride: "{}");
+
+        List<PersistedBootstrapLevelBinding> bindings = new()
+        {
+            new() { ManifestLevelId = "level:B1F", RevitLevelUniqueId = "uid-level-b1f", RevitLevelElementId = 100 },
+            new() { ManifestLevelId = "level:1F", RevitLevelUniqueId = "uid-level-1f", RevitLevelElementId = 101 },
+        };
+
+        // Exact readback (including ordinal 0) passes!
+        KanizuBootstrapSyncPlanner.VerifyFinalLevelMetadataReadback(plan.Levels, bindings, doc.ExistingLevels);
+
+        // Missing/mismatched ordinal (null instead of 0) fails closed!
+        doc.ExistingLevels.Single(l => l.Name == "1F").GisOrdinal = null;
+        KanizuBootstrapPreflightException exOrd = Assert.Throws<KanizuBootstrapPreflightException>(() =>
+            KanizuBootstrapSyncPlanner.VerifyFinalLevelMetadataReadback(plan.Levels, bindings, doc.ExistingLevels));
+        Assert.Equal("BS-VERIFY-LVL-META", exOrd.Code);
+        Assert.Contains("ordinal", exOrd.Message, StringComparison.OrdinalIgnoreCase);
+
+        // Mismatched level_id fails closed!
+        doc.ExistingLevels.Single(l => l.Name == "1F").GisOrdinal = 0;
+        doc.ExistingLevels.Single(l => l.Name == "1F").GisLevelId = "level:WRONG";
+        KanizuBootstrapPreflightException exId = Assert.Throws<KanizuBootstrapPreflightException>(() =>
+            KanizuBootstrapSyncPlanner.VerifyFinalLevelMetadataReadback(plan.Levels, bindings, doc.ExistingLevels));
+        Assert.Equal("BS-VERIFY-LVL-META", exId.Code);
+        Assert.Contains("level_id", exId.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void R2_F07_LiveTransformSamplingFailure_FailsClosedWhenAdoptedTransformExists()
+    {
+        LoadedKanizuBootstrap loaded = LoadSyntheticManifest(checkFilesExist: false);
+        KanizuBootstrapExistingDocumentState doc = BuildAdoptedDocumentState();
+        doc.LiveTransform = null;
+        doc.LiveTransformSamplingError = "Simulated ActiveProjectLocation.GetProjectPosition exception";
+
+        KanizuBootstrapSyncOptions allFlags = new()
+        {
+            Mode = KanizuBootstrapSyncMode.SyncIntoOpenDocument,
+            AllowProjectAdoption = true,
+            AllowCrsChange = true,
+            AllowLevelMetadataOverwrite = true,
+            AllowReanchor = true,
+        };
+
+        KanizuBootstrapPreflightException ex = Assert.Throws<KanizuBootstrapPreflightException>(() =>
+            KanizuBootstrapSyncPlanner.Plan(loaded, allFlags, doc, siteMapGeoJsonContentOverride: "{}"));
+        Assert.Equal("BS-DRIFT-SAMPLE-FAILED", ex.Code);
+        Assert.Contains("Simulated ActiveProjectLocation", ex.Message, StringComparison.Ordinal);
+
+        // Even without an explicit error string, null LiveTransform with non-null PersistedTransform fails closed!
+        doc.LiveTransformSamplingError = null;
+        KanizuBootstrapPreflightException exNull = Assert.Throws<KanizuBootstrapPreflightException>(() =>
+            KanizuBootstrapSyncPlanner.Plan(loaded, allFlags, doc, siteMapGeoJsonContentOverride: "{}"));
+        Assert.Equal("BS-DRIFT-SAMPLE-FAILED", exNull.Code);
+    }
+
+    [Fact]
+    public void R2_F08_SkippedPlacement_PreservesOriginalAdoptedBaseline_BlocksCumulativeZeroPointFourMmCreep()
+    {
+        // Run 1 original adopted baseline at E = 100.0000 m.
+        KanizuBootstrapExistingDocumentState run1Doc = BuildAdoptedDocumentState(eastingM: 100.0000d);
+        KanizuBootstrapSyncState persistedAfterRun1 = new()
+        {
+            AdoptedAnchor = run1Doc.AdoptedAnchor,
+            AdoptedTransform = run1Doc.PersistedTransform,
+        };
+
+        // Run 2 incoming shifts by +0.4 mm (within 0.5 mm tolerance) -> placement skipped!
+        LoadedKanizuBootstrap run2Manifest = LoadSyntheticManifest(checkFilesExist: false, eastingM: 100.0004d);
+        run1Doc.LiveTransform!.SurveyPointEastWestMeters = 100.0004d;
+        KanizuBootstrapSyncPlan run2Plan = KanizuBootstrapSyncPlanner.Plan(
+            run2Manifest,
+            new KanizuBootstrapSyncOptions { Mode = KanizuBootstrapSyncMode.SyncIntoOpenDocument },
+            run1Doc,
+            siteMapGeoJsonContentOverride: "{}");
+        Assert.Equal(BootstrapCoordinateAction.SkipUnchangedAdoptedFrame, run2Plan.CoordinatePlan.Action);
+
+        // Baseline persistence after Run 2 MUST preserve original 100.0000 m (NOT overwrite to 100.0004 m)!
+        (AdoptedBootstrapAnchorSnapshot afterRun2Anchor, SampledSharedCoordinateTransformSnapshot afterRun2Transform) =
+            KanizuBootstrapSyncPlanner.ResolveNextPersistedBaseline(
+                run2Plan.CoordinatePlan,
+                persistedAfterRun1,
+                run1Doc.LiveTransform);
+
+        Assert.Equal(100.0000d, afterRun2Anchor.EastingMeters, 6);
+        Assert.Equal(100.0000d, afterRun2Transform.SurveyPointEastWestMeters, 6);
+
+        // Run 3 adds another +0.4 mm (100.0008 m total = 0.8 mm > 0.5 mm from original 100.0000 m) -> MUST BE BLOCKED!
+        KanizuBootstrapExistingDocumentState run3Doc = BuildAdoptedDocumentState(eastingM: 100.0000d);
+        run3Doc.AdoptedAnchor = afterRun2Anchor;
+        run3Doc.PersistedTransform = afterRun2Transform;
+        run3Doc.LiveTransform!.SurveyPointEastWestMeters = 100.0004d;
+
+        LoadedKanizuBootstrap run3Manifest = LoadSyntheticManifest(checkFilesExist: false, eastingM: 100.0008d);
+        KanizuBootstrapPreflightException exCreepAnchor = Assert.Throws<KanizuBootstrapPreflightException>(() =>
+            KanizuBootstrapSyncPlanner.Plan(
+                run3Manifest,
+                new KanizuBootstrapSyncOptions { Mode = KanizuBootstrapSyncMode.SyncIntoOpenDocument },
+                run3Doc,
+                siteMapGeoJsonContentOverride: "{}"));
+        Assert.Equal("BS-ANCHOR-REV", exCreepAnchor.Code);
+
+        // Live transform creeping another +0.4 mm (100.0008 m) -> MUST ALSO BE BLOCKED!
+        run3Doc.LiveTransform.SurveyPointEastWestMeters = 100.0008d;
+        KanizuBootstrapPreflightException exCreepLive = Assert.Throws<KanizuBootstrapPreflightException>(() =>
+            KanizuBootstrapSyncPlanner.Plan(
+                run2Manifest,
+                new KanizuBootstrapSyncOptions { Mode = KanizuBootstrapSyncMode.SyncIntoOpenDocument },
+                run3Doc,
+                siteMapGeoJsonContentOverride: "{}"));
+        Assert.Equal("BS-DRIFT-LIVE", exCreepLive.Code);
+
+        // Explicitly authorized re-anchor (rev 2 + AllowReanchor) DOES update the persisted baseline.
+        run3Doc.LiveTransform.SurveyPointEastWestMeters = 100.0000d;
+        LoadedKanizuBootstrap reanchorManifest = LoadSyntheticManifest(checkFilesExist: false, anchorRevision: 2, eastingM: 105.0d);
+        KanizuBootstrapSyncPlan reanchorPlan = KanizuBootstrapSyncPlanner.Plan(
+            reanchorManifest,
+            new KanizuBootstrapSyncOptions { Mode = KanizuBootstrapSyncMode.SyncIntoOpenDocument, AllowReanchor = true },
+            run3Doc,
+            siteMapGeoJsonContentOverride: "{}");
+        Assert.Equal(BootstrapCoordinateAction.UpdateSharedCoordinates, reanchorPlan.CoordinatePlan.Action);
+
+        SampledSharedCoordinateTransformSnapshot postReanchorLive = new()
+        {
+            ActiveProjectLocationName = "Internal",
+            ActiveProjectLocationUniqueId = "loc-uid-1",
+            SiteLatitudeDeg = 36.0d,
+            SiteLongitudeDeg = 139.833333333d,
+            SurveyPointEastWestMeters = 105.0d,
+            SurveyPointNorthSouthMeters = 200.0d,
+            SurveyPointElevationMeters = 10.8d,
+            TrueNorthAngleRadians = 0.0d,
+        };
+        (AdoptedBootstrapAnchorSnapshot updatedAnchor, SampledSharedCoordinateTransformSnapshot updatedTransform) =
+            KanizuBootstrapSyncPlanner.ResolveNextPersistedBaseline(
+                reanchorPlan.CoordinatePlan,
+                persistedAfterRun1,
+                postReanchorLive);
+        Assert.Equal(105.0d, updatedAnchor.EastingMeters, 6);
+        Assert.Equal(2, updatedAnchor.AnchorRevision);
+        Assert.Equal(105.0d, updatedTransform.SurveyPointEastWestMeters, 6);
+    }
+
+    [Fact]
+    public void R2_F09_SaveAsFailure_RestoresExternalDxfBackupsAndDeletesNewFiles()
+    {
+        string externalDir = KanizuBootstrapDxfPathResolver.GetDefaultExternalDirectory(_bundleDir);
+        Directory.CreateDirectory(externalDir);
+
+        string existingDxf = Path.Combine(externalDir, "KNZ_Ref_SiteMap.dxf");
+        string newDxf = Path.Combine(externalDir, "KNZ_Ref_GDB_1F.dxf");
+        byte[] originalBytes = Encoding.ASCII.GetBytes("0\nSECTION\nBEFORE_SAVEAS\n0\nEOF\n");
+        File.WriteAllBytes(existingDxf, originalBytes);
+
+        // 1. Failing SaveAs callback: backups MUST still exist when callback begins, and MUST be restored on throw.
+        using (KanizuBootstrapExternalDxfStage failingStage = new(_bundleDir))
+        {
+            failingStage.StageWriteText(existingDxf, "0\nSECTION\nNEW_SITE_MAP\n0\nEOF\n");
+            failingStage.StageWriteText(newDxf, "0\nSECTION\nNEW_1F\n0\nEOF\n");
+
+            bool backupsExistedDuringSaveAs = false;
+            Assert.Throws<IOException>(() =>
+                failingStage.CommitAfter(() =>
+                {
+                    backupsExistedDuringSaveAs = Directory.Exists(failingStage.BackupDirectoryPath);
+                    throw new IOException("Simulated SaveAs disk full error.");
+                }));
+
+            Assert.True(backupsExistedDuringSaveAs);
+            Assert.False(Directory.Exists(failingStage.BackupDirectoryPath));
+        }
+
+        Assert.Equal(originalBytes, File.ReadAllBytes(existingDxf));
+        Assert.False(File.Exists(newDxf));
+
+        // 2. Succeeding SaveAs callback: backups exist during SaveAs and are cleaned up ONLY after SaveAs completes.
+        using (KanizuBootstrapExternalDxfStage okStage = new(_bundleDir))
+        {
+            okStage.StageWriteText(existingDxf, "0\nSECTION\nCOMMITTED_AFTER_SAVEAS\n0\nEOF\n");
+            bool backupsExistedDuringSaveAs = false;
+            okStage.CommitAfter(() =>
+            {
+                backupsExistedDuringSaveAs = Directory.Exists(okStage.BackupDirectoryPath);
+            });
+
+            Assert.True(backupsExistedDuringSaveAs);
+            Assert.False(Directory.Exists(okStage.BackupDirectoryPath));
+        }
+
+        Assert.Equal("0\nSECTION\nCOMMITTED_AFTER_SAVEAS\n0\nEOF\n", File.ReadAllText(existingDxf, Encoding.ASCII));
+    }
+
+    [Fact]
+    public void R2_F10_SemanticV1HandoverPreflight_RejectsWrongStationMissingLevelMissingHostAndDegenerateGeometry()
+    {
+        string handoverDir = Path.Combine(_bundleDir, "handover");
+        Directory.CreateDirectory(handoverDir);
+        KanizuBootstrapSyncOptions shellOnlyOpts = new() { IncludeShellImport = true, IncludeVerticalImport = false };
+        KanizuBootstrapSyncOptions vertOnlyOpts = new() { IncludeShellImport = false, IncludeVerticalImport = true };
+
+        // 1. Wrong station_name -> BS-HO-STATION-MISMATCH
+        string wrongStationPath = Path.Combine(handoverDir, "wrong-station-shell.json");
+        File.WriteAllText(
+            wrongStationPath,
+            "{\"schema\":\"kanizu.station-shell\",\"schema_version\":1,\"station_name\":\"Other Station\",\"origin_wgs84\":{\"lon\":139.83333333,\"lat\":36.0,\"height_m\":10.8},\"origin_tp_m\":10.8,\"levels\":[{\"level_id\":\"level:1F\",\"ordinal\":0,\"name\":\"1F\",\"z_m\":0.0}],\"walls\":[],\"openings\":[],\"ticket_gates\":[]}",
+            Encoding.UTF8);
+        LoadedKanizuBootstrap wrongStation = LoadSyntheticManifest(checkFilesExist: true, stationShellPath: "handover/wrong-station-shell.json");
+        KanizuBootstrapPreflightException exStation = Assert.Throws<KanizuBootstrapPreflightException>(() =>
+            KanizuBootstrapHandoverPreflight.Validate(wrongStation, shellOnlyOpts));
+        Assert.Equal("BS-HO-STATION-MISMATCH", exStation.Code);
+
+        // 2. Wall referencing unknown / unmapped level -> BS-HO-SHELL-SEMANTIC
+        string badLevelWallPath = Path.Combine(handoverDir, "bad-level-shell.json");
+        File.WriteAllText(
+            badLevelWallPath,
+            "{\"schema\":\"kanizu.station-shell\",\"schema_version\":1,\"station_name\":\"Synthetic Station\",\"origin_wgs84\":{\"lon\":139.83333333,\"lat\":36.0,\"height_m\":10.8},\"origin_tp_m\":10.8,\"levels\":[{\"level_id\":\"level:1F\",\"ordinal\":0,\"name\":\"1F\",\"z_m\":0.0},{\"level_id\":\"level:99F\",\"ordinal\":99,\"name\":\"99F\",\"z_m\":200.0}],\"walls\":[{\"id\":\"w1\",\"level_id\":\"level:99F\",\"wall_class\":\"perimeter\",\"start_xy\":[0,0],\"end_xy\":[5,0],\"thickness_m\":0.25,\"height_m\":3.0,\"z0_m\":0.0}],\"openings\":[],\"ticket_gates\":[]}",
+            Encoding.UTF8);
+        LoadedKanizuBootstrap badLevelWall = LoadSyntheticManifest(checkFilesExist: true, stationShellPath: "handover/bad-level-shell.json");
+        KanizuBootstrapPreflightException exWallLvl = Assert.Throws<KanizuBootstrapPreflightException>(() =>
+            KanizuBootstrapHandoverPreflight.Validate(badLevelWall, shellOnlyOpts));
+        Assert.Equal("BS-HO-SHELL-SEMANTIC", exWallLvl.Code);
+
+        // 3. Opening referencing missing host_wall_id -> BS-HO-SHELL-SEMANTIC
+        string missingHostPath = Path.Combine(handoverDir, "missing-host-shell.json");
+        File.WriteAllText(
+            missingHostPath,
+            "{\"schema\":\"kanizu.station-shell\",\"schema_version\":1,\"station_name\":\"Synthetic Station\",\"origin_wgs84\":{\"lon\":139.83333333,\"lat\":36.0,\"height_m\":10.8},\"origin_tp_m\":10.8,\"levels\":[{\"level_id\":\"level:1F\",\"ordinal\":0,\"name\":\"1F\",\"z_m\":0.0}],\"walls\":[{\"id\":\"w1\",\"level_id\":\"level:1F\",\"wall_class\":\"perimeter\",\"start_xy\":[0,0],\"end_xy\":[5,0],\"thickness_m\":0.25,\"height_m\":3.0,\"z0_m\":0.0}],\"openings\":[{\"id\":\"op1\",\"level_id\":\"level:1F\",\"host_wall_id\":\"w-missing\",\"center_xy\":[2,0],\"start_xy\":[1.5,0],\"end_xy\":[2.5,0],\"width_m\":1.0,\"height_m\":2.1,\"door_kind\":\"swing\"}],\"ticket_gates\":[]}",
+            Encoding.UTF8);
+        LoadedKanizuBootstrap missingHost = LoadSyntheticManifest(checkFilesExist: true, stationShellPath: "handover/missing-host-shell.json");
+        KanizuBootstrapPreflightException exHost = Assert.Throws<KanizuBootstrapPreflightException>(() =>
+            KanizuBootstrapHandoverPreflight.Validate(missingHost, shellOnlyOpts));
+        Assert.Equal("BS-HO-SHELL-SEMANTIC", exHost.Code);
+        Assert.Contains("w-missing", exHost.Message, StringComparison.Ordinal);
+
+        // 4. Degenerate zero-length wall -> BS-HO-SHELL-SEMANTIC
+        string degWallPath = Path.Combine(handoverDir, "degenerate-wall-shell.json");
+        File.WriteAllText(
+            degWallPath,
+            "{\"schema\":\"kanizu.station-shell\",\"schema_version\":1,\"station_name\":\"Synthetic Station\",\"origin_wgs84\":{\"lon\":139.83333333,\"lat\":36.0,\"height_m\":10.8},\"origin_tp_m\":10.8,\"levels\":[{\"level_id\":\"level:1F\",\"ordinal\":0,\"name\":\"1F\",\"z_m\":0.0}],\"walls\":[{\"id\":\"w-short\",\"level_id\":\"level:1F\",\"wall_class\":\"perimeter\",\"start_xy\":[1,1],\"end_xy\":[1,1],\"thickness_m\":0.25,\"height_m\":3.0,\"z0_m\":0.0}],\"openings\":[],\"ticket_gates\":[]}",
+            Encoding.UTF8);
+        LoadedKanizuBootstrap degWall = LoadSyntheticManifest(checkFilesExist: true, stationShellPath: "handover/degenerate-wall-shell.json");
+        KanizuBootstrapPreflightException exDeg = Assert.Throws<KanizuBootstrapPreflightException>(() =>
+            KanizuBootstrapHandoverPreflight.Validate(degWall, shellOnlyOpts));
+        Assert.Equal("BS-HO-SHELL-SEMANTIC", exDeg.Code);
+
+        // 5. Vertical flight referencing missing upper level & void referencing missing flight -> BS-HO-VERTICAL-SEMANTIC
+        string badVertPath = Path.Combine(handoverDir, "bad-vertical.json");
+        File.WriteAllText(
+            badVertPath,
+            "{\"schema\":\"kanizu.vertical-circulation\",\"schema_version\":1,\"station_name\":\"Synthetic Station\",\"origin_wgs84\":{\"lon\":139.83333333,\"lat\":36.0,\"height_m\":10.8},\"origin_tp_m\":10.8,\"levels\":[{\"level_id\":\"level:B1F\",\"ordinal\":-1,\"name\":\"B1F\",\"z_m\":-4.5},{\"level_id\":\"level:1F\",\"ordinal\":0,\"name\":\"1F\",\"z_m\":0.0}],\"flights\":[{\"id\":\"st1\",\"recipe\":\"stairs\",\"shape\":\"straight\",\"lower_level_id\":\"level:B1F\",\"upper_level_id\":\"level:MISSING\",\"z0_m\":-4.5,\"z1_m\":0.0,\"obb\":{\"center_xy\":[0,0],\"u_axis\":[1,0],\"half_len_m\":3.0,\"half_width_m\":1.0}}],\"shafts\":[],\"voided_openings\":[]}",
+            Encoding.UTF8);
+        LoadedKanizuBootstrap badVert = LoadSyntheticManifest(checkFilesExist: true, verticalCirculationPath: "handover/bad-vertical.json");
+        KanizuBootstrapPreflightException exVert = Assert.Throws<KanizuBootstrapPreflightException>(() =>
+            KanizuBootstrapHandoverPreflight.Validate(badVert, vertOnlyOpts));
+        Assert.Equal("BS-HO-VERTICAL-SEMANTIC", exVert.Code);
+    }
+
+    [Fact]
+    public void R2_F11_SkipExisting_VerifiesLiveRevitElementExistence_RecreatesDeletedAndRejectsGhostSkip()
+    {
+        // 1. ShellImportPlanner: live element -> SkipExisting, manually deleted element -> Create!
+        StationShellDocument shellDoc = StationShellParser.ParseJson(
+            "{\"schema\":\"kanizu.station-shell\",\"schema_version\":1,\"station_name\":\"Synthetic Station\",\"origin_wgs84\":{\"lon\":139.83333333,\"lat\":36.0,\"height_m\":10.8},\"origin_tp_m\":10.8,\"levels\":[{\"level_id\":\"level:1F\",\"ordinal\":0,\"name\":\"1F\",\"z_m\":0.0}],\"walls\":[{\"id\":\"w-live\",\"level_id\":\"level:1F\",\"wall_class\":\"perimeter\",\"start_xy\":[0,0],\"end_xy\":[5,0],\"thickness_m\":0.25,\"height_m\":3.0,\"z0_m\":0.0},{\"id\":\"w-deleted\",\"level_id\":\"level:1F\",\"wall_class\":\"perimeter\",\"start_xy\":[0,5],\"end_xy\":[5,5],\"thickness_m\":0.25,\"height_m\":3.0,\"z0_m\":0.0}],\"openings\":[],\"ticket_gates\":[]}");
+
+        VerticalImportTargetLevel[] targets =
+        {
+            new(101, "uid-level-1f", "1F", 0.0d, gisLevelId: "level:1F", shortName: "1F", ordinal: 0),
+        };
+
+        ShellImportPlan initialShell = ShellImportPlanner.Plan(shellDoc, targets);
+        ShellImportLinkFile shellLink = new()
+        {
+            Elements = new List<ShellImportLinkElement>
+            {
+                new() { CanonicalId = "w-live", Kind = "wall", ElementUniqueId = "revit-uid-live", ElementId = 1001, ContentHash = initialShell.Walls[0].Metadata.ContentHash },
+                new() { CanonicalId = "w-deleted", Kind = "wall", ElementUniqueId = "revit-uid-deleted", ElementId = 1002, ContentHash = initialShell.Walls[1].Metadata.ContentHash },
+            },
+        };
+
+        ShellImportPlanOptions shellOpts = new()
+        {
+            ElementExistsByUniqueId = uid => string.Equals(uid, "revit-uid-live", StringComparison.Ordinal),
+        };
+        ShellImportPlan replannedShell = ShellImportPlanner.Plan(shellDoc, targets, options: shellOpts, existingLink: shellLink);
+        Assert.Equal(ShellImportElementAction.SkipExisting, replannedShell.Walls.Single(w => w.Id == "w-live").Action);
+        Assert.Equal(ShellImportElementAction.Create, replannedShell.Walls.Single(w => w.Id == "w-deleted").Action);
+
+        // 2. VerticalImportPlanner: manually deleted stair -> Create (NOT SkipExisting)!
+        VerticalCirculationDocument vertDoc = VerticalCirculationParser.ParseJson(
+            "{\"schema\":\"kanizu.vertical-circulation\",\"schema_version\":1,\"station_name\":\"Synthetic Station\",\"origin_wgs84\":{\"lon\":139.83333333,\"lat\":36.0,\"height_m\":10.8},\"origin_tp_m\":10.8,\"levels\":[{\"level_id\":\"level:B1F\",\"ordinal\":-1,\"name\":\"B1F\",\"z_m\":-4.5},{\"level_id\":\"level:1F\",\"ordinal\":0,\"name\":\"1F\",\"z_m\":0.0}],\"flights\":[{\"id\":\"st-deleted\",\"recipe\":\"stairs\",\"shape\":\"straight\",\"lower_level_id\":\"level:B1F\",\"upper_level_id\":\"level:1F\",\"z0_m\":-4.5,\"z1_m\":0.0,\"obb\":{\"center_xy\":[0,0],\"u_axis\":[1,0],\"half_len_m\":4.0,\"half_width_m\":1.2}}],\"shafts\":[],\"voided_openings\":[]}");
+
+        VerticalImportTargetLevel[] vertTargets =
+        {
+            new(100, "uid-level-b1f", "B1F", -4.5d, gisLevelId: "level:B1F", shortName: "B1F", ordinal: -1),
+            new(101, "uid-level-1f", "1F", 0.0d, gisLevelId: "level:1F", shortName: "1F", ordinal: 0),
+        };
+        VerticalImportPlan initialVert = VerticalImportPlanner.Plan(vertDoc, vertTargets);
+        VerticalImportLinkFile vertLink = new()
+        {
+            Elements = new List<VerticalImportLinkElement>
+            {
+                new() { CanonicalId = "st-deleted", Kind = "stairs", ElementUniqueId = "revit-uid-stair-gone", ElementId = 2001, ContentHash = initialVert.Stairs[0].Metadata.ContentHash },
+            },
+        };
+        VerticalImportPlanOptions vertOpts = new()
+        {
+            ElementExistsByUniqueId = _ => false,
+        };
+        VerticalImportPlan replannedVert = VerticalImportPlanner.Plan(vertDoc, vertTargets, options: vertOpts, existingLinkFile: vertLink);
+        Assert.Equal(VerticalImportElementAction.Create, replannedVert.Stairs[0].Action);
+
+        // 3. ValidateApplyOutcome with elementExistsByUniqueId rejects SkipExisting for missing or blank UniqueId!
+        KanizuBootstrapHandoverPreflight.ValidateApplyOutcome(
+            "station-shell",
+            failedCount: 0,
+            new[] { ("w-live", "wall", "SkipExisting", "Skipped", "Unchanged", (string?)"revit-uid-live") },
+            uid => uid == "revit-uid-live");
+
+        KanizuBootstrapPreflightException exGhost = Assert.Throws<KanizuBootstrapPreflightException>(() =>
+            KanizuBootstrapHandoverPreflight.ValidateApplyOutcome(
+                "station-shell",
+                failedCount: 0,
+                new[] { ("w-deleted", "wall", "SkipExisting", "Skipped", "Unchanged", (string?)"revit-uid-deleted") },
+                uid => uid == "revit-uid-live"));
+        Assert.Equal("BS-HO-APPLY", exGhost.Code);
+        Assert.Contains("does not exist", exGhost.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void R2_F12_LegacyV1SidecarMigration_ValidatesLiveUniqueIdsAndRejectsCorruptOrAmbiguousReadOnly()
+    {
+        LoadedKanizuBootstrap loaded = LoadSyntheticManifest(checkFilesExist: false);
+        string handoverDir = Path.Combine(_bundleDir, "handover");
+        Directory.CreateDirectory(handoverDir);
+
+        string shellPath = Path.Combine(handoverDir, "station_shell.json");
+        string sidecarPath = ShellImportLinkFile.PathFor(shellPath);
+
+        // 1. Valid legacy sidecar with 1 live UniqueId + 1 deleted UniqueId -> migrates live entry read-only, leaves file untouched!
+        ShellImportLinkFile validSidecar = new()
+        {
+            Source = new ShellImportLinkSource { Path = shellPath, StationName = "Synthetic Station", ProjectEpsg = 6677 },
+            Elements = new List<ShellImportLinkElement>
+            {
+                new() { CanonicalId = "w1", Kind = "wall", ElementUniqueId = "uid-live-1", ElementId = 1001, ContentHash = "abc" },
+                new() { CanonicalId = "w2", Kind = "wall", ElementUniqueId = "uid-deleted-2", ElementId = 1002, ContentHash = "def" },
+            },
+        };
+        validSidecar.Save(sidecarPath);
+        byte[] sidecarBytesBefore = File.ReadAllBytes(sidecarPath);
+
+        HandoverLinkResolutionResult<ShellImportLinkFile> migrated = KanizuBootstrapLegacySidecarMigrator.ResolveShellLink(
+            modelOwnedLinkJson: null,
+            handoverFilePath: shellPath,
+            manifest: loaded.Manifest,
+            isExistingProjectSync: true,
+            elementExistsByUniqueId: uid => uid == "uid-live-1");
+
+        Assert.True(migrated.WasMigratedFromLegacySidecar);
+        Assert.NotNull(migrated.LinkFile);
+        Assert.Equal(1, migrated.LiveMatchedCount);
+        Assert.Equal(1, migrated.MissingElementCount);
+        Assert.Single(migrated.LinkFile!.Elements);
+        Assert.Equal("uid-live-1", migrated.LinkFile.Elements[0].ElementUniqueId);
+        // Bundle sidecar MUST remain untouched (read-only)!
+        Assert.Equal(sidecarBytesBefore, File.ReadAllBytes(sidecarPath));
+
+        // 2. Non-empty sidecar whose UniqueIds match ZERO live elements -> BS-LINK-LEGACY-UNMATCHED!
+        KanizuBootstrapPreflightException exUnmatched = Assert.Throws<KanizuBootstrapPreflightException>(() =>
+            KanizuBootstrapLegacySidecarMigrator.ResolveShellLink(
+                modelOwnedLinkJson: null,
+                handoverFilePath: shellPath,
+                manifest: loaded.Manifest,
+                isExistingProjectSync: true,
+                elementExistsByUniqueId: _ => false));
+        Assert.Equal("BS-LINK-LEGACY-UNMATCHED", exUnmatched.Code);
+
+        // 3. Duplicate elementUniqueId mapped to two canonical IDs -> BS-LINK-LEGACY-AMBIGUOUS!
+        ShellImportLinkFile ambiguousSidecar = new()
+        {
+            Source = new ShellImportLinkSource { Path = shellPath, StationName = "Synthetic Station", ProjectEpsg = 6677 },
+            Elements = new List<ShellImportLinkElement>
+            {
+                new() { CanonicalId = "w1", Kind = "wall", ElementUniqueId = "uid-shared", ElementId = 1001, ContentHash = "abc" },
+                new() { CanonicalId = "w2", Kind = "wall", ElementUniqueId = "uid-shared", ElementId = 1001, ContentHash = "def" },
+            },
+        };
+        ambiguousSidecar.Save(sidecarPath);
+        KanizuBootstrapPreflightException exAmb = Assert.Throws<KanizuBootstrapPreflightException>(() =>
+            KanizuBootstrapLegacySidecarMigrator.ResolveShellLink(
+                modelOwnedLinkJson: null,
+                handoverFilePath: shellPath,
+                manifest: loaded.Manifest,
+                isExistingProjectSync: true,
+                elementExistsByUniqueId: _ => true));
+        Assert.Equal("BS-LINK-LEGACY-AMBIGUOUS", exAmb.Code);
+
+        // 4. Corrupt JSON sidecar -> BS-LINK-LEGACY-CORRUPT!
+        File.WriteAllText(sidecarPath, "{not valid json", Encoding.UTF8);
+        KanizuBootstrapPreflightException exCorrupt = Assert.Throws<KanizuBootstrapPreflightException>(() =>
+            KanizuBootstrapLegacySidecarMigrator.ResolveShellLink(
+                modelOwnedLinkJson: null,
+                handoverFilePath: shellPath,
+                manifest: loaded.Manifest,
+                isExistingProjectSync: true,
+                elementExistsByUniqueId: _ => true));
+        Assert.Equal("BS-LINK-LEGACY-CORRUPT", exCorrupt.Code);
+
+        // 5. Corrupt model-owned JSON -> BS-LINK-CORRUPT (never silently returns null)!
+        KanizuBootstrapPreflightException exModelCorrupt = Assert.Throws<KanizuBootstrapPreflightException>(() =>
+            KanizuBootstrapLegacySidecarMigrator.ResolveShellLink(
+                modelOwnedLinkJson: "{corrupt",
+                handoverFilePath: shellPath,
+                manifest: loaded.Manifest,
+                isExistingProjectSync: true,
+                elementExistsByUniqueId: _ => true));
+        Assert.Equal("BS-LINK-CORRUPT", exModelCorrupt.Code);
+
+        // 6. Multiple ambiguous *.shell-import.json files when canonical sidecar is absent -> BS-LINK-LEGACY-AMBIGUOUS!
+        File.Delete(sidecarPath);
+        File.WriteAllText(Path.Combine(handoverDir, "a.shell-import.json"), "{}", Encoding.UTF8);
+        File.WriteAllText(Path.Combine(handoverDir, "b.shell-import.json"), "{}", Encoding.UTF8);
+        KanizuBootstrapPreflightException exMulti = Assert.Throws<KanizuBootstrapPreflightException>(() =>
+            KanizuBootstrapLegacySidecarMigrator.ResolveShellLink(
+                modelOwnedLinkJson: null,
+                handoverFilePath: shellPath,
+                manifest: loaded.Manifest,
+                isExistingProjectSync: true,
+                elementExistsByUniqueId: _ => true));
+        Assert.Equal("BS-LINK-LEGACY-AMBIGUOUS", exMulti.Code);
+
+        // 7. Valid legacy vertical-import sidecar migrates read-only into model-owned storage!
+        string vertPath = Path.Combine(handoverDir, "vertical_circulation.json");
+        string vertSidecarPath = VerticalImportLinkFile.PathFor(vertPath);
+        VerticalImportLinkFile validVertSidecar = new()
+        {
+            Source = new VerticalImportLinkSource { Path = vertPath, StationName = "Synthetic Station", ProjectEpsg = 6677 },
+            Elements = new List<VerticalImportLinkElement>
+            {
+                new() { CanonicalId = "st1", Kind = "stairs", ElementUniqueId = "uid-stair-live-1", ElementId = 3001, ContentHash = "xyz" },
+            },
+        };
+        validVertSidecar.Save(vertSidecarPath);
+        byte[] vertBytesBefore = File.ReadAllBytes(vertSidecarPath);
+
+        HandoverLinkResolutionResult<VerticalImportLinkFile> migratedVert = KanizuBootstrapLegacySidecarMigrator.ResolveVerticalLink(
+            modelOwnedLinkJson: null,
+            handoverFilePath: vertPath,
+            manifest: loaded.Manifest,
+            isExistingProjectSync: true,
+            elementExistsByUniqueId: uid => uid == "uid-stair-live-1");
+        Assert.True(migratedVert.WasMigratedFromLegacySidecar);
+        Assert.NotNull(migratedVert.LinkFile);
+        Assert.Single(migratedVert.LinkFile!.Elements);
+        Assert.Equal(vertBytesBefore, File.ReadAllBytes(vertSidecarPath));
+    }
+
+    // -------------------------------------------------------------------------
     // Synthetic Helpers (Zero Private Station Data)
     // -------------------------------------------------------------------------
 
@@ -1124,6 +1874,49 @@ public sealed class KanizuBootstrapSafetyGuardsTests : IDisposable
 
             unixProc.WaitForExit(5000);
             return unixProc.ExitCode == 0 && Directory.Exists(linkPath);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool TryCreateFileSymlink(string linkPath, string targetFilePath)
+    {
+        try
+        {
+            if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+            {
+                ProcessStartInfo psi = new("cmd.exe", $"/c mklink \"{linkPath}\" \"{targetFilePath}\"")
+                {
+                    CreateNoWindow = true,
+                    UseShellExecute = false,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                };
+                using Process? proc = Process.Start(psi);
+                if (proc is null)
+                {
+                    return false;
+                }
+
+                proc.WaitForExit(5000);
+                return proc.ExitCode == 0 && File.Exists(linkPath);
+            }
+
+            ProcessStartInfo unixPsi = new("ln", $"-s \"{targetFilePath}\" \"{linkPath}\"")
+            {
+                CreateNoWindow = true,
+                UseShellExecute = false,
+            };
+            using Process? unixProc = Process.Start(unixPsi);
+            if (unixProc is null)
+            {
+                return false;
+            }
+
+            unixProc.WaitForExit(5000);
+            return unixProc.ExitCode == 0 && File.Exists(linkPath);
         }
         catch
         {

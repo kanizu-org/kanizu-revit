@@ -99,6 +99,310 @@ public static class KanizuBootstrapSyncPlanner
     }
 
     /// <summary>
+    /// Enforces fail-closed validation on <c>NewKanizuProjectBootstrapper</c> results so stale-identity,
+    /// readiness, or initialization failures are never ignored or bypassed by falling back to raw
+    /// <c>NewProjectDocument</c>.
+    /// </summary>
+    public static void EnsureStarterKitInitializationSucceeded(
+        bool documentCreated,
+        bool succeeded,
+        string? mintedModelId,
+        ProjectInitializationReadinessSummary? postInitReadiness,
+        IEnumerable<string>? warnings = null)
+    {
+        List<string> failures = new();
+        if (!documentCreated)
+        {
+            failures.Add("StarterKit did not return a Revit document.");
+        }
+
+        if (!succeeded)
+        {
+            failures.Add("StarterKit reported Succeeded=false.");
+        }
+
+        if (postInitReadiness is not null && !postInitReadiness.IsReady)
+        {
+            string failedChecks = string.Join(
+                "; ",
+                postInitReadiness.Items
+                    .Where(i => i.Status == ProjectInitializationCheckStatus.Fail)
+                    .Select(i => $"{i.Code}: {i.DetailEn}"));
+            failures.Add(string.IsNullOrWhiteSpace(failedChecks)
+                ? $"Post-init readiness failed ({postInitReadiness.FailCount} failure(s))."
+                : $"Post-init readiness failed ({failedChecks}).");
+        }
+
+        if (string.IsNullOrWhiteSpace(mintedModelId))
+        {
+            failures.Add("StarterKit did not mint a valid ModelId.");
+        }
+
+        if (failures.Count > 0)
+        {
+            string warnSuffix = warnings is not null
+                ? string.Join(" | ", warnings.Where(w => !string.IsNullOrWhiteSpace(w)).Take(3))
+                : string.Empty;
+            string detail = string.Join(" ", failures)
+                + (string.IsNullOrWhiteSpace(warnSuffix) ? string.Empty : $" Warnings: {warnSuffix}");
+            throw new KanizuBootstrapPreflightException(
+                "BS-STARTER-INIT",
+                $"Kanizu StarterKit project initialization failed; refusing to fall back to raw NewProjectDocument: {detail}");
+        }
+    }
+
+    /// <summary>
+    /// Validates the outcome of writing a required level metadata parameter (<c>level_id</c>,
+    /// <c>short_name</c>, or <c>ordinal</c>). Throws immediately if the parameter is missing,
+    /// read-only, has an incompatible storage type, or <c>Parameter.Set(...)</c> returned <c>false</c>.
+    /// </summary>
+    public static void VerifyRequiredParameterWrite(
+        string levelName,
+        long levelElementId,
+        string parameterName,
+        bool parameterFound,
+        bool isReadOnly,
+        bool storageTypeCompatible,
+        string expectedStorageType,
+        string actualStorageType,
+        bool setSucceeded)
+    {
+        if (!parameterFound)
+        {
+            throw new InvalidOperationException(
+                $"Required level metadata parameter '{parameterName}' is missing on level '{levelName}' (#{levelElementId}).");
+        }
+
+        if (isReadOnly)
+        {
+            throw new InvalidOperationException(
+                $"Required level metadata parameter '{parameterName}' on level '{levelName}' (#{levelElementId}) is read-only.");
+        }
+
+        if (!storageTypeCompatible)
+        {
+            throw new InvalidOperationException(
+                $"Required level metadata parameter '{parameterName}' on level '{levelName}' (#{levelElementId}) has incompatible storage type '{actualStorageType}' (expected {expectedStorageType}).");
+        }
+
+        if (!setSucceeded)
+        {
+            throw new InvalidOperationException(
+                $"Revit Parameter.Set returned false while writing required level metadata '{parameterName}' on level '{levelName}' (#{levelElementId}).");
+        }
+    }
+
+    /// <summary>
+    /// Verifies readback of all bound level metadata (<c>level_id</c>, <c>short_name</c>, <c>ordinal</c>)
+    /// after level synchronization and before TransactionGroup assimilation / <c>Succeeded = true</c>.
+    /// </summary>
+    public static void VerifyFinalLevelMetadataReadback(
+        IReadOnlyList<BootstrapLevelSyncItem> plannedLevels,
+        IReadOnlyList<PersistedBootstrapLevelBinding> persistedBindings,
+        IReadOnlyList<ExistingBootstrapLevelSnapshot> actualLevels)
+    {
+        if (plannedLevels is null)
+        {
+            throw new ArgumentNullException(nameof(plannedLevels));
+        }
+
+        if (persistedBindings is null)
+        {
+            throw new ArgumentNullException(nameof(persistedBindings));
+        }
+
+        if (actualLevels is null)
+        {
+            throw new ArgumentNullException(nameof(actualLevels));
+        }
+
+        Dictionary<string, PersistedBootstrapLevelBinding> bindingByManifestId = new(StringComparer.OrdinalIgnoreCase);
+        foreach (PersistedBootstrapLevelBinding binding in persistedBindings)
+        {
+            if (!string.IsNullOrWhiteSpace(binding.ManifestLevelId))
+            {
+                bindingByManifestId[binding.ManifestLevelId.Trim()] = binding;
+            }
+        }
+
+        Dictionary<string, ExistingBootstrapLevelSnapshot> levelByUniqueId = new(StringComparer.Ordinal);
+        Dictionary<long, ExistingBootstrapLevelSnapshot> levelByElementId = new();
+        foreach (ExistingBootstrapLevelSnapshot lvl in actualLevels)
+        {
+            if (!string.IsNullOrWhiteSpace(lvl.UniqueId))
+            {
+                levelByUniqueId[lvl.UniqueId!.Trim()] = lvl;
+            }
+
+            levelByElementId[lvl.ElementId] = lvl;
+        }
+
+        List<string> errors = new();
+        foreach (BootstrapLevelSyncItem planned in plannedLevels)
+        {
+            string expectedId = planned.LevelId.Trim();
+            string expectedShortName = planned.Name.Trim();
+            int expectedOrdinal = planned.Ordinal;
+
+            if (!bindingByManifestId.TryGetValue(expectedId, out PersistedBootstrapLevelBinding? binding))
+            {
+                errors.Add($"Missing persisted level binding for manifest level '{expectedShortName}' ({expectedId}).");
+                continue;
+            }
+
+            ExistingBootstrapLevelSnapshot? actual = null;
+            if (!string.IsNullOrWhiteSpace(binding.RevitLevelUniqueId))
+            {
+                levelByUniqueId.TryGetValue(binding.RevitLevelUniqueId.Trim(), out actual);
+            }
+
+            if (actual is null && binding.RevitLevelElementId > 0)
+            {
+                levelByElementId.TryGetValue(binding.RevitLevelElementId, out actual);
+            }
+
+            if (actual is null)
+            {
+                errors.Add(
+                    $"Bound Revit level for '{expectedShortName}' ({expectedId}, uid='{binding.RevitLevelUniqueId}', id=#{binding.RevitLevelElementId}) was not found during final verification.");
+                continue;
+            }
+
+            string actualLevelId = (actual.GisLevelId ?? string.Empty).Trim();
+            if (!string.Equals(actualLevelId, expectedId, StringComparison.OrdinalIgnoreCase))
+            {
+                errors.Add(
+                    $"Level '{actual.Name}' (#{actual.ElementId}) level_id readback mismatch: expected '{expectedId}', actual '{actualLevelId}'.");
+            }
+
+            string actualShortName = (actual.GisShortName ?? string.Empty).Trim();
+            if (!string.Equals(actualShortName, expectedShortName, StringComparison.Ordinal))
+            {
+                errors.Add(
+                    $"Level '{actual.Name}' (#{actual.ElementId}) short_name readback mismatch: expected '{expectedShortName}', actual '{actualShortName}'.");
+            }
+
+            if (!actual.GisOrdinal.HasValue || actual.GisOrdinal.Value != expectedOrdinal)
+            {
+                errors.Add(
+                    $"Level '{actual.Name}' (#{actual.ElementId}) ordinal readback mismatch: expected {expectedOrdinal}, actual {(actual.GisOrdinal.HasValue ? actual.GisOrdinal.Value.ToString(CultureInfo.InvariantCulture) : "(empty)")}.");
+            }
+        }
+
+        if (errors.Count > 0)
+        {
+            throw new KanizuBootstrapPreflightException(
+                "BS-VERIFY-LVL-META",
+                "Final state verification failed on required level metadata readback: " + string.Join(" ", errors));
+        }
+    }
+
+    /// <summary>
+    /// Computes the next persisted adopted anchor and sampled transform baseline for
+    /// <see cref="KanizuBootstrapSyncState"/>.
+    /// When placement is skipped (<see cref="BootstrapCoordinateAction.SkipUnchangedAdoptedFrame"/>),
+    /// preserves the ORIGINAL persisted adopted anchor and sampled transform baseline verbatim so sub-tolerance
+    /// drifts (e.g. 0.4 mm + 0.4 mm) can never creep past the 0.5 mm guard undetected.
+    /// Updates the baseline ONLY on initial adoption or an explicitly authorized re-anchor / CRS update.
+    /// </summary>
+    public static (AdoptedBootstrapAnchorSnapshot AdoptedAnchor, SampledSharedCoordinateTransformSnapshot AdoptedTransform)
+        ResolveNextPersistedBaseline(
+            BootstrapCoordinateSetupPlan coordPlan,
+            KanizuBootstrapSyncState? existingSyncState,
+            SampledSharedCoordinateTransformSnapshot? currentLiveTransform)
+    {
+        if (coordPlan is null)
+        {
+            throw new ArgumentNullException(nameof(coordPlan));
+        }
+
+        if (coordPlan.Action == BootstrapCoordinateAction.SkipUnchangedAdoptedFrame
+            && existingSyncState?.AdoptedAnchor is not null
+            && existingSyncState.AdoptedTransform is not null)
+        {
+            return (CloneAnchor(existingSyncState.AdoptedAnchor), CloneTransform(existingSyncState.AdoptedTransform));
+        }
+
+        if (coordPlan.Action == BootstrapCoordinateAction.SkipUnchangedAdoptedFrame)
+        {
+            AdoptedBootstrapAnchorSnapshot preservedOrInitialAnchor = existingSyncState?.AdoptedAnchor is not null
+                ? CloneAnchor(existingSyncState.AdoptedAnchor)
+                : BuildAnchorFromPlan(coordPlan, existingSyncState?.AdoptedAnchor?.AnchorRevision);
+
+            SampledSharedCoordinateTransformSnapshot preservedOrInitialTransform =
+                existingSyncState?.AdoptedTransform is not null
+                    ? CloneTransform(existingSyncState.AdoptedTransform)
+                    : currentLiveTransform is not null
+                        ? CloneTransform(currentLiveTransform)
+                        : throw new KanizuBootstrapPreflightException(
+                            "BS-DRIFT-SAMPLE-FAILED",
+                            "Could not sample active ProjectLocation shared-coordinate transform while adopting initial baseline.");
+
+            return (preservedOrInitialAnchor, preservedOrInitialTransform);
+        }
+
+        if (currentLiveTransform is null)
+        {
+            throw new KanizuBootstrapPreflightException(
+                "BS-DRIFT-SAMPLE-FAILED",
+                "Could not sample active ProjectLocation shared-coordinate transform after placement.");
+        }
+
+        return (
+            BuildAnchorFromPlan(coordPlan, existingSyncState?.AdoptedAnchor?.AnchorRevision),
+            CloneTransform(currentLiveTransform));
+    }
+
+    private static AdoptedBootstrapAnchorSnapshot BuildAnchorFromPlan(
+        BootstrapCoordinateSetupPlan coordPlan,
+        int? fallbackRevision) =>
+        new()
+        {
+            ProjectEpsg = coordPlan.ProjectEpsg,
+            VerticalDatumEpsg = coordPlan.VerticalDatumEpsg,
+            NorthReference = coordPlan.NorthReference,
+            CombinedScaleFactor = coordPlan.CombinedScaleFactor,
+            MeridianConvergenceRad = coordPlan.MeridianConvergenceRad,
+            AnchorRevision = coordPlan.AnchorRevision ?? fallbackRevision,
+            Latitude = coordPlan.Latitude,
+            Longitude = coordPlan.Longitude,
+            EastingMeters = coordPlan.EastingMeters,
+            NorthingMeters = coordPlan.NorthingMeters,
+            ElevationTpMeters = coordPlan.ElevationTpMeters,
+            TrueNorthAngleDeg = coordPlan.TrueNorthAngleDeg,
+        };
+
+    private static AdoptedBootstrapAnchorSnapshot CloneAnchor(AdoptedBootstrapAnchorSnapshot src) =>
+        new()
+        {
+            ProjectEpsg = src.ProjectEpsg,
+            VerticalDatumEpsg = src.VerticalDatumEpsg,
+            NorthReference = src.NorthReference,
+            CombinedScaleFactor = src.CombinedScaleFactor,
+            MeridianConvergenceRad = src.MeridianConvergenceRad,
+            AnchorRevision = src.AnchorRevision,
+            Latitude = src.Latitude,
+            Longitude = src.Longitude,
+            EastingMeters = src.EastingMeters,
+            NorthingMeters = src.NorthingMeters,
+            ElevationTpMeters = src.ElevationTpMeters,
+            TrueNorthAngleDeg = src.TrueNorthAngleDeg,
+        };
+
+    private static SampledSharedCoordinateTransformSnapshot CloneTransform(SampledSharedCoordinateTransformSnapshot src) =>
+        new()
+        {
+            ActiveProjectLocationName = src.ActiveProjectLocationName,
+            ActiveProjectLocationUniqueId = src.ActiveProjectLocationUniqueId,
+            SiteLatitudeDeg = src.SiteLatitudeDeg,
+            SiteLongitudeDeg = src.SiteLongitudeDeg,
+            SurveyPointEastWestMeters = src.SurveyPointEastWestMeters,
+            SurveyPointNorthSouthMeters = src.SurveyPointNorthSouthMeters,
+            SurveyPointElevationMeters = src.SurveyPointElevationMeters,
+            TrueNorthAngleRadians = src.TrueNorthAngleRadians,
+        };
+
+    /// <summary>
     /// Computes the ordered bootstrap sync execution plan.
     /// Enforces P0-1 external DXF path isolation, P0-3 identity/CRS/level-metadata guards, and P0-4
     /// anchor-drift guards before returning an executable plan.
@@ -474,6 +778,18 @@ public static class KanizuBootstrapSyncPlanner
         KanizuBootstrapCrs crs = manifest.Crs!;
         KanizuBootstrapAnchor anchor = manifest.Anchor!;
 
+        // Defense in depth: strictly require a supported metric projected CRS from CrsRegistry before any mutation.
+        if (!KanizuBootstrapManifestLoader.TryResolveSupportedMetricProjectedCrs(crs.ProjectEpsg, out _, out string? crsError))
+        {
+            requirements.Add(new BootstrapAuthorizationRequirement(
+                "BS-CRS-UNSUPPORTED",
+                flagName: null,
+                isHardBlock: true,
+                existingValue: existingDocument?.ExistingProjectEpsg?.ToString(CultureInfo.InvariantCulture) ?? "(none)",
+                incomingValue: $"EPSG:{crs.ProjectEpsg}",
+                message: crsError ?? $"EPSG:{crs.ProjectEpsg} is not a supported metric projected CRS."));
+        }
+
         NorthReference? parsedNorth = null;
         if (!string.IsNullOrWhiteSpace(crs.NorthReference)
             && NorthReferenceExtensions.TryParse(crs.NorthReference, out NorthReference nr))
@@ -488,9 +804,23 @@ public static class KanizuBootstrapSyncPlanner
         if (options.Mode == KanizuBootstrapSyncMode.SyncIntoOpenDocument && existingDocument is not null)
         {
             // P0-4 Step A: Independently compare live project location against persisted transform.
-            if (existingDocument.PersistedTransform is not null && existingDocument.LiveTransform is not null)
+            // Fail closed whenever a persisted adopted transform exists and live sampling failed or returned null!
+            if (existingDocument.PersistedTransform is not null)
             {
-                if (DetectTransformDrift(existingDocument.PersistedTransform, existingDocument.LiveTransform, out string liveDriftDetail))
+                if (existingDocument.LiveTransform is null)
+                {
+                    string sampleReason = !string.IsNullOrWhiteSpace(existingDocument.LiveTransformSamplingError)
+                        ? existingDocument.LiveTransformSamplingError!
+                        : "Live Revit ProjectLocation / SurveyPoint transform could not be sampled.";
+                    requirements.Add(new BootstrapAuthorizationRequirement(
+                        "BS-DRIFT-SAMPLE-FAILED",
+                        flagName: null,
+                        isHardBlock: true,
+                        existingValue: FormatTransformSummary(existingDocument.PersistedTransform),
+                        incomingValue: "(sampling failed)",
+                        message: $"Cannot verify live shared-coordinate drift against the persisted adopted transform because live transform sampling failed ({sampleReason}). Refusing to proceed without live drift verification."));
+                }
+                else if (DetectTransformDrift(existingDocument.PersistedTransform, existingDocument.LiveTransform, out string liveDriftDetail))
                 {
                     requirements.Add(new BootstrapAuthorizationRequirement(
                         "BS-DRIFT-LIVE",
@@ -500,6 +830,18 @@ public static class KanizuBootstrapSyncPlanner
                         incomingValue: FormatTransformSummary(existingDocument.LiveTransform),
                         message: $"Unexplained live shared-coordinate drift detected in Revit document since last adopted sync ({liveDriftDetail}). Restore the adopted project location before re-syncing."));
                 }
+            }
+            else if (existingDocument.IsGeoreferenced
+                && existingDocument.LiveTransform is null
+                && !string.IsNullOrWhiteSpace(existingDocument.LiveTransformSamplingError))
+            {
+                requirements.Add(new BootstrapAuthorizationRequirement(
+                    "BS-DRIFT-SAMPLE-FAILED",
+                    flagName: null,
+                    isHardBlock: true,
+                    existingValue: "(georeferenced document)",
+                    incomingValue: "(sampling failed)",
+                    message: $"Cannot verify existing georeferenced placement because live transform sampling failed ({existingDocument.LiveTransformSamplingError})."));
             }
 
             // P0-3 Step B: Check CRS changes (projected EPSG, vertical datum, north reference) independently.
@@ -1610,8 +1952,10 @@ public static class KanizuBootstrapSyncPlanner
     }
 
     /// <summary>
-    /// Matches an existing managed CAD link by canonical original path (either external target or
-    /// legacy <c>B/dxf-ref</c>), expected filename, and owner view (P0-1).
+    /// Matches an existing managed CAD link strictly by canonical path (either the expected external
+    /// output path or the legacy <c>B/dxf-ref/&lt;file&gt;</c> path) AND matching owner view (P0-1).
+    /// NEVER matches by bare filename independently of canonical path so an unrelated DXF with the same
+    /// filename from another project can never be repointed.
     /// </summary>
     private static ExistingCadLinkSnapshot? MatchExistingCadLink(
         IReadOnlyList<ExistingCadLinkSnapshot>? existingLinks,
@@ -1629,15 +1973,18 @@ public static class KanizuBootstrapSyncPlanner
         }
 
         string normalizedExpected = TryNormalizePath(expectedOutputPath);
-        string legacyExpected = TryNormalizePath(Path.Combine(
+        string canonicalExpected = KanizuBootstrapDxfPathResolver.TryNormalizeCanonicalPath(expectedOutputPath);
+        string legacyPath = Path.Combine(
             KanizuBootstrapDxfPathResolver.NormalizeLogicalPath(bootstrapDirectory),
             KanizuBootstrapDxfPathResolver.LegacyBundleDxfSubdirectoryName,
-            dxfFileName));
+            dxfFileName);
+        string legacyExpected = TryNormalizePath(legacyPath);
+        string canonicalLegacyExpected = KanizuBootstrapDxfPathResolver.TryNormalizeCanonicalPath(legacyPath);
 
-        List<ExistingCadLinkSnapshot> candidates = new();
+        List<(ExistingCadLinkSnapshot Link, int Rank, bool IsLegacy)> candidates = new();
         foreach (ExistingCadLinkSnapshot link in existingLinks)
         {
-            if (link is null)
+            if (link is null || string.IsNullOrWhiteSpace(link.FullPath))
             {
                 continue;
             }
@@ -1655,19 +2002,34 @@ public static class KanizuBootstrapSyncPlanner
             }
 
             string linkNormalizedPath = TryNormalizePath(link.FullPath);
-            string linkFileName = !string.IsNullOrWhiteSpace(link.FileName)
-                ? link.FileName.Trim()
-                : Path.GetFileName(link.FullPath ?? string.Empty);
-
-            bool exactExternalMatch = !string.IsNullOrEmpty(linkNormalizedPath)
-                && string.Equals(linkNormalizedPath, normalizedExpected, StringComparison.OrdinalIgnoreCase);
-            bool exactLegacyMatch = !string.IsNullOrEmpty(linkNormalizedPath)
-                && string.Equals(linkNormalizedPath, legacyExpected, StringComparison.OrdinalIgnoreCase);
-            bool fileNameMatch = string.Equals(linkFileName, dxfFileName, StringComparison.OrdinalIgnoreCase);
-
-            if (exactExternalMatch || exactLegacyMatch || fileNameMatch)
+            string linkCanonicalPath = KanizuBootstrapDxfPathResolver.TryNormalizeCanonicalPath(link.FullPath);
+            string linkFileName = Path.GetFileName(linkNormalizedPath);
+            if (!string.Equals(linkFileName, dxfFileName, StringComparison.OrdinalIgnoreCase))
             {
-                candidates.Add(link);
+                continue;
+            }
+
+            bool exactExternalMatch =
+                (!string.IsNullOrEmpty(linkNormalizedPath)
+                    && string.Equals(linkNormalizedPath, normalizedExpected, StringComparison.OrdinalIgnoreCase))
+                || (!string.IsNullOrEmpty(linkCanonicalPath)
+                    && !string.IsNullOrEmpty(canonicalExpected)
+                    && string.Equals(linkCanonicalPath, canonicalExpected, StringComparison.OrdinalIgnoreCase));
+
+            bool exactLegacyMatch =
+                (!string.IsNullOrEmpty(linkNormalizedPath)
+                    && string.Equals(linkNormalizedPath, legacyExpected, StringComparison.OrdinalIgnoreCase))
+                || (!string.IsNullOrEmpty(linkCanonicalPath)
+                    && !string.IsNullOrEmpty(canonicalLegacyExpected)
+                    && string.Equals(linkCanonicalPath, canonicalLegacyExpected, StringComparison.OrdinalIgnoreCase));
+
+            if (exactExternalMatch)
+            {
+                candidates.Add((link, Rank: 0, IsLegacy: false));
+            }
+            else if (exactLegacyMatch)
+            {
+                candidates.Add((link, Rank: 1, IsLegacy: true));
             }
         }
 
@@ -1676,29 +2038,13 @@ public static class KanizuBootstrapSyncPlanner
             return null;
         }
 
-        // Prefer exact external path match first, then exact legacy B/dxf-ref path match, then filename match.
-        ExistingCadLinkSnapshot chosen = candidates
-            .OrderBy(c =>
-            {
-                string p = TryNormalizePath(c.FullPath);
-                if (string.Equals(p, normalizedExpected, StringComparison.OrdinalIgnoreCase))
-                {
-                    return 0;
-                }
-
-                if (string.Equals(p, legacyExpected, StringComparison.OrdinalIgnoreCase))
-                {
-                    return 1;
-                }
-
-                return 2;
-            })
-            .ThenBy(c => c.CadLinkTypeId)
+        (ExistingCadLinkSnapshot chosen, _, bool chosenIsLegacy) = candidates
+            .OrderBy(c => c.Rank)
+            .ThenBy(c => c.Link.CadLinkTypeId)
             .First();
 
-        isLegacyMigration = KanizuBootstrapDxfPathResolver.IsInsideLegacyBundleDxfDirectory(
-            chosen.FullPath,
-            bootstrapDirectory);
+        isLegacyMigration = chosenIsLegacy
+            && KanizuBootstrapDxfPathResolver.IsInsideLegacyBundleDxfDirectory(chosen.FullPath, bootstrapDirectory);
         return chosen;
     }
 

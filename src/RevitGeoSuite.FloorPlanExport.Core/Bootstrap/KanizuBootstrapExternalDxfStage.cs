@@ -32,6 +32,7 @@ public sealed class KanizuBootstrapExternalDxfStage : IDisposable
     private readonly string _bootstrapDirectory;
     private readonly string _backupRootDirectory;
     private readonly Dictionary<string, BackupEntry> _entries = new(StringComparer.OrdinalIgnoreCase);
+    private readonly List<string> _rollbackErrors = new();
     private bool _committed;
     private bool _rolledBack;
     private bool _disposed;
@@ -51,9 +52,18 @@ public sealed class KanizuBootstrapExternalDxfStage : IDisposable
 
     public int StagedFileCount => _entries.Count;
 
+    public string BackupDirectoryPath => _backupRootDirectory;
+
+    public bool BackupDirectoryPreserved { get; private set; }
+
+    public IReadOnlyList<string> RollbackErrors => Array.AsReadOnly(_rollbackErrors.ToArray());
+
+    public bool HasRollbackErrors => _rollbackErrors.Count > 0;
+
     /// <summary>
-    /// Validates <paramref name="targetPath"/> is strictly outside the bootstrap bundle directory,
-    /// preserves a byte-for-byte backup if the file already exists, and writes the new DXF content.
+    /// Validates <paramref name="targetPath"/> (both its parent directory and the file path itself) is strictly
+    /// outside the bootstrap bundle directory and not a symlink/reparse point, preserves a byte-for-byte backup
+    /// if the file already exists, and writes the new DXF content.
     /// </summary>
     public void StageWrite(string targetPath, Action<string> writeFileAction)
     {
@@ -77,15 +87,14 @@ public sealed class KanizuBootstrapExternalDxfStage : IDisposable
             throw new ArgumentNullException(nameof(writeFileAction));
         }
 
-        string normalizedTarget = KanizuBootstrapDxfPathResolver.NormalizeLogicalPath(targetPath);
+        // Defense in depth: validate BOTH the parent directory AND the destination file path itself
+        // (rejecting file symlinks/reparse points and targets resolving into B) BEFORE opening, backing up, or writing.
+        string normalizedTarget = KanizuBootstrapDxfPathResolver.ValidateOutputFilePath(_bootstrapDirectory, targetPath);
         string? targetDir = Path.GetDirectoryName(normalizedTarget);
         if (string.IsNullOrEmpty(targetDir))
         {
             throw new InvalidOperationException($"Cannot determine target directory for DXF '{normalizedTarget}'.");
         }
-
-        // Defense in depth: re-verify target directory is external to B.
-        KanizuBootstrapDxfPathResolver.ResolveOutputDirectory(_bootstrapDirectory, targetDir);
 
         if (!_entries.ContainsKey(normalizedTarget))
         {
@@ -102,6 +111,8 @@ public sealed class KanizuBootstrapExternalDxfStage : IDisposable
         }
 
         Directory.CreateDirectory(targetDir);
+        // Re-verify the destination file path itself immediately before writing.
+        KanizuBootstrapDxfPathResolver.ValidateOutputFilePath(_bootstrapDirectory, normalizedTarget);
         writeFileAction(normalizedTarget);
     }
 
@@ -111,7 +122,44 @@ public sealed class KanizuBootstrapExternalDxfStage : IDisposable
         StageWrite(targetPath, path => File.WriteAllText(path, content ?? string.Empty, encoding ?? Encoding.ASCII));
     }
 
-    /// <summary>Finalizes staged external DXFs and deletes temporary backups after successful Revit assimilation.</summary>
+    /// <summary>
+    /// Runs an optional post-assimilate persistence step (such as <c>Document.SaveAs</c> for new projects)
+    /// while retaining external DXF backups, finalizing/deleting backups ONLY after it succeeds, and restoring
+    /// external DXF backups cleanly if it throws.
+    /// </summary>
+    public void CommitAfter(Action? postAssimilateAction)
+    {
+        if (_disposed)
+        {
+            throw new ObjectDisposedException(nameof(KanizuBootstrapExternalDxfStage));
+        }
+
+        if (_committed || _rolledBack)
+        {
+            throw new InvalidOperationException("Cannot commit a DXF stage that has already been committed or rolled back.");
+        }
+
+        try
+        {
+            postAssimilateAction?.Invoke();
+        }
+        catch (Exception ex)
+        {
+            Rollback();
+            if (HasRollbackErrors)
+            {
+                throw new InvalidOperationException(
+                    $"{ex.Message} {FormatRollbackErrorReport()}",
+                    ex);
+            }
+
+            throw;
+        }
+
+        Commit();
+    }
+
+    /// <summary>Finalizes staged external DXFs and deletes temporary backups after successful Revit assimilation and persistence.</summary>
     public void Commit()
     {
         if (_rolledBack)
@@ -125,7 +173,8 @@ public sealed class KanizuBootstrapExternalDxfStage : IDisposable
 
     /// <summary>
     /// Restores every pre-existing external DXF file byte-for-byte from backup and removes any newly
-    /// created external DXF files staged during this run.
+    /// created external DXF files staged during this run. If restoring any file fails, records all
+    /// restoration errors and preserves <see cref="BackupDirectoryPath"/> intact so no backups are lost.
     /// </summary>
     public void Rollback()
     {
@@ -139,8 +188,20 @@ public sealed class KanizuBootstrapExternalDxfStage : IDisposable
         {
             try
             {
-                if (entry.ExistedBefore && !string.IsNullOrEmpty(entry.BackupFilePath) && File.Exists(entry.BackupFilePath))
+                if (KanizuBootstrapDxfPathResolver.IsReparsePointOrSymlinkEntry(entry.TargetPath))
                 {
+                    throw new InvalidOperationException(
+                        $"Refusing to modify '{entry.TargetPath}' during rollback because it is now a symbolic link or reparse point.");
+                }
+
+                if (entry.ExistedBefore)
+                {
+                    if (string.IsNullOrEmpty(entry.BackupFilePath) || !File.Exists(entry.BackupFilePath))
+                    {
+                        throw new FileNotFoundException(
+                            $"Backup file '{entry.BackupFilePath ?? "(null)"}' is missing for '{entry.TargetPath}'.");
+                    }
+
                     string? parent = Path.GetDirectoryName(entry.TargetPath);
                     if (!string.IsNullOrEmpty(parent))
                     {
@@ -149,18 +210,41 @@ public sealed class KanizuBootstrapExternalDxfStage : IDisposable
 
                     File.Copy(entry.BackupFilePath, entry.TargetPath, overwrite: true);
                 }
-                else if (!entry.ExistedBefore && File.Exists(entry.TargetPath))
+                else if (File.Exists(entry.TargetPath))
                 {
                     File.Delete(entry.TargetPath);
                 }
             }
-            catch (Exception)
+            catch (Exception ex)
             {
-                // Continue restoring remaining files on best-effort rollback.
+                string backupRef = !string.IsNullOrEmpty(entry.BackupFilePath)
+                    ? entry.BackupFilePath!
+                    : _backupRootDirectory;
+                _rollbackErrors.Add(
+                    $"Failed to restore '{entry.TargetPath}' (backup preserved at '{backupRef}'): {ex.Message}");
             }
         }
 
+        if (_rollbackErrors.Count > 0)
+        {
+            BackupDirectoryPreserved = Directory.Exists(_backupRootDirectory);
+            return;
+        }
+
         CleanupBackupDirectoryBestEffort();
+        BackupDirectoryPreserved = false;
+    }
+
+    /// <summary>Formats a user-facing summary of any rollback restoration errors and the preserved backup directory path.</summary>
+    public string FormatRollbackErrorReport()
+    {
+        if (_rollbackErrors.Count == 0)
+        {
+            return string.Empty;
+        }
+
+        return $"External DXF rollback encountered {_rollbackErrors.Count} error(s); backup directory was preserved intact at '{_backupRootDirectory}': "
+            + string.Join("; ", _rollbackErrors);
     }
 
     public void Dispose()

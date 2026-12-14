@@ -80,13 +80,13 @@ public static class KanizuBootstrapHandoverPreflight
 
         if (options.IncludeShellImport && loaded.Paths.StationShell is not null)
         {
-            result.ValidatedShellV1 = ValidateShellHandover(loaded.Paths.StationShell);
+            result.ValidatedShellV1 = ValidateShellHandover(loaded.Paths.StationShell, loaded.Manifest);
             result.ShellPath = loaded.Paths.StationShell.FullPath;
         }
 
         if (options.IncludeVerticalImport && loaded.Paths.VerticalCirculation is not null)
         {
-            result.ValidatedVerticalV1 = ValidateVerticalHandover(loaded.Paths.VerticalCirculation);
+            result.ValidatedVerticalV1 = ValidateVerticalHandover(loaded.Paths.VerticalCirculation, loaded.Manifest);
             result.VerticalPath = loaded.Paths.VerticalCirculation.FullPath;
         }
 
@@ -103,6 +103,25 @@ public static class KanizuBootstrapHandoverPreflight
         int failedCount,
         IEnumerable<(string Id, string Kind, string Action, string Status, string Message)>? items)
     {
+        ValidateApplyOutcome(
+            handoverKind,
+            failedCount,
+            items?.Select(i => (i.Id, i.Kind, i.Action, i.Status, i.Message, (string?)null)),
+            elementExistsByUniqueId: null);
+    }
+
+    /// <summary>
+    /// Validates an individual handover apply response against the P0-2 fail-fast contract AND
+    /// verifies live Revit element existence for every <c>SkipExisting</c> item when
+    /// <paramref name="elementExistsByUniqueId"/> is supplied so manually deleted elements are never
+    /// silently accepted as unchanged skips.
+    /// </summary>
+    public static void ValidateApplyOutcome(
+        string handoverKind,
+        int failedCount,
+        IEnumerable<(string Id, string Kind, string Action, string Status, string Message, string? UniqueId)>? items,
+        Func<string, bool>? elementExistsByUniqueId)
+    {
         List<string> errors = new();
 
         if (failedCount > 0)
@@ -112,16 +131,26 @@ public static class KanizuBootstrapHandoverPreflight
 
         if (items is not null)
         {
-            foreach ((string id, string kind, string action, string status, string msg) in items)
+            foreach ((string id, string kind, string action, string status, string msg, string? uniqueId) in items)
             {
                 if (string.Equals(status, "Failed", StringComparison.OrdinalIgnoreCase))
                 {
                     errors.Add($"{kind} '{id}' failed: {msg}");
                 }
-                else if (string.Equals(status, "Skipped", StringComparison.OrdinalIgnoreCase)
-                    && !string.Equals(action, "SkipExisting", StringComparison.OrdinalIgnoreCase))
+                else if (string.Equals(status, "Skipped", StringComparison.OrdinalIgnoreCase))
                 {
-                    errors.Add($"{kind} '{id}' was unexpectedly skipped (action='{action}', detail='{msg}')");
+                    if (!string.Equals(action, "SkipExisting", StringComparison.OrdinalIgnoreCase))
+                    {
+                        errors.Add($"{kind} '{id}' was unexpectedly skipped (action='{action}', detail='{msg}')");
+                    }
+                    else if (elementExistsByUniqueId is not null)
+                    {
+                        if (string.IsNullOrWhiteSpace(uniqueId) || !elementExistsByUniqueId(uniqueId!))
+                        {
+                            errors.Add(
+                                $"{kind} '{id}' reported SkipExisting but linked Revit element '{(string.IsNullOrWhiteSpace(uniqueId) ? "(none)" : uniqueId)}' does not exist in the document");
+                        }
+                    }
                 }
             }
         }
@@ -140,7 +169,7 @@ public static class KanizuBootstrapHandoverPreflight
         }
     }
 
-    private static StationShellDocument ValidateShellHandover(ResolvedBootstrapFile file)
+    private static StationShellDocument ValidateShellHandover(ResolvedBootstrapFile file, KanizuBootstrapManifest manifest)
     {
         (string json, JObject root) = ReadAndParseStrictJson(file, "handover.stationShellPath", ExpectedShellSchema);
         int version = ValidateEnvelopeHeader(root, file.FullPath, ExpectedShellSchema, supportedVersion: StationShellDocument.SupportedSchemaVersion);
@@ -149,9 +178,10 @@ public static class KanizuBootstrapHandoverPreflight
             throw CreateUnsupportedVersionException(file.FullPath, ExpectedShellSchema, version, StationShellDocument.SupportedSchemaVersion);
         }
 
+        StationShellDocument doc;
         try
         {
-            return StationShellParser.ParseJson(json, file.FullPath);
+            doc = StationShellParser.ParseJson(json, file.FullPath);
         }
         catch (Exception ex) when (ex is InvalidDataException || ex is JsonException || ex is ArgumentException)
         {
@@ -160,9 +190,12 @@ public static class KanizuBootstrapHandoverPreflight
                 $"Declared station shell handover '{file.FullPath}' failed validation: {ex.Message}",
                 ex);
         }
+
+        ValidateShellSemantics(doc, root, manifest, file.FullPath);
+        return doc;
     }
 
-    private static VerticalCirculationDocument ValidateVerticalHandover(ResolvedBootstrapFile file)
+    private static VerticalCirculationDocument ValidateVerticalHandover(ResolvedBootstrapFile file, KanizuBootstrapManifest manifest)
     {
         (string json, JObject root) = ReadAndParseStrictJson(file, "handover.verticalCirculationPath", ExpectedVerticalSchema);
         int version = ValidateEnvelopeHeader(root, file.FullPath, ExpectedVerticalSchema, supportedVersion: VerticalCirculationDocument.SupportedSchemaVersion);
@@ -171,9 +204,10 @@ public static class KanizuBootstrapHandoverPreflight
             throw CreateUnsupportedVersionException(file.FullPath, ExpectedVerticalSchema, version, VerticalCirculationDocument.SupportedSchemaVersion);
         }
 
+        VerticalCirculationDocument doc;
         try
         {
-            return VerticalCirculationParser.ParseJson(json, file.FullPath);
+            doc = VerticalCirculationParser.ParseJson(json, file.FullPath);
         }
         catch (Exception ex) when (ex is InvalidDataException || ex is JsonException || ex is ArgumentException)
         {
@@ -182,6 +216,463 @@ public static class KanizuBootstrapHandoverPreflight
                 $"Declared vertical circulation handover '{file.FullPath}' failed validation: {ex.Message}",
                 ex);
         }
+
+        ValidateVerticalSemantics(doc, root, manifest, file.FullPath);
+        return doc;
+    }
+
+    private static void ValidateStationIdentity(
+        JObject root,
+        string parsedStationName,
+        KanizuBootstrapManifest manifest,
+        string filePath,
+        string handoverKind)
+    {
+        string? handoverStationUuid = root["station_uuid"]?.Type == JTokenType.String
+            ? root["station_uuid"]!.Value<string>()?.Trim()
+            : null;
+        if (!string.IsNullOrWhiteSpace(handoverStationUuid)
+            && !string.IsNullOrWhiteSpace(manifest.StationUuid)
+            && !string.Equals(handoverStationUuid, manifest.StationUuid!.Trim(), StringComparison.OrdinalIgnoreCase))
+        {
+            throw new KanizuBootstrapPreflightException(
+                "BS-HO-STATION-MISMATCH",
+                $"Handover '{filePath}' ({handoverKind}) declares station_uuid '{handoverStationUuid}', which does not match manifest stationUuid '{manifest.StationUuid}'.");
+        }
+
+        string? handoverStationId = root["station_id"]?.Type == JTokenType.String
+            ? root["station_id"]!.Value<string>()?.Trim()
+            : null;
+        if (!string.IsNullOrWhiteSpace(handoverStationId)
+            && !string.Equals(handoverStationId, manifest.StationId.Trim(), StringComparison.OrdinalIgnoreCase))
+        {
+            throw new KanizuBootstrapPreflightException(
+                "BS-HO-STATION-MISMATCH",
+                $"Handover '{filePath}' ({handoverKind}) declares station_id '{handoverStationId}', which does not match manifest stationId '{manifest.StationId}'.");
+        }
+
+        string trimmedName = (parsedStationName ?? string.Empty).Trim();
+        if (trimmedName.Length == 0)
+        {
+            throw new KanizuBootstrapPreflightException(
+                "BS-HO-STATION-MISMATCH",
+                $"Handover '{filePath}' ({handoverKind}) is missing station_name and cannot be verified against manifest station '{manifest.StationName}' ({manifest.StationId}).");
+        }
+
+        bool matchesManifest =
+            string.Equals(trimmedName, manifest.StationName.Trim(), StringComparison.OrdinalIgnoreCase)
+            || string.Equals(trimmedName, manifest.StationId.Trim(), StringComparison.OrdinalIgnoreCase)
+            || (!string.IsNullOrWhiteSpace(manifest.StationNameJa)
+                && string.Equals(trimmedName, manifest.StationNameJa!.Trim(), StringComparison.OrdinalIgnoreCase));
+
+        if (!matchesManifest)
+        {
+            throw new KanizuBootstrapPreflightException(
+                "BS-HO-STATION-MISMATCH",
+                $"Handover '{filePath}' ({handoverKind}) station_name '{trimmedName}' does not match manifest station '{manifest.StationName}' (id='{manifest.StationId}').");
+        }
+    }
+
+    private static void ValidateShellSemantics(
+        StationShellDocument shell,
+        JObject root,
+        KanizuBootstrapManifest manifest,
+        string filePath)
+    {
+        ValidateStationIdentity(root, shell.StationName, manifest, filePath, "station-shell");
+
+        List<string> errors = new();
+        ValidateOrigin(shell.OriginWgs84, shell.OriginTpMeters, errors);
+
+        ResolveHandoverLevelsAgainstManifest(
+            shell.Levels,
+            manifest,
+            out HashSet<string> handoverLevelIds,
+            out Dictionary<string, long> manifestLevelByHandoverId,
+            errors);
+
+        Dictionary<string, StationShellWall> wallsById = new(StringComparer.Ordinal);
+        foreach (StationShellWall wall in shell.Walls)
+        {
+            wallsById[wall.Id] = wall;
+            ValidateLevelRef(wall.LevelId, $"wall '{wall.Id}'", handoverLevelIds, manifestLevelByHandoverId, errors);
+
+            if (!IsFiniteVec2(wall.StartXy) || !IsFiniteVec2(wall.EndXy)
+                || !IsFinite(wall.LengthMeters) || !IsFinite(wall.ThicknessMeters)
+                || !IsFinite(wall.HeightMeters) || !IsFinite(wall.Z0Meters) || !IsFinite(wall.Z1Meters))
+            {
+                errors.Add($"Wall '{wall.Id}' contains non-finite geometry.");
+            }
+            else
+            {
+                double geomLen = (wall.EndXy - wall.StartXy).Length;
+                if (geomLen < 0.05d)
+                {
+                    errors.Add($"Wall '{wall.Id}' has degenerate geometry length ({geomLen:F4} m < 0.05 m).");
+                }
+
+                if (wall.ThicknessMeters <= 0.0d || wall.HeightMeters <= 0.0d)
+                {
+                    errors.Add($"Wall '{wall.Id}' must have positive thickness_m and height_m.");
+                }
+            }
+        }
+
+        foreach (StationShellOpening opening in shell.Openings)
+        {
+            ValidateLevelRef(opening.LevelId, $"opening '{opening.Id}'", handoverLevelIds, manifestLevelByHandoverId, errors);
+
+            if (string.IsNullOrWhiteSpace(opening.HostWallId))
+            {
+                errors.Add($"Opening '{opening.Id}' is missing required host_wall_id.");
+            }
+            else if (!wallsById.TryGetValue(opening.HostWallId!, out StationShellWall? hostWall))
+            {
+                errors.Add($"Opening '{opening.Id}' references missing host_wall_id '{opening.HostWallId}'.");
+            }
+            else if (manifestLevelByHandoverId.TryGetValue(opening.LevelId, out long openManifestLvl)
+                && manifestLevelByHandoverId.TryGetValue(hostWall.LevelId, out long hostManifestLvl)
+                && openManifestLvl != hostManifestLvl)
+            {
+                errors.Add(
+                    $"Opening '{opening.Id}' (level '{opening.LevelId}') references host wall '{hostWall.Id}' on a different level ('{hostWall.LevelId}').");
+            }
+
+            if (!IsFiniteVec2(opening.CenterXy) || !IsFiniteVec2(opening.StartXy) || !IsFiniteVec2(opening.EndXy)
+                || !IsFinite(opening.WidthMeters) || !IsFinite(opening.HeightMeters) || !IsFinite(opening.SillHeightMeters)
+                || (opening.HostWallOffsetMeters.HasValue && !IsFinite(opening.HostWallOffsetMeters.Value)))
+            {
+                errors.Add($"Opening '{opening.Id}' contains non-finite geometry.");
+            }
+            else
+            {
+                double effectiveWidth = opening.WidthMeters > 0.0d
+                    ? opening.WidthMeters
+                    : (opening.EndXy - opening.StartXy).Length;
+                if (effectiveWidth <= 0.0d || opening.HeightMeters <= 0.0d || opening.SillHeightMeters < 0.0d)
+                {
+                    errors.Add($"Opening '{opening.Id}' must have positive width and height and non-negative sill_height_m.");
+                }
+            }
+        }
+
+        foreach (StationShellTicketGate gate in shell.TicketGates)
+        {
+            ValidateLevelRef(gate.LevelId, $"ticket_gate '{gate.Id}'", handoverLevelIds, manifestLevelByHandoverId, errors);
+
+            if (!IsFiniteObb(gate.Obb)
+                || !IsFinite(gate.WidthMeters) || gate.WidthMeters <= 0.0d
+                || !IsFinite(gate.DepthMeters) || gate.DepthMeters <= 0.0d
+                || !IsFinite(gate.HeightMeters) || gate.HeightMeters <= 0.0d
+                || gate.LaneCount < 1)
+            {
+                errors.Add($"Ticket gate '{gate.Id}' contains invalid or non-finite geometry.");
+            }
+        }
+
+        if (errors.Count > 0)
+        {
+            throw new KanizuBootstrapPreflightException(
+                "BS-HO-SHELL-SEMANTIC",
+                $"Station shell handover '{filePath}' failed semantic preflight validation: {FormatErrorList(errors)}");
+        }
+    }
+
+    private static void ValidateVerticalSemantics(
+        VerticalCirculationDocument vert,
+        JObject root,
+        KanizuBootstrapManifest manifest,
+        string filePath)
+    {
+        ValidateStationIdentity(root, vert.StationName, manifest, filePath, "vertical-circulation");
+
+        List<string> errors = new();
+        ValidateOrigin(vert.OriginWgs84, vert.OriginTpMeters, errors);
+
+        ResolveHandoverLevelsAgainstManifest(
+            vert.Levels,
+            manifest,
+            out HashSet<string> handoverLevelIds,
+            out Dictionary<string, long> manifestLevelByHandoverId,
+            errors);
+
+        HashSet<string> flightIds = new(StringComparer.Ordinal);
+        foreach (VerticalCirculationFlight flight in vert.Flights)
+        {
+            if (!flightIds.Add(flight.Id))
+            {
+                errors.Add($"Duplicate flight id '{flight.Id}'.");
+            }
+
+            ValidateLevelRef(flight.LowerLevelId, $"flight '{flight.Id}' lower_level_id", handoverLevelIds, manifestLevelByHandoverId, errors);
+            if (!string.IsNullOrWhiteSpace(flight.UpperLevelId))
+            {
+                ValidateLevelRef(flight.UpperLevelId!, $"flight '{flight.Id}' upper_level_id", handoverLevelIds, manifestLevelByHandoverId, errors);
+            }
+
+            if (!IsFinite(flight.Z0Meters) || !IsFinite(flight.Z1Meters)
+                || !IsFiniteObb(flight.Obb)
+                || !AreAllFinite(flight.OutlineRingXy) || !AreAllFinite(flight.OutlineRingWgs84)
+                || !IsFinite(flight.UpperBridgeSMeters))
+            {
+                errors.Add($"Flight '{flight.Id}' contains invalid or non-finite geometry.");
+            }
+
+            if (flight.LSpec is not null
+                && (!IsFiniteVec2(flight.LSpec.CornerCenter)
+                    || !IsFiniteVec2(flight.LSpec.U1) || !IsFiniteVec2(flight.LSpec.U2)
+                    || !IsFinite(flight.LSpec.Len1Meters) || flight.LSpec.Len1Meters <= 0.0d
+                    || !IsFinite(flight.LSpec.W1Meters) || flight.LSpec.W1Meters <= 0.0d
+                    || !IsFinite(flight.LSpec.Len2Meters) || flight.LSpec.Len2Meters <= 0.0d
+                    || !IsFinite(flight.LSpec.W2Meters) || flight.LSpec.W2Meters <= 0.0d))
+            {
+                errors.Add($"Flight '{flight.Id}' has invalid or non-finite l_spec geometry.");
+            }
+
+            if (flight.USpec is not null
+                && (!IsFiniteObb(flight.USpec.Obb)
+                    || !IsFinite(flight.USpec.SLandingStartMeters)
+                    || !IsFinite(flight.USpec.TSlotLoMeters)
+                    || !IsFinite(flight.USpec.TSlotHiMeters)))
+            {
+                errors.Add($"Flight '{flight.Id}' has invalid or non-finite u_spec geometry.");
+            }
+        }
+
+        HashSet<string> shaftIds = new(StringComparer.Ordinal);
+        foreach (VerticalCirculationShaft shaft in vert.Shafts)
+        {
+            if (!shaftIds.Add(shaft.Id))
+            {
+                errors.Add($"Duplicate shaft id '{shaft.Id}'.");
+            }
+
+            if (shaft.StopLevelIds.Count == 0)
+            {
+                errors.Add($"Shaft '{shaft.Id}' must declare at least one stop_level_ids entry.");
+            }
+            else
+            {
+                foreach (string stopLevelId in shaft.StopLevelIds)
+                {
+                    ValidateLevelRef(stopLevelId, $"shaft '{shaft.Id}' stop_level_id", handoverLevelIds, manifestLevelByHandoverId, errors);
+                }
+            }
+
+            foreach (VerticalCirculationStopDoor stopDoor in shaft.StopDoors)
+            {
+                ValidateLevelRef(stopDoor.LevelId, $"shaft '{shaft.Id}' stop_door", handoverLevelIds, manifestLevelByHandoverId, errors);
+                if (!IsFiniteVec2(stopDoor.DoorFacingXy))
+                {
+                    errors.Add($"Shaft '{shaft.Id}' stop_door on '{stopDoor.LevelId}' has non-finite door_facing_xy.");
+                }
+            }
+
+            if (!IsFinite(shaft.MinZMeters) || !IsFinite(shaft.MaxZMeters)
+                || !IsFiniteObb(shaft.Obb)
+                || !AreAllFinite(shaft.OutlineRingXy) || !AreAllFinite(shaft.OutlineRingWgs84)
+                || (shaft.DoorFacingXy.HasValue && !IsFiniteVec2(shaft.DoorFacingXy.Value)))
+            {
+                errors.Add($"Shaft '{shaft.Id}' contains invalid or non-finite geometry.");
+            }
+        }
+
+        HashSet<string> voidIds = new(StringComparer.Ordinal);
+        foreach (VerticalCirculationVoid voidOpening in vert.VoidedOpenings)
+        {
+            if (!voidIds.Add(voidOpening.Id))
+            {
+                errors.Add($"Duplicate voided_opening id '{voidOpening.Id}'.");
+            }
+
+            ValidateLevelRef(voidOpening.LevelId, $"voided_opening '{voidOpening.Id}'", handoverLevelIds, manifestLevelByHandoverId, errors);
+
+            if (!string.IsNullOrWhiteSpace(voidOpening.SourceFlightId) && !flightIds.Contains(voidOpening.SourceFlightId!))
+            {
+                errors.Add($"Voided opening '{voidOpening.Id}' references missing source_flight_id '{voidOpening.SourceFlightId}'.");
+            }
+
+            if (!string.IsNullOrWhiteSpace(voidOpening.SourceShaftId) && !shaftIds.Contains(voidOpening.SourceShaftId!))
+            {
+                errors.Add($"Voided opening '{voidOpening.Id}' references missing source_shaft_id '{voidOpening.SourceShaftId}'.");
+            }
+
+            bool hasValidRing = (voidOpening.RingXy.Count >= 3 && AreAllFinite(voidOpening.RingXy))
+                || (voidOpening.RingWgs84.Count >= 3 && AreAllFinite(voidOpening.RingWgs84));
+            if (!hasValidRing || !IsFinite(voidOpening.AreaSquareMeters) || voidOpening.AreaSquareMeters < 0.0d)
+            {
+                errors.Add($"Voided opening '{voidOpening.Id}' has missing, degenerate, or non-finite boundary ring geometry.");
+            }
+        }
+
+        if (errors.Count > 0)
+        {
+            throw new KanizuBootstrapPreflightException(
+                "BS-HO-VERTICAL-SEMANTIC",
+                $"Vertical circulation handover '{filePath}' failed semantic preflight validation: {FormatErrorList(errors)}");
+        }
+    }
+
+    private static void ResolveHandoverLevelsAgainstManifest(
+        IReadOnlyList<VerticalCirculationLevel> handoverLevels,
+        KanizuBootstrapManifest manifest,
+        out HashSet<string> handoverLevelIds,
+        out Dictionary<string, long> manifestLevelByHandoverId,
+        List<string> errors)
+    {
+        handoverLevelIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        manifestLevelByHandoverId = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (VerticalCirculationLevel kl in handoverLevels)
+        {
+            string trimmed = (kl.LevelId ?? string.Empty).Trim();
+            if (trimmed.Length == 0)
+            {
+                errors.Add("Handover levels[] contains an empty level_id.");
+                continue;
+            }
+
+            if (!handoverLevelIds.Add(trimmed))
+            {
+                errors.Add($"Duplicate handover level_id '{trimmed}' in levels[].");
+            }
+
+            if (!IsFinite(kl.ZMeters) || !IsFinite(kl.TpMeters))
+            {
+                errors.Add($"Handover level '{trimmed}' has non-finite elevation.");
+            }
+        }
+
+        double anchorTp = manifest.Anchor?.ElevationTpM ?? 0.0d;
+        List<VerticalImportTargetLevel> manifestTargets = new(manifest.Levels.Count);
+        Dictionary<string, long> labelOverrides = new(StringComparer.OrdinalIgnoreCase);
+
+        for (int i = 0; i < manifest.Levels.Count; i++)
+        {
+            KanizuBootstrapLevel ml = manifest.Levels[i];
+            long syntheticId = i + 1;
+            manifestTargets.Add(new VerticalImportTargetLevel(
+                elementId: syntheticId,
+                uniqueId: ml.Id.Trim(),
+                name: ml.Name.Trim(),
+                elevationMeters: ml.ElevationTpM - anchorTp,
+                gisLevelId: ml.Id.Trim(),
+                shortName: ml.Name.Trim(),
+                ordinal: ml.Ordinal));
+
+            if (ml.HandoverLabels is not null)
+            {
+                foreach (string label in ml.HandoverLabels)
+                {
+                    if (!string.IsNullOrWhiteSpace(label))
+                    {
+                        labelOverrides[label.Trim()] = syntheticId;
+                    }
+                }
+            }
+        }
+
+        Dictionary<string, long> exactOverrides = new(StringComparer.Ordinal);
+        foreach (VerticalCirculationLevel kl in handoverLevels)
+        {
+            if (labelOverrides.TryGetValue(kl.LevelId.Trim(), out long byLabel))
+            {
+                exactOverrides[kl.LevelId] = byLabel;
+            }
+            else if (!string.IsNullOrWhiteSpace(kl.Name) && labelOverrides.TryGetValue(kl.Name.Trim(), out long byNameLabel))
+            {
+                exactOverrides[kl.LevelId] = byNameLabel;
+            }
+        }
+
+        IReadOnlyList<VerticalImportLevelMatch> matches = VerticalImportLevelMatcher.MatchLevels(
+            handoverLevels,
+            manifestTargets,
+            exactOverrides.Count > 0 ? exactOverrides : null);
+
+        foreach (VerticalImportLevelMatch match in matches)
+        {
+            if (match.IsMatched && match.TargetLevel is not null)
+            {
+                manifestLevelByHandoverId[match.KanizuLevel.LevelId.Trim()] = match.TargetLevel.ElementId;
+            }
+        }
+    }
+
+    private static void ValidateLevelRef(
+        string levelId,
+        string ownerDescription,
+        HashSet<string> handoverLevelIds,
+        Dictionary<string, long> manifestLevelByHandoverId,
+        List<string> errors)
+    {
+        string trimmed = (levelId ?? string.Empty).Trim();
+        if (trimmed.Length == 0 || !handoverLevelIds.Contains(trimmed))
+        {
+            errors.Add($"{ownerDescription} references unknown handover level_id '{levelId}'.");
+            return;
+        }
+
+        if (!manifestLevelByHandoverId.ContainsKey(trimmed))
+        {
+            errors.Add($"{ownerDescription} references handover level '{levelId}', which does not resolve to any level in kanizu-bootstrap.json.");
+        }
+    }
+
+    private static void ValidateOrigin(VerticalCirculationOrigin origin, double originTpMeters, List<string> errors)
+    {
+        if (!IsFinite(origin.Lon) || origin.Lon < -180.0d || origin.Lon > 180.0d)
+        {
+            errors.Add($"origin_wgs84.lon ({origin.Lon}) must be finite in [-180, 180].");
+        }
+
+        if (!IsFinite(origin.Lat) || origin.Lat < -90.0d || origin.Lat > 90.0d)
+        {
+            errors.Add($"origin_wgs84.lat ({origin.Lat}) must be finite in [-90, 90].");
+        }
+
+        if (!IsFinite(origin.HeightMeters) || !IsFinite(originTpMeters))
+        {
+            errors.Add("origin_wgs84.height_m and origin_tp_m must be finite numbers.");
+        }
+    }
+
+    private static bool IsFinite(double v) => !double.IsNaN(v) && !double.IsInfinity(v);
+
+    private static bool IsFiniteVec2(Vec2D v) => IsFinite(v.X) && IsFinite(v.Y);
+
+    private static bool IsFiniteObb(VerticalCirculationObb obb) =>
+        obb is not null
+        && IsFiniteVec2(obb.CenterXy)
+        && IsFiniteVec2(obb.UAxis)
+        && IsFiniteVec2(obb.VAxis)
+        && obb.UAxis.Length >= 1e-6d
+        && obb.VAxis.Length >= 1e-6d
+        && IsFinite(obb.HalfLenMeters) && obb.HalfLenMeters > 0.0d
+        && IsFinite(obb.HalfWidthMeters) && obb.HalfWidthMeters > 0.0d;
+
+    private static bool AreAllFinite(IReadOnlyList<Vec2D> ring)
+    {
+        for (int i = 0; i < ring.Count; i++)
+        {
+            if (!IsFiniteVec2(ring[i]))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static string FormatErrorList(List<string> errors)
+    {
+        string summary = string.Join("; ", errors.Take(5));
+        if (errors.Count > 5)
+        {
+            summary += $" (+{errors.Count - 5} more)";
+        }
+
+        return summary + ".";
     }
 
     private static (string Json, JObject Root) ReadAndParseStrictJson(

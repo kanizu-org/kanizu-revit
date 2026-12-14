@@ -18,6 +18,84 @@ public static class KanizuBootstrapManifestLoader
 {
     private static readonly char[] PathSeparators = { '/', '\\' };
     private static readonly char[] ExtraWindowsInvalidFileNameChars = { '<', '>', ':', '"', '/', '\\', '|', '?', '*' };
+    private static readonly CrsRegistry SupportedCrsRegistry = new();
+
+    /// <summary>
+    /// Validates <paramref name="epsgCode"/> against the supported metric projected CRS registry
+    /// (<see cref="CrsRegistry"/>), rejecting geographic (e.g. 4326/6668), unknown, or non-metric CRS codes.
+    /// </summary>
+    public static bool TryResolveSupportedMetricProjectedCrs(
+        int epsgCode,
+        out CrsDefinition? definition,
+        out string? errorMessage)
+    {
+        definition = null;
+        errorMessage = null;
+
+        if (epsgCode <= 0)
+        {
+            errorMessage = $"crs.projectEpsg must be a supported metric projected EPSG code (found {epsgCode}).";
+            return false;
+        }
+
+        if (!SupportedCrsRegistry.TryGetByEpsgCode(epsgCode, out CrsDefinition? candidate) || candidate is null)
+        {
+            errorMessage =
+                $"crs.projectEpsg EPSG:{epsgCode} is not a supported metric projected CRS in CrsRegistry " +
+                $"(geographic CRSs such as EPSG:4326/6668 and unknown codes are rejected; supported: {FormatSupportedEpsgSummary()}).";
+            return false;
+        }
+
+        string unitName = (candidate.UnitName ?? string.Empty).Trim();
+        bool isMetric = string.Equals(unitName, "metre", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(unitName, "meter", StringComparison.OrdinalIgnoreCase);
+        bool isProjected = !string.IsNullOrWhiteSpace(candidate.ProjectionMethod);
+
+        if (!isMetric || !isProjected)
+        {
+            errorMessage =
+                $"crs.projectEpsg EPSG:{epsgCode} ('{candidate.Name}') is not a metric projected CRS " +
+                $"(unit='{unitName}', projection='{candidate.ProjectionMethod}').";
+            return false;
+        }
+
+        definition = candidate;
+        return true;
+    }
+
+    /// <summary>
+    /// Resolves <paramref name="epsgCode"/> from <see cref="CrsRegistry"/> or throws
+    /// <see cref="KanizuBootstrapPreflightException"/> (<c>BS-CRS-UNSUPPORTED</c>) if unsupported, geographic, or non-metric.
+    /// </summary>
+    public static CrsDefinition ResolveSupportedMetricProjectedCrs(int epsgCode)
+    {
+        if (!TryResolveSupportedMetricProjectedCrs(epsgCode, out CrsDefinition? definition, out string? error)
+            || definition is null)
+        {
+            throw new KanizuBootstrapPreflightException(
+                "BS-CRS-UNSUPPORTED",
+                error ?? $"EPSG:{epsgCode} is not a supported metric projected CRS.");
+        }
+
+        return definition;
+    }
+
+    private static string FormatSupportedEpsgSummary()
+    {
+        int[] codes = SupportedCrsRegistry
+            .GetAvailableDefinitions()
+            .Select(d => d.EpsgCode)
+            .OrderBy(c => c)
+            .ToArray();
+        if (codes.Length == 0)
+        {
+            return "none";
+        }
+
+        return codes.Length == 1
+            ? $"EPSG:{codes[0]}"
+            : $"EPSG:{codes[0]}-{codes[codes.Length - 1]} ({codes.Length} Japan Plane Rectangular zones)";
+    }
 
     /// <summary>Loads and validates a <c>kanizu-bootstrap.json</c> file from disk.</summary>
     public static LoadedKanizuBootstrap Load(string manifestPath)
@@ -352,9 +430,10 @@ public static class KanizuBootstrapManifestLoader
             return;
         }
 
-        if (crs.ProjectEpsg <= 0 || crs.ProjectEpsg > 999999)
+        if (!TryResolveSupportedMetricProjectedCrs(crs.ProjectEpsg, out _, out string? crsError)
+            && !string.IsNullOrWhiteSpace(crsError))
         {
-            errors.Add($"crs.projectEpsg must be a positive EPSG code (found {crs.ProjectEpsg}).");
+            errors.Add(crsError!);
         }
 
         if (crs.VerticalDatumEpsg.HasValue && !JapanVerticalDatums.IsKnownJapaneseVerticalDatum(crs.VerticalDatumEpsg.Value))

@@ -1724,6 +1724,12 @@ public static class VerticalImportPlanner
             return (VerticalImportElementAction.Create, null);
         }
 
+        if (string.IsNullOrWhiteSpace(existing.ElementUniqueId)
+            || (options.ElementExistsByUniqueId is not null && !options.ElementExistsByUniqueId(existing.ElementUniqueId)))
+        {
+            return (VerticalImportElementAction.Create, null);
+        }
+
         if (!options.UpdateExistingOnChange ||
             string.Equals(existing.ContentHash, contentHash, StringComparison.OrdinalIgnoreCase))
         {

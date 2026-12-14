@@ -267,6 +267,7 @@ internal static class VerticalImportWork
             ElevatorFamilyName = !string.IsNullOrWhiteSpace(request.ElevatorFamilyName)
                 ? request.ElevatorFamilyName.Trim()
                 : VerticalImportPlanOptions.DefaultElevatorFamilyName,
+            ElementExistsByUniqueId = uid => !string.IsNullOrWhiteSpace(uid) && doc.GetElement(uid) is not null,
         };
 
         if (request.MaxRiserHeightMeters.HasValue && request.MaxRiserHeightMeters.Value > 0.05d)
@@ -515,15 +516,7 @@ internal static class VerticalImportWork
                 {
                     skipped++;
                     CarryOverOrRecordSkip(nextLink, previousById, stair.Id, "stairs", stair.Action);
-                    results.Add(new VerticalImportApplyResultItem
-                    {
-                        Id = stair.Id,
-                        Kind = "stairs",
-                        Action = stair.Action.ToString(),
-                        Status = "Skipped",
-                        BuildMode = stair.BuildMode.ToString(),
-                        Message = stair.Action == VerticalImportElementAction.SkipExisting ? "Unchanged" : stair.Action.ToString(),
-                    });
+                    results.Add(SkippedResult(stair.Id, "stairs", stair.Action, stair.BuildMode.ToString(), previousById));
                     continue;
                 }
 
@@ -608,7 +601,7 @@ internal static class VerticalImportWork
                         {
                             skipped++;
                             CarryOverOrRecordSkip(nextLink, previousById, esc.Id, "escalator", effectiveAction);
-                            results.Add(SkippedResult(esc.Id, "escalator", effectiveAction, "FamilyInstance"));
+                            results.Add(SkippedResult(esc.Id, "escalator", effectiveAction, "FamilyInstance", previousById));
                             continue;
                         }
 
@@ -639,7 +632,7 @@ internal static class VerticalImportWork
                         {
                             skipped++;
                             CarryOverOrRecordSkip(nextLink, previousById, mw.Id, "movingwalkway", effectiveAction);
-                            results.Add(SkippedResult(mw.Id, "movingwalkway", effectiveAction, "FamilyInstance"));
+                            results.Add(SkippedResult(mw.Id, "movingwalkway", effectiveAction, "FamilyInstance", previousById));
                             continue;
                         }
 
@@ -670,7 +663,7 @@ internal static class VerticalImportWork
                         {
                             skipped++;
                             CarryOverOrRecordSkip(nextLink, previousById, elev.Id, "elevator", effectiveAction);
-                            results.Add(SkippedResult(elev.Id, "elevator", effectiveAction, "FamilyInstance"));
+                            results.Add(SkippedResult(elev.Id, "elevator", effectiveAction, "FamilyInstance", previousById));
                             continue;
                         }
 
@@ -700,7 +693,7 @@ internal static class VerticalImportWork
                         {
                             skipped++;
                             CarryOverVoidOrRecordSkip(nextLink, previousElements, voidPlan.Id, voidPlan.Action);
-                            results.Add(SkippedResult(voidPlan.Id, "void", voidPlan.Action, "Opening"));
+                            results.Add(SkippedResult(voidPlan.Id, "void", voidPlan.Action, "Opening", previousById));
                             continue;
                         }
 
@@ -801,28 +794,28 @@ internal static class VerticalImportWork
                 {
                     skipped++;
                     CarryOverOrRecordSkip(nextLink, previousById, esc.Id, "escalator", esc.Action);
-                    results.Add(SkippedResult(esc.Id, "escalator", esc.Action, "FamilyInstance"));
+                    results.Add(SkippedResult(esc.Id, "escalator", esc.Action, "FamilyInstance", previousById));
                 }
 
                 foreach (EscalatorPlacementPlan mw in plan.MovingWalkways)
                 {
                     skipped++;
                     CarryOverOrRecordSkip(nextLink, previousById, mw.Id, "movingwalkway", mw.Action);
-                    results.Add(SkippedResult(mw.Id, "movingwalkway", mw.Action, "FamilyInstance"));
+                    results.Add(SkippedResult(mw.Id, "movingwalkway", mw.Action, "FamilyInstance", previousById));
                 }
 
                 foreach (ElevatorShaftPlan elev in plan.Elevators)
                 {
                     skipped++;
                     CarryOverOrRecordSkip(nextLink, previousById, elev.Id, "elevator", elev.Action);
-                    results.Add(SkippedResult(elev.Id, "elevator", elev.Action, "FamilyInstance"));
+                    results.Add(SkippedResult(elev.Id, "elevator", elev.Action, "FamilyInstance", previousById));
                 }
 
                 foreach (StairwellVoidPlan voidPlan in plan.Voids)
                 {
                     skipped++;
                     CarryOverVoidOrRecordSkip(nextLink, previousElements, voidPlan.Id, voidPlan.Action);
-                    results.Add(SkippedResult(voidPlan.Id, "void", voidPlan.Action, "Opening"));
+                    results.Add(SkippedResult(voidPlan.Id, "void", voidPlan.Action, "Opening", previousById));
                 }
             }
 
@@ -1848,16 +1841,27 @@ internal static class VerticalImportWork
         string id,
         string kind,
         VerticalImportElementAction action,
-        string buildMode) =>
-        new()
+        string buildMode,
+        Dictionary<string, VerticalImportLinkElement>? previousById = null)
+    {
+        VerticalImportLinkElement? existing = null;
+        if (action == VerticalImportElementAction.SkipExisting && previousById is not null)
+        {
+            previousById.TryGetValue(id, out existing);
+        }
+
+        return new VerticalImportApplyResultItem
         {
             Id = id,
             Kind = kind,
             Action = action.ToString(),
             Status = "Skipped",
+            ElementId = existing?.ElementId,
+            UniqueId = existing?.ElementUniqueId ?? string.Empty,
             BuildMode = buildMode,
             Message = action == VerticalImportElementAction.SkipExisting ? "Unchanged" : action.ToString(),
         };
+    }
 
     private static void CarryOverOrRecordSkip(
         VerticalImportLinkFile nextLink,
