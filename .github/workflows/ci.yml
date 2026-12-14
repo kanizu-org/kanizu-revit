@@ -125,6 +125,12 @@ jobs:
     - name: Run pyRevit extension tests
       run: python -m unittest discover -s pyrevit/KanizuGIS.extension/tests
 
+    - name: Run template guide generator and CI coverage tests
+      run: python -m unittest discover -s tools/tests
+
+    - name: Verify Revit template guide is up to date
+      run: python tools/generate_revit_template_guide.py --check
+
     - name: Run web tests
       working-directory: src/RevitGeoSuite.SharedUI.Web
       run: npm test
@@ -245,3 +251,9 @@ jobs:
 
     - name: Verify TypeScript contracts from the .NET 10 generator
       run: git diff --exit-code -- src/RevitGeoSuite.SharedUI.Web/src/lib/bridge/contracts.generated.ts
+
+    - name: Run template guide generator and CI coverage tests
+      run: python -m unittest discover -s tools/tests
+
+    - name: Verify Revit template guide is up to date
+      run: python tools/generate_revit_template_guide.py --check
