@@ -13,6 +13,7 @@ using RevitGeoSuite.Core.ProjectMetadata;
 using RevitGeoSuite.Core.Storage;
 using RevitGeoSuite.Core.Workflow;
 using RevitGeoSuite.FloorPlanExport.Core.Bootstrap;
+using RevitGeoSuite.FloorPlanExport.Core.GisTools;
 using RevitGeoSuite.FloorPlanExport.Core.ShellImport;
 using RevitGeoSuite.FloorPlanExport.Core.Standards;
 using RevitGeoSuite.FloorPlanExport.Core.StarterKit;
