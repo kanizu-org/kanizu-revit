@@ -74,6 +74,25 @@ public sealed class ContextGeometryBuilder
         List<ContextShapePlan> shapes = new List<ContextShapePlan>(resolvedFeatures.Count);
         List<string> warnings = new List<string>(scanResult.WarningMessages);
         var skipped = new List<(string TileId, PlateauFeatureType Type)>();
+        // A rejected ring has no usable coordinates. Protect every selected child
+        // that depends on its parent for that kind, keeping other tiles independent.
+        foreach (PlateauCityModel model in scanResult.CityModels)
+        {
+            string tile = model.FileTileId ?? Path.GetFileNameWithoutExtension(model.SourcePath) ?? string.Empty;
+            if (!IsTileSelected(tile, selectedTiles)) continue;
+            foreach (var kind in model.RejectedFeatureTypes)
+            {
+                if (!selectedTypes.Contains(kind)) continue;
+                var affected = IsParentFallbackTile(tile, selectedTiles)
+                    ? GetUncoveredSelectedChildren(tile, kind, selectedTiles, tilesByFeatureType)
+                    : new[] { tile };
+                foreach (string id in affected)
+                {
+                    skipped.Add((id, kind));
+                    warnings.Add($"Kept existing {kind} in tile {id} because a source feature has no usable geometry.");
+                }
+            }
+        }
         ParentFallbackScope parentScope = new ParentFallbackScope(this, referenceContext, skipped);
         int sourceFeatureCount = 0;
         int preparedSurfaceCount = 0;

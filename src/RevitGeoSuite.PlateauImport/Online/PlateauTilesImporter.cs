@@ -5,6 +5,9 @@ using System.Linq;
 using System.Threading;
 using Autodesk.Revit.DB;
 using Newtonsoft.Json;
+using NetTopologySuite.Index.Strtree;
+using RevitGeoSuite.RevitInterop.Storage;
+using ProjectEnvelope = NetTopologySuite.Geometries.Envelope;
 using RevitGeoSuite.Core.Plateau.Tiles3D;
 
 namespace RevitGeoSuite.PlateauImport.Online;
@@ -167,7 +170,7 @@ public sealed class PlateauTilesImporter
         // Keep the complete plan in the ledger. A withheld fragment makes its
         // partition incomplete, so unrelated old shapes cannot be swept away.
         PlateauReplacementLedger ledger = PlanLedger(buildings, sourceIsComplete);
-        var batches = PlanBatches(buildings, candidates, id =>
+        var (batches, covered) = PlanBatches(buildings, candidates, id =>
         {
             BoundingBoxXYZ? box = document.GetElement(new ElementId(id))?.get_BoundingBox(null);
             if (box is null) return null;
@@ -215,7 +218,7 @@ public sealed class PlateauTilesImporter
                 using (Transaction swapTx = new Transaction(document, "Replace PLATEAU Online Imports"))
                 {
                     swapTx.Start();
-                    SupersedeReplacedImports(document, candidates, ledger, warnings);
+                    SupersedeReplacedImports(document, covered, ledger, warnings);
                     RequireCommitted(swapTx.Commit(), swapTx.GetName());
                 }
 
@@ -259,7 +262,7 @@ public sealed class PlateauTilesImporter
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        SupersedeReplacedImports(document, candidates, ledger, warnings);
+        SupersedeReplacedImports(document, covered, ledger, warnings);
         return new PlateauTilesImporterResult(importedCount, groupCount, warnings);
     }
 
@@ -628,60 +631,50 @@ public sealed class PlateauTilesImporter
             legacyOsmBatchShapeCount);
     }
 
-    // A grid filter can exclude a neighbouring leaf containing the rest of the
-    // same gml_id, even when every selected leaf decoded. Under a limited selection
-    // do not trade a larger prior footprint for a smaller one. A full import can
-    // still apply an intentional footprint change.
-    internal static IReadOnlyList<OnlineImportBatch> PlanBatches(
-        PlateauTilesetModel buildings,
-        IReadOnlyList<PlateauReplacementCandidate> candidates,
-        Func<long, (double MinX, double MinY, double MaxX, double MaxY)?> existingBounds,
-        ICollection<string> warnings)
+    // One building can span several leaves. Even an equal bounding box can
+    // hide a missing wing. Only actual omitted regions limit a replacement.
+    internal static (IReadOnlyList<OnlineImportBatch> Batches, IReadOnlyList<PlateauReplacementCandidate> Covered)
+        PlanBatches(
+            PlateauTilesetModel buildings,
+            IReadOnlyList<PlateauReplacementCandidate> candidates,
+            Func<long, (double MinX, double MinY, double MaxX, double MaxY)?> existingBounds,
+            ICollection<string> warnings)
     {
-        if (buildings.SelectedMeshIds is not { Count: > 0 } || candidates.Count == 0)
+        if (buildings.OmittedRegions.Count == 0 || candidates.Count == 0)
         {
-            return PartitionIntoBatches(buildings);
+            return (PartitionIntoBatches(buildings), candidates);
         }
 
-        var previous = candidates.Where(candidate => candidate.Match == PlateauReplacementMatch.SameFeature)
-            .ToLookup(candidate => candidate.FeatureKey, StringComparer.Ordinal);
+        var omitted = new STRtree<int>();
+        foreach (var region in buildings.OmittedRegions)
+        {
+            omitted.Insert(new ProjectEnvelope(region.MinX, region.MaxX, region.MinY, region.MaxY), 0);
+        }
+
         var withheld = new HashSet<string>(StringComparer.Ordinal);
-        foreach (PlateauTilesetFeature feature in buildings.Features)
+        var covered = new List<PlateauReplacementCandidate>();
+        foreach (var candidate in candidates)
         {
-            string key = FeatureKeyOf(feature);
-            if (!previous.Contains(key)) continue;
-
-            double minX = double.PositiveInfinity, minY = double.PositiveInfinity;
-            double maxX = double.NegativeInfinity, maxY = double.NegativeInfinity;
-            void Include(Vector3d point)
+            if (existingBounds(candidate.ElementId) is { } box
+                && omitted.Query(new ProjectEnvelope(box.MinX, box.MaxX, box.MinY, box.MaxY)).Count == 0)
             {
-                minX = Math.Min(minX, point.X);
-                minY = Math.Min(minY, point.Y);
-                maxX = Math.Max(maxX, point.X);
-                maxY = Math.Max(maxY, point.Y);
+                covered.Add(candidate);
             }
-
-            foreach (PlateauTilesetTriangle triangle in feature.Triangles)
+            else if (candidate.Match == PlateauReplacementMatch.SameFeature)
             {
-                Include(triangle.A);
-                Include(triangle.B);
-                Include(triangle.C);
-            }
-
-            const double toleranceMeters = 0.001; // Revit feet conversion and mesh rounding
-            foreach (var prior in previous[key])
-            {
-                if (existingBounds(prior.ElementId) is { } box
-                    && minX <= box.MinX + toleranceMeters && minY <= box.MinY + toleranceMeters
-                    && maxX >= box.MaxX - toleranceMeters && maxY >= box.MaxY - toleranceMeters) continue;
-                withheld.Add(key);
-                break;
+                withheld.Add(candidate.FeatureKey);
             }
         }
 
-        if (withheld.Count == 0) return PartitionIntoBatches(buildings);
-        warnings.Add($"Kept {withheld.Count} existing building(s) because the selected grids may contain only part of each building. Import the whole dataset to apply smaller footprints.");
-        return PartitionFeatures(buildings.Features.Where(feature => !withheld.Contains(FeatureKeyOf(feature))), DefaultMaxFeaturesPerBatch);
+        if (covered.Count != candidates.Count)
+        {
+            warnings.Add($"Kept {candidates.Count - covered.Count} existing building(s) with uncertain tile coverage. Include neighbouring grids to update them.");
+        }
+
+        var batches = withheld.Count == 0
+            ? PartitionIntoBatches(buildings)
+            : PartitionFeatures(buildings.Features.Where(feature => !withheld.Contains(FeatureKeyOf(feature))), DefaultMaxFeaturesPerBatch);
+        return (batches, covered);
     }
 
     internal static IReadOnlyList<OnlineImportBatch> PartitionIntoBatches(
@@ -773,7 +766,14 @@ public sealed class PlateauTilesImporter
                 && TryReadMetadata(directShape.ApplicationDataId, out PlateauOnlineImportMetadata? metadata)
                 && metadata is not null)
             {
-                existing.Add((directShape.Id.Value, metadata));
+                // A moved copy can overlap unloaded tiles even when the original
+                // has full coverage. Never let its bounds veto the original's update.
+                KanizuElementOwnershipStorage.TryRead(directShape, out string? owner, out string? key);
+                var origin = PlateauOwnedElementRemover.ClassifyElement(true, owner, key, directShape.UniqueId, IsOwnedApplicationId);
+                if (origin == PlateauElementOrigin.Original || origin == PlateauElementOrigin.Legacy)
+                {
+                    existing.Add((directShape.Id.Value, metadata));
+                }
             }
         }
 

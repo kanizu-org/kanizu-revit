@@ -11,23 +11,56 @@ namespace RevitGeoSuite.PlateauImport.Tests.Online;
 
 public sealed class PlateauTilesImporterScopeTests
 {
+    [Fact]
+    public void Selected_grids_with_complete_coverage_can_replace_a_smaller_footprint()
+    {
+        var existing = new PlateauOnlineImportMetadata {
+            AreaCode = "13101", Dataset = "bldg", GridId = "53394536", GmlId = "shared", Lod = "1"
+        };
+        var incoming = new PlateauTilesetModel("https://example.test/a", "bldg", "2", false, "13101",
+            new[] { BuildFeature("shared", "53394536") }, new[] { "53394536" });
+        var candidates = PlateauTilesImporter.ClassifyExisting(new[] { (42L, existing) }, incoming, out _);
+        var warnings = new List<string>();
+        var (batches, covered) = PlateauTilesImporter.PlanBatches(incoming, candidates, _ => (0d, 0d, 1.002d, 1d), warnings);
+        Assert.Single(covered);
+        Assert.Single(batches);
+        Assert.Empty(warnings);
+    }
+
+    [Fact]
+    public void Omitted_leaf_also_protects_an_absent_building_from_grid_cleanup()
+    {
+        var existing = new PlateauOnlineImportMetadata {
+            AreaCode = "13101", Dataset = "bldg", GridId = "53394536", GmlId = "prior", Lod = "2"
+        };
+        var incoming = new PlateauTilesetModel("https://example.test/a", "bldg", "2", false, "13101",
+            new[] { BuildFeature("new", "53394536") }, new[] { "53394536" }, new[] { (0.5, 0.5, 5d, 5d) });
+        var candidates = PlateauTilesImporter.ClassifyExisting(new[] { (42L, existing) }, incoming, out _);
+        Assert.Equal(PlateauReplacementMatch.SamePartition, Assert.Single(candidates).Match);
+        var (batches, covered) = PlateauTilesImporter.PlanBatches(incoming, candidates, _ => (0d, 0d, 1d, 1d), new List<string>());
+        Assert.Single(batches);
+        Assert.Empty(covered);
+    }
+
     [Theory]
-    [InlineData(true, 2.0, 0)]
-    [InlineData(true, 1.0, 1)]
-    [InlineData(false, 2.0, 1)]
-    public void A_selected_mesh_cannot_replace_a_wider_building_with_one_fragment(
-        bool selectedOnly, double previousWidth, int expectedReplaced)
+    [InlineData(true, 2.0, 1.5, 0)]   // The omitted leaf includes the end of a wider building.
+    [InlineData(true, 1.0, 0.7, 0)]   // The retained triangle has the same bounds as the original square.
+    [InlineData(true, 1.0, 1.5, 1)]   // The omitted leaf is elsewhere.
+    [InlineData(false, 2.0, 1.5, 1)]  // Complete imports may intentionally shrink a building.
+    public void A_mesh_fragment_cannot_replace_a_building_when_its_previous_extent_overlaps_an_omitted_leaf(
+        bool selectedOnly, double previousWidth, double omittedWest, int expectedReplaced)
     {
         var previous = new PlateauOnlineImportMetadata {
             AreaCode = "13101", Dataset = "bldg", GridId = "53394536", GmlId = "shared", Lod = "1"
         };
         var incoming = new PlateauTilesetModel("https://example.test/lod2/tileset.json", "bldg", "2", false, "13101",
             new[] { BuildFeature("shared", "53394536"), BuildFeature("new", "53394536") },
-            selectedOnly ? new[] { "53394536" } : null);
+            selectedOnly ? new[] { "53394536" } : null,
+            selectedOnly ? new[] { (omittedWest, 0.7, 3d, 1.0) } : null);
         var candidates = PlateauTilesImporter.ClassifyExisting(new[] { (42L, previous) }, incoming, out _);
         var ledger = PlateauTilesImporter.PlanLedger(incoming, sourceIsComplete: true);
         var warnings = new List<string>();
-        var batches = PlateauTilesImporter.PlanBatches(incoming, candidates, _ => (0d, 0d, previousWidth, 1d), warnings);
+        var (batches, covered) = PlateauTilesImporter.PlanBatches(incoming, candidates, _ => (0d, 0d, previousWidth, 1d), warnings);
         var created = batches.SelectMany(batch => batch.Features).ToArray();
         Assert.Contains(created, feature => feature.Id == "new");
         foreach (var feature in created)
@@ -35,7 +68,7 @@ public sealed class PlateauTilesImporterScopeTests
             ledger.Built(PlateauTilesImporter.PartitionOf(feature), PlateauTilesImporter.FeatureKeyOf(feature));
         }
 
-        var decision = PlateauReplacementPolicy.Decide(candidates, ledger);
+        var decision = PlateauReplacementPolicy.Decide(covered, ledger);
         Assert.Equal(expectedReplaced, decision.SupersededElementIds.Count);
         Assert.Equal(expectedReplaced, created.Count(feature => feature.Id == "shared"));
         Assert.Equal(expectedReplaced == 0, warnings.Count != 0);

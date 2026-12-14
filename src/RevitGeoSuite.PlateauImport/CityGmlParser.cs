@@ -75,6 +75,7 @@ public sealed class CityGmlParser
             ?? string.Empty;
 
         Dictionary<XElement, RoadChildSummary> roadChildSummaries = new Dictionary<XElement, RoadChildSummary>();
+        HashSet<PlateauFeatureType> rejected = new HashSet<PlateauFeatureType>();
         HashSet<XElement> consumedSidewalkAreas = new HashSet<XElement>();
         List<PlateauContextFeature> features = new List<PlateauContextFeature>();
         for (int descriptorIndex = 0; descriptorIndex < SupportedFeatures.Length; descriptorIndex++)
@@ -97,7 +98,7 @@ public sealed class CityGmlParser
                         continue;
                     }
 
-                    AppendFeatures(features, ParseRoadSidewalkGroup(element, descriptor.Namespace, gml, filePath, tileId, epsgCode, consumedSidewalkAreas));
+                    AppendFeatures(features, ParseRoadSidewalkGroup(element, descriptor.Namespace, gml, filePath, tileId, epsgCode, consumedSidewalkAreas, rejected));
                 }
             }
 
@@ -114,7 +115,10 @@ public sealed class CityGmlParser
                     continue;
                 }
 
-                AppendFeatures(features, ParseFeatures(element, descriptor.FeatureType, gml, filePath, tileId, epsgCode));
+                var parsed = ParseFeatures(element, descriptor.FeatureType, gml, filePath, tileId, epsgCode, rejected);
+                // A road with only vertical curb faces can parse but emit nothing.
+                if (parsed.Count == 0) rejected.Add(descriptor.FeatureType);
+                AppendFeatures(features, parsed);
             }
         }
 
@@ -124,6 +128,7 @@ public sealed class CityGmlParser
             SrsName = PlateauSchemaHelper.NormalizeSrsName(srsName),
             EpsgCode = epsgCode,
             FileTileId = PlateauSchemaHelper.TryExtractTileIdFromPath(filePath),
+            RejectedFeatureTypes = rejected,
             Features = features
         };
     }
@@ -230,9 +235,10 @@ public sealed class CityGmlParser
         XNamespace gml,
         string sourcePath,
         string tileId,
-        int? epsgCode)
+        int? epsgCode,
+        ISet<PlateauFeatureType> rejected)
     {
-        List<GeometrySurfaceCandidate> candidates = GetSurfaceCandidates(featureElement, gml, epsgCode);
+        List<GeometrySurfaceCandidate> candidates = GetSurfaceCandidates(featureElement, gml, epsgCode, featureType, rejected);
         if (candidates.Count == 0)
         {
             return Array.Empty<PlateauContextFeature>();
@@ -387,7 +393,8 @@ public sealed class CityGmlParser
         string sourcePath,
         string tileId,
         int? epsgCode,
-        ICollection<XElement> consumedSidewalkAreas)
+        ICollection<XElement> consumedSidewalkAreas,
+        ISet<PlateauFeatureType> rejected)
     {
         List<XElement> sidewalkAreaElements = new List<XElement>();
         (string Code, string Name) classification = (string.Empty, string.Empty);
@@ -427,7 +434,7 @@ public sealed class CityGmlParser
         List<GeometrySurfaceCandidate> aggregatedCandidates = new List<GeometrySurfaceCandidate>();
         foreach (XElement sidewalkArea in sidewalkAreaElements)
         {
-            aggregatedCandidates.AddRange(GetSurfaceCandidates(sidewalkArea, gml, epsgCode));
+            aggregatedCandidates.AddRange(GetSurfaceCandidates(sidewalkArea, gml, epsgCode, PlateauFeatureType.Sidewalk, rejected));
         }
 
         if (aggregatedCandidates.Count == 0)
@@ -790,6 +797,8 @@ public sealed class CityGmlParser
         // a solid's own base to a separate (often zeroed) LOD0 footprint.
         double? solidBase = null, solidTop = null, footprint = null, roofEdge = null;
         double? faceBase = null, faceTop = null;
+        Dictionary<(int Lod, double X, double Y), double>? elevations = null;
+        bool verticalSpan = false;
         foreach (GeometrySurfaceCandidate candidate in candidates)
         {
             if (candidate.IsNestedBuildingInstallation) continue;
@@ -807,17 +816,33 @@ public sealed class CityGmlParser
             {
                 roofEdge = Math.Max(roofEdge ?? candidate.MaxZ, candidate.MaxZ);
             }
-            else if (candidate.Surface.Lod >= 1 && string.IsNullOrEmpty(candidate.Surface.SemanticSurfaceType)
-                && candidate.HasPlanArea)
+            else if (candidate.Surface.Lod >= 1 && string.IsNullOrEmpty(candidate.Surface.SemanticSurfaceType))
             {
-                // Our CityGML exporter writes unlabelled MultiSurface triangles.
-                // A distinct pair of faces is evidence of volume, a lone sloped face is not.
-                faceBase = Math.Min(faceBase ?? candidate.AverageZ, candidate.AverageZ);
-                faceTop = Math.Max(faceTop ?? candidate.AverageZ, candidate.AverageZ);
+                // Unlabelled MultiSurface triangles can tessellate just one slope. A second
+                // elevation at the same XY within one LOD establishes a vertical span.
+                faceBase = Math.Min(faceBase ?? candidate.MinZ, candidate.MinZ);
+                faceTop = Math.Max(faceTop ?? candidate.MaxZ, candidate.MaxZ);
+                // A triangular gable can be vertical without a pair of stacked vertices.
+                if (candidate.IsVertical)
+                {
+                    verticalSpan = true;
+                }
+                if (verticalSpan) continue;
+                elevations ??= new Dictionary<(int, double, double), double>();
+                foreach (var point in candidate.Coordinates)
+                {
+                    var key = (candidate.Surface.Lod, point.X, point.Y);
+                    if (elevations.TryGetValue(key, out double otherZ) && Math.Abs(point.Z - otherZ) > 0.01)
+                    {
+                        verticalSpan = true;
+                        break;
+                    }
+                    elevations[key] = point.Z;
+                }
             }
         }
 
-        if (faceTop > faceBase)
+        if (verticalSpan)
         {
             solidBase ??= faceBase;
             solidTop ??= faceTop;
@@ -859,7 +884,8 @@ public sealed class CityGmlParser
         return selectedElevation;
     }
 
-    private static List<GeometrySurfaceCandidate> GetSurfaceCandidates(XElement featureElement, XNamespace gml, int? epsgCode)
+    private static List<GeometrySurfaceCandidate> GetSurfaceCandidates(
+        XElement featureElement, XNamespace gml, int? epsgCode, PlateauFeatureType kind, ISet<PlateauFeatureType> rejected)
     {
         List<XElement> polygonElements = new List<XElement>();
         List<XElement> triangleElements = new List<XElement>();
@@ -879,6 +905,12 @@ public sealed class CityGmlParser
         int sequence = 0;
         AppendCandidates(candidates, polygonElements, featureElement, gml, epsgCode, ref sequence);
         AppendCandidates(candidates, triangleElements, featureElement, gml, epsgCode, ref sequence);
+        // Record loss before grouping TrafficAreas or unioning a multipart feature.
+        // A surviving sibling is not proof of complete coverage.
+        if (candidates.Count == 0 || candidates.Count < polygonElements.Count + triangleElements.Count)
+        {
+            rejected.Add(kind);
+        }
         return candidates;
     }
 
@@ -906,11 +938,19 @@ public sealed class CityGmlParser
         }
 
         GeometrySurfaceCandidate? bestCandidate = null;
+        GeometrySurfaceCandidate? footprint = null;
         foreach (GeometrySurfaceCandidate candidate in candidates)
         {
             if (ShouldExcludeNestedComponentFromFootprint(candidate, featureType))
             {
                 continue;
+            }
+
+            if (featureType == PlateauFeatureType.Building && candidate.HasPlanArea
+                && candidate.HeightSource == HeightSource.Footprint
+                && (footprint is null || CompareCandidate(candidate, footprint) < 0))
+            {
+                footprint = candidate;
             }
 
             if (bestCandidate is null || CompareCandidate(candidate, bestCandidate) < 0)
@@ -919,7 +959,9 @@ public sealed class CityGmlParser
             }
         }
 
-        return bestCandidate;
+        // If no ground surface was supplied, a skylight in a detailed roof must
+        // not become a courtyard through the explicit building footprint.
+        return bestCandidate?.Priority == 0 ? bestCandidate : footprint ?? bestCandidate;
     }
 
     private static IReadOnlyList<GeometrySurfaceCandidate> SelectFootprintUnionCandidates(
@@ -957,6 +999,11 @@ public sealed class CityGmlParser
                 {
                     groundSurfaceCandidates.Add(candidate);
                 }
+            }
+
+            if (featureType == PlateauFeatureType.Building && selectedCandidate.HeightSource == HeightSource.Footprint)
+            {
+                return eligibleCandidates.FindAll(candidate => candidate.HeightSource == HeightSource.Footprint);
             }
 
             if (groundSurfaceCandidates.Count > 1)
@@ -1077,6 +1124,8 @@ public sealed class CityGmlParser
             Priority = priority,
             PlanArea = planArea,
             HasPlanArea = planArea > MinimumPlanAreaSquareMetres,
+            // Decimal coordinates of a rotated vertical wall can yield a tiny residual normal Z.
+            IsVertical = planArea <= MinimumPlanAreaSquareMetres && ComputeVerticalCosine(exteriorCoordinates, epsgCode) < 1e-7d,
             AverageZ = averageZ,
             MinZ = double.IsPositiveInfinity(minZ) ? 0d : minZ,
             MaxZ = double.IsNegativeInfinity(maxZ) ? 0d : maxZ,
@@ -1246,7 +1295,7 @@ public sealed class CityGmlParser
     }
 
     // Returns |n.Z| / |n| for the 3D normal of the polygon's plane, computed from
-    // the first non-collinear triangle. 1.0 == perfectly horizontal, 0.0 == perfectly
+    // the largest triangle in a fan. 1.0 == perfectly horizontal, 0.0 == perfectly
     // vertical. For geographic PLATEAU CRSs, horizontal deltas are approximated as
     // local metres before comparing to metre Z. Degenerate input is treated as
     // horizontal so it is not filtered.
@@ -1268,43 +1317,43 @@ public sealed class CityGmlParser
             metresPerDegreeLongitude = Math.Max(1d, metresPerDegreeLatitude * Math.Cos(latitudeRadians));
         }
 
+        // Collinear vertices on a split edge can yield a tiny nonzero cross
+        // product. Use the strongest normal instead of that rounding residue.
+        double largestSquared = 0d;
+        double normalZ = 0d;
         for (int index = 1; index < coordinates.Count - 1; index++)
         {
             PlateauCoordinate3D b = coordinates[index];
-            for (int next = index + 1; next < coordinates.Count; next++)
+            PlateauCoordinate3D c = coordinates[index + 1];
+            double v1X = b.X - a.X;
+            double v1Y = b.Y - a.Y;
+            double v1Z = b.Z - a.Z;
+            double v2X = c.X - a.X;
+            double v2Y = c.Y - a.Y;
+            double v2Z = c.Z - a.Z;
+            if (useGeographicScale)
             {
-                PlateauCoordinate3D c = coordinates[next];
-                double v1X = b.X - a.X;
-                double v1Y = b.Y - a.Y;
-                double v1Z = b.Z - a.Z;
-                double v2X = c.X - a.X;
-                double v2Y = c.Y - a.Y;
-                double v2Z = c.Z - a.Z;
-                if (useGeographicScale)
-                {
-                    // Parser geographic coordinates follow ContextGeometryBuilder's convention:
-                    // X is latitude and Y is longitude.
-                    v1X = (b.Y - a.Y) * metresPerDegreeLongitude;
-                    v1Y = (b.X - a.X) * metresPerDegreeLatitude;
-                    v2X = (c.Y - a.Y) * metresPerDegreeLongitude;
-                    v2Y = (c.X - a.X) * metresPerDegreeLatitude;
-                }
+                // Parser geographic coordinates follow ContextGeometryBuilder's convention:
+                // X is latitude and Y is longitude.
+                v1X = (b.Y - a.Y) * metresPerDegreeLongitude;
+                v1Y = (b.X - a.X) * metresPerDegreeLatitude;
+                v2X = (c.Y - a.Y) * metresPerDegreeLongitude;
+                v2Y = (c.X - a.X) * metresPerDegreeLatitude;
+            }
 
-                double nX = (v1Y * v2Z) - (v1Z * v2Y);
-                double nY = (v1Z * v2X) - (v1X * v2Z);
-                double nZ = (v1X * v2Y) - (v1Y * v2X);
+            double nX = (v1Y * v2Z) - (v1Z * v2Y);
+            double nY = (v1Z * v2X) - (v1X * v2Z);
+            double nZ = (v1X * v2Y) - (v1Y * v2X);
 
-                double magnitude = Math.Sqrt((nX * nX) + (nY * nY) + (nZ * nZ));
-                if (magnitude <= 0d)
-                {
-                    continue;
-                }
-
-                return Math.Abs(nZ) / magnitude;
+            double squared = nX * nX + nY * nY + nZ * nZ;
+            if (squared > largestSquared)
+            {
+                largestSquared = squared;
+                normalZ = Math.Abs(nZ);
             }
         }
 
-        return 1d;
+        return largestSquared > 0d ? normalZ / Math.Sqrt(largestSquared) : 1d;
     }
 
     private static bool IsGeographicJgd2011(int? epsgCode)
@@ -1922,6 +1971,8 @@ public sealed class CityGmlParser
         public int Priority { get; set; }
 
         public bool HasPlanArea { get; set; }
+
+        public bool IsVertical { get; set; }
 
         public double PlanArea { get; set; }
 

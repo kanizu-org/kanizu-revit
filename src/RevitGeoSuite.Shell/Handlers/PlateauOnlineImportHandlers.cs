@@ -1113,7 +1113,8 @@ public sealed class PlateauOnlineImportHandler : IRpcHandler
             buildings.Texture,
             buildings.AreaCode,
             features,
-            selectedGridIds);
+            selectedGridIds,
+            buildings.OmittedRegions);
     }
 
     private static bool FeatureTouchesSelectedGrid(

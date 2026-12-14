@@ -16,8 +16,10 @@ public sealed class PlateauTilesetModel
 
     public PlateauTilesetModel(
         string sourceUrl, string typeEn, string? lod, bool? texture, string? areaCode,
-        IReadOnlyList<PlateauTilesetFeature> features, IReadOnlyCollection<string>? selectedMeshIds)
+        IReadOnlyList<PlateauTilesetFeature> features, IReadOnlyCollection<string>? selectedMeshIds,
+        IReadOnlyList<(double MinX, double MinY, double MaxX, double MaxY)>? omittedRegions = null)
     {
+        OmittedRegions = omittedRegions ?? Array.Empty<(double, double, double, double)>();
         SelectedMeshIds = selectedMeshIds is null ? null : new List<string>(selectedMeshIds).AsReadOnly();
         SourceUrl = sourceUrl;
         TypeEn = typeEn;
@@ -33,6 +35,9 @@ public sealed class PlateauTilesetModel
     public bool? Texture { get; }
     public string? AreaCode { get; }
     public IReadOnlyList<PlateauTilesetFeature> Features { get; }
+
+    /// <summary>Project-metre bounds of actual tileset regions pruned by the selection.</summary>
+    public IReadOnlyList<(double MinX, double MinY, double MaxX, double MaxY)> OmittedRegions { get; }
 
     /// <summary>Explicit import scope. Null denotes an unrestricted dataset. A building can extend outside this set.</summary>
     public IReadOnlyCollection<string>? SelectedMeshIds { get; }

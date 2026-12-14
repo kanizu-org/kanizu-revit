@@ -133,20 +133,32 @@ public sealed class PlateauTilesetDownloader
         string datasetFolder = cache.GetDatasetFolder(areaCode, entry.TypeEn ?? "unknown", entry.Lod, entry.Texture);
 
         IReadOnlyList<SelectedMeshBounds> selectedBounds = BuildSelectedMeshBounds(selectedMeshIds);
-        Func<TilesetRegion, bool>? regionFilter = selectedBounds.Count > 0
-            ? region => selectedBounds.Any(bounds => region.IntersectsDegrees(
-                bounds.WestLongitude,
-                bounds.SouthLatitude,
-                bounds.EastLongitude,
-                bounds.NorthLatitude))
-            : null;
-
-        IReadOnlyList<TilesetLeaf> leaves = await walker.WalkAsync(tilesetUri, regionFilter, cancellationToken).ConfigureAwait(false);
-        if (selectedBounds.Count > 0)
+        // Record the extents we did not read. Neither the selected grid list nor the
+        // bounds of a surviving fragment prove that all leaves of a building arrived.
+        var omitted = new List<(double, double, double, double)>();
+        bool IncludeRegion(TilesetRegion region)
         {
-            leaves = leaves
-                .Where(leaf => ShouldDownloadLeaf(leaf, selectedBounds))
-                .ToArray();
+            if (selectedBounds.Any(bounds => region.IntersectsDegrees(
+                bounds.WestLongitude, bounds.SouthLatitude, bounds.EastLongitude, bounds.NorthLatitude))) return true;
+
+            Vector3d Project(double lat, double lon) => ecefTransformer.TransformGeographicToProject(
+                lat, lon, inputDatum: ecefTransformer.OutputVerticalDatum);
+            var corners = new[]
+            {
+                Project(region.SouthDegrees, region.WestDegrees),
+                Project(region.SouthDegrees, region.EastDegrees),
+                Project(region.NorthDegrees, region.WestDegrees),
+                Project(region.NorthDegrees, region.EastDegrees)
+            };
+            omitted.Add((corners.Min(p => p.X), corners.Min(p => p.Y), corners.Max(p => p.X), corners.Max(p => p.Y)));
+            return false;
+        }
+
+        Func<TilesetRegion, bool>? regionFilter = selectedBounds.Count > 0 ? IncludeRegion : null;
+        IReadOnlyList<TilesetLeaf> leaves = await walker.WalkAsync(tilesetUri, regionFilter, cancellationToken).ConfigureAwait(false);
+        if (regionFilter is not null)
+        {
+            leaves = leaves.Where(leaf => leaf.BoundingRegion is not TilesetRegion region || IncludeRegion(region)).ToArray();
         }
 
         Dictionary<string, PlateauTilesetFeatureBuilder> byId = new(StringComparer.Ordinal);
@@ -177,7 +189,7 @@ public sealed class PlateauTilesetDownloader
                 pair.Value.Triangles,
                 pair.Value.GridId ?? pair.Value.FallbackLeafId));
         }
-        return new PlateauTilesetModel(sourceUrl, entry.TypeEn ?? string.Empty, entry.Lod, entry.Texture, areaCode, features, selectedMeshIds);
+        return new PlateauTilesetModel(sourceUrl, entry.TypeEn ?? string.Empty, entry.Lod, entry.Texture, areaCode, features, selectedMeshIds, omitted);
     }
 
     private async Task<IReadOnlyList<PlateauTilesetFeatureMesh>?> ReadMeshesAsync(
@@ -262,22 +274,6 @@ public sealed class PlateauTilesetDownloader
             bbox.SouthLatitude,
             bbox.EastLongitude,
             bbox.NorthLatitude);
-    }
-
-    private static bool ShouldDownloadLeaf(TilesetLeaf leaf, IReadOnlyList<SelectedMeshBounds> selectedBounds)
-    {
-        if (leaf.BoundingRegion is not TilesetRegion region)
-        {
-            // Some tilesets only expose box/sphere bounds. Keep those leaves and let the post-download
-            // feature filter enforce the selected mesh set instead of accidentally dropping data.
-            return true;
-        }
-
-        return selectedBounds.Any(bounds => region.IntersectsDegrees(
-            bounds.WestLongitude,
-            bounds.SouthLatitude,
-            bounds.EastLongitude,
-            bounds.NorthLatitude));
     }
 
     private void ProjectFeatures(

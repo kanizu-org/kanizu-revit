@@ -194,6 +194,25 @@ public sealed class PlateauFolderScanService
             });
         }
 
+        // For an explicit parent, keep finer transportation files only for kinds
+        // the parent lacks. A road-only parent can still have sidewalk children.
+        foreach (string parent in selected.Where(id => id.Length == 6))
+        {
+            var supplied = new HashSet<PlateauFeatureType>(parseResults
+                .Where(result => result?.Model?.FileTileId == parent)
+                .SelectMany(result => result!.Model!.Features)
+                .Select(feature => feature.FeatureType)
+                .Where(type => type == PlateauFeatureType.Road || type == PlateauFeatureType.Sidewalk));
+            if (supplied.Count == 0) continue;
+            for (int i = 0; i < parseResults.Length; i++)
+            {
+                if (parseResults[i]?.Model is not PlateauCityModel child || child.FileTileId is not string id
+                    || id.Length <= 6 || !id.StartsWith(parent, StringComparison.Ordinal) || selected.Contains(id)) continue;
+                child.Features = child.Features.Where(feature => !supplied.Contains(feature.FeatureType)).ToArray();
+                if (child.Features.Count == 0) parseResults[i] = null;
+            }
+        }
+
         supportedFiles = supportedFiles.Where((_, index) => parseResults[index] is not null).ToArray();
         foreach (IndexedParseResult? parseResult in parseResults)
         {
@@ -336,8 +355,7 @@ public sealed class PlateauFolderScanService
 
         foreach (CandidateTileFile candidate in candidates)
         {
-            if (candidate.Theme is null || (candidate.Theme == "tran" && candidate.TileId.Length == 6
-                && !selected.Contains(candidate.TileId)))
+            if (candidate.Theme is null || candidate.Theme == "tran")
             {
                 mixedFiles.Add(candidate);
                 continue;

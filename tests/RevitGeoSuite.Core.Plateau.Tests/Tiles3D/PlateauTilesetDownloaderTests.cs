@@ -150,6 +150,9 @@ public sealed class PlateauTilesetDownloaderTests
         Assert.Single(model.Features);
         Assert.Contains(selectedUrl, httpClient.ByteRequests);
         Assert.DoesNotContain(skippedUrl, httpClient.ByteRequests);
+        var omitted = Assert.Single(model.OmittedRegions);
+        Assert.Equal(139.900, omitted.MinX, 6);
+        Assert.Equal(35.685, omitted.MaxY, 6);
     }
 
     [Fact]

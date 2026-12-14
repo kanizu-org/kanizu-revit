@@ -333,26 +333,192 @@ public sealed class PlateauThemeCoverageAndHeightTests
     }
 
     [Theory]
-    [InlineData("lod1MultiSurface", 12.0)]
-    [InlineData("lod2MultiSurface", 12.0)]
-    public void Distinct_horizontal_faces_give_multisurface_height(string property, double expected)
+    [InlineData("lod1MultiSurface", "0 0 5 10 0 5 10 10 5 0 0 5", "0 0 17 10 0 17 10 10 17 0 0 17", 12.0)]
+    [InlineData("lod2MultiSurface", "0 0 5 10 0 5 10 10 5 0 0 5", "0 0 17 10 0 17 10 10 17 0 0 17", 12.0)]
+    // A single sloped surface split along its diagonal still needs the measured height.
+    [InlineData("lod2MultiSurface", "0 0 5 10 0 7 10 10 7 0 0 5", "0 0 5 10 10 7 0 10 5 0 0 5", 8.0)]
+    // The peak stays at 21 m regardless of which vertex closes the roof triangle.
+    [InlineData("lod2MultiSurface", "0 0 5 10 0 5 10 10 5 0 0 5", "0 0 13 10 0 13 10 10 21 0 0 13", 16.0)]
+    [InlineData("lod2MultiSurface", "0 0 5 10 0 5 10 10 5 0 0 5", "10 10 21 0 0 13 10 0 13 10 10 21", 16.0)]
+    public void Unlabelled_multisurface_height_requires_vertical_separation_and_preserves_peaks(
+        string property, string first, string second, double expected)
     {
         string root = CreateTempDirectory("MultiSurface");
         try
         {
-            string Face(int height) => $@"<gml:surfaceMember><gml:Polygon><gml:exterior><gml:LinearRing>
-                <gml:posList srsDimension='3'>0 0 {height} 10 0 {height} 10 10 {height} 0 10 {height} 0 0 {height}</gml:posList>
+            string Face(string points) => $@"<gml:surfaceMember><gml:Polygon><gml:exterior><gml:LinearRing>
+                <gml:posList srsDimension='3'>{points}</gml:posList>
                 </gml:LinearRing></gml:exterior></gml:Polygon></gml:surfaceMember>";
             string path = Path.Combine(root, "53394536_bldg_volume.gml");
             File.WriteAllText(path, $@"<core:CityModel xmlns:core='{PlateauConstants.CoreNamespace.NamespaceName}'
                 xmlns:gml='{PlateauConstants.GmlNamespace.NamespaceName}'
                 xmlns:bldg='{PlateauConstants.BuildingNamespace.NamespaceName}' srsName='urn:ogc:def:crs:EPSG::6677'>
                 <core:cityObjectMember><bldg:Building gml:id='volume'>
-                    <bldg:{property}><gml:MultiSurface>{Face(5)}{Face(17)}</gml:MultiSurface></bldg:{property}>
+                    <bldg:measuredHeight uom='m'>8</bldg:measuredHeight>
+                    <bldg:{property}><gml:MultiSurface>{Face(first)}{Face(second)}</gml:MultiSurface></bldg:{property}>
                 </bldg:Building></core:cityObjectMember></core:CityModel>");
             PlateauCityModel model = new CityGmlParser().ParseFile(path);
             ContextImportPlan plan = new ContextGeometryBuilder().BuildPlan(model, BuildIdentityReferenceContext());
             Assert.Equal(expected * MetersToFeet, Assert.Single(plan.Shapes).HeightFeet, 6);
+        }
+        finally
+        {
+            DeleteTempDirectory(root);
+        }
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void A_frame_gables_prove_volume_even_without_stacked_vertices(bool rotated, bool splitEdge)
+    {
+        string root = CreateTempDirectory("Gables");
+        try
+        {
+            string Face(string points)
+            {
+                if (rotated)
+                {
+                    var vertices = points.Split(' ');
+                    for (int i = 0; i < vertices.Length; i += 3)
+                    {
+                        (vertices[i], vertices[i + 1]) = (vertices[i], vertices[i + 1]) switch
+                        {
+                            ("0", "0") => ("1000.3", "1000.2"),
+                            ("2.5", "0") => ("1002.35", "1001.75"),
+                            ("7.5", "10") => ("1000.25", "1013.05"),
+                            ("10", "0") => ("1008.5", "1006.4"),
+                            ("5", "0") => ("1004.4", "1003.3"),
+                            ("0", "10") => ("994.1", "1008.4"),
+                            ("10", "10") => ("1002.3", "1014.6"),
+                            ("5", "10") => ("998.2", "1011.5"),
+                            _ => throw new InvalidOperationException()
+                        };
+                    }
+                    points = string.Join(" ", vertices);
+                }
+                return $@"<gml:surfaceMember><gml:Polygon><gml:exterior><gml:LinearRing>
+                <gml:posList srsDimension='3'>{points}</gml:posList>
+                </gml:LinearRing></gml:exterior></gml:Polygon></gml:surfaceMember>";
+            }
+            string path = Path.Combine(root, "53394536_bldg_gable.gml");
+            File.WriteAllText(path, $@"<core:CityModel xmlns:core='{PlateauConstants.CoreNamespace.NamespaceName}'
+                xmlns:gml='{PlateauConstants.GmlNamespace.NamespaceName}'
+                xmlns:bldg='{PlateauConstants.BuildingNamespace.NamespaceName}' srsName='urn:ogc:def:crs:EPSG::6677'>
+                <core:cityObjectMember><bldg:Building gml:id='gable'>
+                  <bldg:lod2MultiSurface><gml:MultiSurface>
+                    {Face("0 0 5 0 10 5 10 10 5 10 0 5 0 0 5")}
+                    {Face(splitEdge ? "0 0 5 2.5 0 5 10 0 5 5 0 21 0 0 5" : "0 0 5 10 0 5 5 0 21 0 0 5")}
+                    {Face(splitEdge ? "10 10 5 7.5 10 5 0 10 5 5 10 21 10 10 5" : "0 10 5 5 10 21 10 10 5 0 10 5")}
+                    {Face("0 0 5 5 0 21 5 10 21 0 10 5 0 0 5")}
+                    {Face("5 0 21 10 0 5 10 10 5 5 10 21 5 0 21")}
+                  </gml:MultiSurface></bldg:lod2MultiSurface>
+                </bldg:Building></core:cityObjectMember></core:CityModel>");
+            var plan = new ContextGeometryBuilder().BuildPlan(new CityGmlParser().ParseFile(path), BuildIdentityReferenceContext());
+            Assert.Equal(16 * MetersToFeet, Assert.Single(plan.Shapes).HeightFeet, 6);
+        }
+        finally
+        {
+            DeleteTempDirectory(root);
+        }
+    }
+
+    [Fact]
+    public void An_explicit_footprint_does_not_inherit_a_skylight_from_the_roof()
+    {
+        string root = CreateTempDirectory("RoofHole");
+        try
+        {
+            string Surface(string lod, int z, bool skylight)
+            {
+                string hole = skylight ? $@"<gml:interior><gml:LinearRing>
+                    <gml:posList srsDimension='3'>1 1 {z} 1 3 {z} 3 3 {z} 3 1 {z} 1 1 {z}</gml:posList>
+                    </gml:LinearRing></gml:interior>" : "";
+                return $@"<bldg:{lod}><gml:MultiSurface><gml:surfaceMember><gml:Polygon><gml:exterior><gml:LinearRing>
+                    <gml:posList srsDimension='3'>0 0 {z} 10 0 {z} 10 10 {z} 0 10 {z} 0 0 {z}</gml:posList>
+                    </gml:LinearRing></gml:exterior>{hole}</gml:Polygon></gml:surfaceMember></gml:MultiSurface></bldg:{lod}>";
+            }
+            string path = Path.Combine(root, "53394536_bldg_roof.gml");
+            File.WriteAllText(path, $@"<core:CityModel xmlns:core='{PlateauConstants.CoreNamespace.NamespaceName}'
+                xmlns:gml='{PlateauConstants.GmlNamespace.NamespaceName}'
+                xmlns:bldg='{PlateauConstants.BuildingNamespace.NamespaceName}' srsName='urn:ogc:def:crs:EPSG::6677'>
+                <core:cityObjectMember><bldg:Building gml:id='skylight'>
+                    {Surface("lod0FootPrint", 5, false)}
+                    <bldg:boundedBy><bldg:RoofSurface>{Surface("lod2MultiSurface", 17, true)}</bldg:RoofSurface></bldg:boundedBy>
+                </bldg:Building></core:cityObjectMember></core:CityModel>");
+            var plan = new ContextGeometryBuilder().BuildPlan(new CityGmlParser().ParseFile(path), BuildIdentityReferenceContext());
+            Assert.Empty(Assert.Single(plan.Shapes).InteriorFootprintRingsFeet);
+            Assert.Equal(12 * MetersToFeet, plan.Shapes.Single().HeightFeet, 6);
+        }
+        finally
+        {
+            DeleteTempDirectory(root);
+        }
+    }
+
+    [Theory]
+    [InlineData(PlateauFeatureType.Building)]
+    [InlineData(PlateauFeatureType.Sidewalk)]
+    [InlineData(PlateauFeatureType.Road)]
+    public void Rejected_parent_geometry_cannot_clear_a_child_with_one_valid_feature(PlateauFeatureType kind)
+    {
+        string root = CreateTempDirectory("PartialBuildings");
+        try
+        {
+            var center = GetTileCenterProjected("53394536");
+            if (kind is PlateauFeatureType.Sidewalk or PlateauFeatureType.Road)
+            {
+                string path = Path.Combine(root, "udx", "tran", "533945_tran_6697_op.gml");
+                bool road = kind == PlateauFeatureType.Road;
+                WriteTranGml(path, road, !road, ("valid", center), ("broken", center));
+                var source = System.Xml.Linq.XDocument.Load(path);
+                // A road with only a vertical face parses, then emits nothing.
+                source.Descendants(PlateauConstants.GmlNamespace + "posList").Last().Value =
+                    road ? "1 1 0 2 1 0 2 1 2 1 1 2 1 1 0" : "1 1 0 2 2 0";
+                source.Save(path);
+            }
+            else
+            {
+                string file = Path.Combine(root, "udx", "bldg", "533945_bldg_6697_op.gml");
+                WriteSimpleBuildingGml(file, "valid", center);
+                const string broken = @"<core:cityObjectMember><bldg:Building gml:id='broken'><bldg:lod0FootPrint>
+                <gml:Polygon><gml:exterior><gml:LinearRing><gml:posList srsDimension='3'>1 1 0 2 2 0</gml:posList>
+                    </gml:LinearRing></gml:exterior></gml:Polygon></bldg:lod0FootPrint></bldg:Building></core:cityObjectMember>";
+                File.WriteAllText(file, File.ReadAllText(file).Replace("</core:CityModel>", broken + "</core:CityModel>"));
+            }
+            var tiles = new[] { "53394536" };
+            var types = new[] { kind };
+            var scan = new PlateauFolderScanService(new CityGmlParser()).ScanFolder(root, selectedTileIds: tiles, selectedFeatureTypes: types);
+            var plan = new ContextGeometryBuilder().BuildPlan(scan, BuildIdentityReferenceContext(), selectedTileIds: tiles, selectedFeatureTypes: types);
+            var shape = Assert.Single(plan.Shapes);
+            Assert.Equal("53394536", shape.TileId);
+            string partition = PlateauContextImporter.PartitionOf(shape);
+            var ledger = PlateauContextImporter.PlanLedger(plan);
+            ledger.Built(partition, string.Empty);
+            Assert.False(ledger.IsPartitionComplete(partition));
+            Assert.NotEmpty(plan.WarningMessages);
+        }
+        finally
+        {
+            DeleteTempDirectory(root);
+        }
+    }
+
+    [Fact]
+    public void Selected_parent_with_only_roads_still_finds_child_sidewalks()
+    {
+        string root = CreateTempDirectory("ParentRoad");
+        try
+        {
+            ProjectedCoordinate center = GetTileCenterProjected("53394536");
+            WriteTranGml(Path.Combine(root, "udx", "tran", "533945_tran_6697_op.gml"), true, false, ("parent", center));
+            WriteTranGml(Path.Combine(root, "udx", "tran", "53394536_tran_6697_op.gml"), false, true, ("child", center));
+            var tiles = new[] { "533945" };
+            var types = new[] { PlateauFeatureType.Sidewalk };
+            var scan = new PlateauFolderScanService(new CityGmlParser()).ScanFolder(root, selectedTileIds: tiles, selectedFeatureTypes: types);
+            var plan = new ContextGeometryBuilder().BuildPlan(scan, BuildIdentityReferenceContext(), selectedTileIds: tiles, selectedFeatureTypes: types);
+            Assert.Equal(PlateauFeatureType.Sidewalk, Assert.Single(plan.Shapes).FeatureType);
         }
         finally
         {
