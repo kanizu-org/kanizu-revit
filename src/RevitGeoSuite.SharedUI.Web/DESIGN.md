@@ -23,7 +23,8 @@ The colours are Kanizu's, copied unchanged into `src/styles/kanizu-framed-sheet.
 | Hairline | `border-border` | #D7DFDC | #2D3432 | Sheets and cards |
 | Field border | `border-input` | #889690 | #616D68 | Inputs and buttons |
 | Field frame | `border-input-frame` | #788781 | #616D68 | Strong field outline |
-| Pine | `bg-primary` / `text-primary` | #1D5E51 | #6CC2AC | Primary action, active state, focus ring |
+| Pine | `bg-primary` / `text-primary` | #144A3F | #6CC2AC | Primary action, active state, focus ring |
+| Modern Blue | `mapTokens` | #0B7AD1 | #38A8FF | Map selection and area pins |
 | Error | `destructive` | #B42318 | #C4402E | Validation and failures |
 | Warning fill | `bg-warning` / `bg-warning-surface` | #E0A23A / #FCF0DC | #E9AE4E / #352812 | Warning marks and surfaces |
 | Warning label on fill | `text-warning-foreground` | #141716 | #0F1211 | Only on a `bg-warning` fill |
@@ -33,7 +34,7 @@ The colours are Kanizu's, copied unchanged into `src/styles/kanizu-framed-sheet.
 
 ### Rules
 
-- Pine is functional only: selected state, focus, primary action, or active workflow state.
+- Use pine for primary actions, active controls and keyboard focus. Use Modern Blue for selected areas, meshes and tiles on maps. Dashed outlines mark suggestions.
 - Use the surface tokens for hierarchy before adding colour.
 - Never use raw Tailwind colour ramps (`neutral-*`, `teal-*`) or hex in components. A new semantic colour goes into Kanizu first.
 - The theme follows Windows (light or dark apps setting) unless the user pins one in Settings. The WPF window frame reads the same setting so it matches before the page loads.

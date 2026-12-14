@@ -34,4 +34,22 @@ describe('mock fixtures', () => {
     expect(existing.storedCrsEpsgCode).toBe(6677)
     expect(fresh.storedCrsEpsgCode).toBeUndefined()
   })
+
+  it('keeps a kept drift row listed under the same stamp, and drops an accepted one under a new stamp, as Revit does', () => {
+    type Review = { reviewStamp: string; changes: { label: string }[] }
+    const mock = responses('existing') as unknown as Record<string, (payload?: unknown) => unknown>
+    const inspect = () => mock['gisDrift.inspect']({ path: '', pick: false }) as Review
+    const first = inspect()
+    const [a, b] = first.changes
+
+    mock['gisDrift.keep']({ path: '', changes: [a], reviewStamp: first.reviewStamp })
+    const afterKeep = inspect()
+    expect(afterKeep.reviewStamp).toBe(first.reviewStamp)
+    expect(afterKeep.changes).toEqual(first.changes)
+
+    mock['gisDrift.apply']({ path: '', changes: [b], reviewStamp: afterKeep.reviewStamp })
+    const afterAccept = inspect()
+    expect(afterAccept.reviewStamp).not.toBe(first.reviewStamp)
+    expect(afterAccept.changes.map((change) => change.label)).toEqual(first.changes.filter((change) => change !== b).map((change) => change.label))
+  })
 })

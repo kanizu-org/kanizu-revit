@@ -578,7 +578,9 @@ function gisParameters() {
 
 // Review GDB edits: Kanizu's drift file for this model, with a conflict and a row it cannot write.
 function gisDrift() {
-  let accepted = false
+  // Rows already accepted, by label, and a stamp that changes with every edit of the model, as Revit's does.
+  const accepted = new Set<string>()
+  let review = 1
   let reshaped = false
   // A shop the GDB widened and a concourse it cut a notch out of, in model metres.
   const shapes = [
@@ -632,7 +634,8 @@ function gisDrift() {
     stationFolder: station,
     expectedPath: path,
     appliedVersion: 'revit/tokyo-8d7f3c1e/20261110T000000Z-aaaaaaaa',
-    changes: accepted ? [changes[3]] : changes,
+    reviewStamp: `mock-review-${review}`,
+    changes: changes.filter((change) => !accepted.has(change.label)),
     shapes: reshaped ? [] : shapes,
     shapeFloorTypes: ['j ラチ外コンコース_床', 'j ラチ内コンコース_床', 'j ラチ外店舗_床', 'j ラチ内店舗_床'],
     problems: [
@@ -648,22 +651,30 @@ function gisDrift() {
       return { count: shown.changes.length + shown.problems.length + shown.shapes.length, path }
     },
     'gisDrift.apply': (payload: { changes?: typeof changes }) => {
-      accepted = true
-      return { log: (payload?.changes ?? []).map((change) => change.label), skipped: [] }
+      const written = payload?.changes ?? []
+      written.forEach((change) => accepted.add(change.label))
+      review += 1
+      return { expectedReviewStamp: inspect({}).reviewStamp, log: written.map((change) => change.label), skipped: [] }
     },
-    'gisDrift.keep': (payload: { changes?: typeof changes }) => ({
-      log: (payload?.changes ?? []).map((change) => `${change.layer} ${change.field} of 8d7f3c1e-0000|${change.uniqueId}|0: Revit's ${change.oldValue || '(empty)'} is kept over the GDB's ${change.newValue || '(empty)'}; Kanizu takes it in at its next apply.`),
-      skipped: []
-    }),
+    'gisDrift.keep': (payload: { changes?: typeof changes }) => {
+      // Keep writes the station's keep file only: the drift file, its rows and the stamp stay as they are.
+      const kept = payload?.changes ?? []
+      return {
+        expectedReviewStamp: inspect({}).reviewStamp,
+        log: kept.map((change) => `${change.layer} ${change.field} of 8d7f3c1e-0000|${change.uniqueId}|0: Revit's ${change.oldValue || '(empty)'} is kept over the GDB's ${change.newValue || '(empty)'}; Kanizu takes it in at its next apply.`),
+        skipped: []
+      }
+    },
     'gisDrift.showShape': () => ({ view: 'GIS_1FL' }),
     'gisDrift.clearShape': () => undefined,
     'gisDrift.applyShapes': (payload: { uniqueIds?: string[] }) => {
       reshaped = true
+      review += 1
       // Revit's notes on an edit come indented under it, as the Shell writes them.
       const log = shapes
         .filter((shape) => payload?.uniqueIds?.includes(shape.uniqueId))
         .flatMap((shape) => (shape.uniqueId === 'f-walk' ? [shape.label, '  Revit deleted opening 412301, which hung on the floor outside its new outline.'] : [shape.label]))
-      return { log, skipped: [] }
+      return { expectedReviewStamp: inspect({}).reviewStamp, log, skipped: [] }
     }
   }
 }

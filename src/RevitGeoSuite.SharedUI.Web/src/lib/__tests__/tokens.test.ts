@@ -3,7 +3,7 @@ import sheet from '../../styles/kanizu-framed-sheet.css?raw'
 
 // The Framed sheet tokens are copied from Kanizu unchanged. This hash pins the copy, so an
 // edit here fails the test: change the colours in Kanizu and copy the file again instead.
-const KANIZU_FIXTURE_SHA256 = '5419fb7e7c27bb2eb6ed71beaae1aa6bd4823cacd972c0389d3d558b49a8e1a8'
+const KANIZU_FIXTURE_SHA256 = '5de81516124782b9765660f254767832b6041e8f8b7a3d48168ac63720749dca'
 
 function vendoredBody(source: string): string {
   const end = source.indexOf('*/')

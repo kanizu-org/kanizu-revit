@@ -13,13 +13,18 @@ using Newtonsoft.Json.Linq;
 using RevitGeoSuite.FloorPlanExport.Core.GisTools;
 using GisKeep = RevitGeoSuite.FloorPlanExport.Core.Standards.GisKeep;
 using GisKeepEntry = RevitGeoSuite.FloorPlanExport.Core.Standards.GisKeepEntry;
+using RevitGeoSuite.FloorPlanExport.Core.Bootstrap;
 using RevitGeoSuite.FloorPlanExport.GisTools;
+using RevitGeoSuite.SharedUI.Localization;
 using RevitGeoSuite.SharedUI.Shell;
 using RevitGeoSuite.SharedUI.Web.Contracts;
 
 namespace RevitGeoSuite.Shell.Handlers;
 
-/// <summary>Review GDB edits: reads the drift file Kanizu wrote for this model and previews what accepting it changes. Reads only.</summary>
+/// <summary>
+/// Review GDB edits: reads the drift file Kanizu wrote for this model and previews what accepting it changes.
+/// Every inspect that reads a file returns the review stamp the writes must echo. Reads only.
+/// </summary>
 public sealed class GisDriftInspectHandler : IRpcHandler
 {
     public string Method => "gisDrift.inspect";
@@ -66,8 +71,10 @@ public sealed class GisDriftInspectHandler : IRpcHandler
                 path = expected;
             }
 
+            // One read: the bytes stamped are the bytes planned from.
+            GisDriftReviewedFile read = GisDriftWork.ReadForReview(path);
             // Rows of linked models are listed, never looked up: their UniqueIds are not this model's.
-            GisDriftHostScope scope = GisDriftHostScope.Of(GisDriftWork.Read(path), GisDriftWork.HostKey(doc));
+            GisDriftHostScope scope = GisDriftHostScope.Of(read.File, GisDriftWork.HostKey(doc));
             GisDriftFile file = scope.File;
             (IReadOnlyList<GisDriftChange> changes, IReadOnlyList<string> problems) = GisDriftWork.Plan(doc, file);
             response.Source = string.Equals(path, expected, StringComparison.OrdinalIgnoreCase) ? "station" : "picked";
@@ -79,6 +86,7 @@ public sealed class GisDriftInspectHandler : IRpcHandler
             response.Shapes = shapes.Select(GisDriftWork.Item).ToArray();
             response.ShapeFloorTypes = shapes.Any(edit => edit.Kind == ShapeEditKind.Create) ? ShapeEditWork.StandardFloorTypesIn(doc).ToArray() : Array.Empty<string>();
             response.Problems = scope.Problems.Concat(problems).Concat(shapeProblems).ToArray();
+            response.ReviewStamp = GisDriftReview.Stamp(GisDriftWork.ReviewScope(doc, station, modelKey), read);
             return response;
         });
     }
@@ -98,7 +106,10 @@ public sealed class GisDriftWaitingHandler : IRpcHandler
         });
 }
 
-/// <summary>Review GDB edits: writes the ticked GDB values that the file still plans, in one transaction.</summary>
+/// <summary>
+/// Review GDB edits: writes the GDB values of the rows answered "Accept GDB" that the reviewed file still
+/// plans with the Revit value the review showed, in one transaction. Refuses an outdated review first.
+/// </summary>
 public sealed class GisDriftApplyHandler : IRpcHandler
 {
     public string Method => "gisDrift.apply";
@@ -106,29 +117,35 @@ public sealed class GisDriftApplyHandler : IRpcHandler
     public Task<object?> HandleAsync(object? payload)
     {
         GisDriftApplyRequest request = (payload as JObject)?.ToObject<GisDriftApplyRequest>() ?? new GisDriftApplyRequest();
-        return RevitContext.Instance.InvokeWithDocumentAsync(doc =>
+        return GisDriftWork.Refusing(RevitContext.Instance.InvokeWithDocumentAsync(doc =>
         {
+            (GisDriftReviewScope scope, GisDriftReviewedFile reviewed) = GisDriftWork.Reviewed(doc, request.Path, request.ReviewStamp);
             GisStandardWork.RequireEditable(doc);
-            (IReadOnlyList<GisDriftChange> planned, _) = GisDriftWork.Plan(doc, GisDriftWork.ReadFor(doc, request.Path));
+            (IReadOnlyList<GisDriftChange> planned, _) = GisDriftWork.Plan(doc, GisDriftWork.HostRows(doc, reviewed));
             (IReadOnlyList<GisDriftChange> changes, IReadOnlyList<string> skipped) = GisDrift.Accept(
                 planned,
-                request.Changes.Select(item => (item.UniqueId, item.Parameter, item.Binding, item.NewValue, item.Label)));
+                request.Changes.Select(item => (item.UniqueId, item.Parameter, item.Binding, item.OldValue, item.NewValue, item.Label)));
             if (changes.Count == 0)
             {
-                return (object?)new GisStandardApplyResponse { Skipped = skipped.ToArray() };
+                return (object?)new GisStandardApplyResponse { Skipped = skipped.ToArray(), ExpectedReviewStamp = request.ReviewStamp };
             }
 
             (IReadOnlyList<string> log, IReadOnlyList<string> notWritten) = GisStandardWriter.ApplyDrift(doc, changes);
             GisStandardNotifier.Instance.Refresh(doc, force: true);
-            return new GisStandardApplyResponse { Log = log.ToArray(), Skipped = skipped.Concat(notWritten).ToArray() };
-        });
+            return new GisStandardApplyResponse
+            {
+                Log = log.ToArray(),
+                Skipped = skipped.Concat(notWritten).ToArray(),
+                ExpectedReviewStamp = GisDriftWork.AfterWrite(scope, reviewed),
+            };
+        }));
     }
 }
 
 /// <summary>
-/// Review GDB edits: answers the ticked rows "Keep Revit's". Each answer goes into the station's
-/// <c>gis-keep.json</c> beside the drift file, where Kanizu reads it and takes Revit's value into
-/// the GDB at its next apply. Changes nothing in the model.
+/// Review GDB edits: answers the rows the user chose "Keep Revit's" for, once the review is current.
+/// Each answer goes into the station's <c>gis-keep.json</c> beside the drift file, where Kanizu reads
+/// it and takes Revit's value into the GDB at its next apply. Changes nothing in the model.
 /// </summary>
 public sealed class GisDriftKeepHandler : IRpcHandler
 {
@@ -137,9 +154,10 @@ public sealed class GisDriftKeepHandler : IRpcHandler
     public Task<object?> HandleAsync(object? payload)
     {
         GisDriftApplyRequest request = (payload as JObject)?.ToObject<GisDriftApplyRequest>() ?? new GisDriftApplyRequest();
-        return RevitContext.Instance.InvokeWithDocumentAsync(doc =>
+        return GisDriftWork.Refusing(RevitContext.Instance.InvokeWithDocumentAsync(doc =>
         {
             GisStandardWork.RequireProject(doc);
+            var (_, reviewed) = GisDriftWork.Reviewed(doc, request.Path, request.ReviewStamp);
             (string modelKey, string station, string expected) = GisDriftSource.Locate(doc);
             if (expected.Length == 0)
             {
@@ -152,16 +170,16 @@ public sealed class GisDriftKeepHandler : IRpcHandler
                 throw new InvalidOperationException($"Keep Revit's value answers the station's own drift file ({expected}), not a file picked by hand.");
             }
 
-            GisDriftFile read = GisDriftWork.Read(request.Path);
+            GisDriftFile read = reviewed.File;
             if (!string.Equals(read.Model, modelKey, StringComparison.OrdinalIgnoreCase))
             {
                 throw new InvalidOperationException($"The drift file is for model {read.Model}, not the open model ({modelKey}).");
             }
 
-            (IReadOnlyList<GisDriftChange> planned, _) = GisDriftWork.Plan(doc, GisDriftHostScope.Of(read, GisDriftWork.HostKey(doc)).File);
+            (IReadOnlyList<GisDriftChange> planned, _) = GisDriftWork.Plan(doc, GisDriftWork.HostRows(doc, reviewed));
             (IReadOnlyList<GisDriftChange> changes, IReadOnlyList<string> skipped) = GisDrift.Accept(
                 planned,
-                request.Changes.Select(item => (item.UniqueId, item.Parameter, item.Binding, item.NewValue, item.Label)));
+                request.Changes.Select(item => (item.UniqueId, item.Parameter, item.Binding, item.OldValue, item.NewValue, item.Label)));
             (IReadOnlyList<GisKeepEntry> entries, IReadOnlyList<string> notKept) = GisKeep.EntriesFor(
                 changes,
                 GisKeep.Timestamp(DateTime.UtcNow));
@@ -180,12 +198,13 @@ public sealed class GisDriftKeepHandler : IRpcHandler
 
             return (object?)new GisStandardApplyResponse
             {
+                ExpectedReviewStamp = request.ReviewStamp,
                 Log = entries
                     .Select(entry => $"{entry.Layer} {entry.Field} of {entry.RevitKey}: Revit's {Shown(entry.Revit)} is kept over the GDB's {Shown(entry.Gdb)}; Kanizu takes it in at its next apply.")
                     .ToArray(),
                 Skipped = skipped.Concat(notKept).ToArray(),
             };
-        });
+        }));
     }
 
     private static string Shown(string value) => value.Length > 0 ? value : "(empty)";
@@ -276,7 +295,7 @@ public sealed class GisShapeClearHandler : IRpcHandler
         });
 }
 
-/// <summary>Review GDB edits: applies the ticked shape edits the file still plans, each as its own undo step.</summary>
+/// <summary>Review GDB edits: applies the ticked shape edits the reviewed file still plans, each as its own undo step.</summary>
 public sealed class GisShapeApplyHandler : IRpcHandler
 {
     public string Method => "gisDrift.applyShapes";
@@ -284,12 +303,13 @@ public sealed class GisShapeApplyHandler : IRpcHandler
     public Task<object?> HandleAsync(object? payload)
     {
         GisShapeApplyRequest request = (payload as JObject)?.ToObject<GisShapeApplyRequest>() ?? new GisShapeApplyRequest();
-        return RevitContext.Instance.InvokeAsync(app =>
+        return GisDriftWork.Refusing(RevitContext.Instance.InvokeAsync(app =>
         {
             Document doc = app.ActiveUIDocument?.Document ?? throw new InvalidOperationException("No active Revit document.");
+            (GisDriftReviewScope scope, GisDriftReviewedFile reviewed) = GisDriftWork.Reviewed(doc, request.Path, request.ReviewStamp);
             GisStandardWork.RequireEditable(doc);
             OutlineOverlay.Clear();
-            (IReadOnlyList<ShapeEdit> planned, _) = ShapeEditWork.Plan(doc, GisDriftWork.ReadFor(doc, request.Path));
+            (IReadOnlyList<ShapeEdit> planned, _) = ShapeEditWork.Plan(doc, GisDriftWork.HostRows(doc, reviewed));
             Dictionary<string, ShapeEdit> byFloor = planned.ToDictionary(edit => edit.Floor.UniqueId, StringComparer.Ordinal);
             List<string> log = new();
             List<string> skipped = new();
@@ -316,8 +336,13 @@ public sealed class GisShapeApplyHandler : IRpcHandler
 
             app.ActiveUIDocument?.RefreshActiveView();
             GisStandardNotifier.Instance.Refresh(doc, force: true);
-            return (object?)new GisStandardApplyResponse { Log = log.ToArray(), Skipped = skipped.ToArray() };
-        });
+            return (object?)new GisStandardApplyResponse
+            {
+                Log = log.ToArray(),
+                Skipped = skipped.ToArray(),
+                ExpectedReviewStamp = GisDriftWork.AfterWrite(scope, reviewed),
+            };
+        }));
     }
 }
 
@@ -372,6 +397,71 @@ internal static class GisDriftWork
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or FormatException or ArgumentException)
         {
             throw new InvalidOperationException($"Could not read the drift file {path}: {error.Message}", error);
+        }
+    }
+
+    /// <summary>
+    /// One read of the drift file at <paramref name="path"/> for a review: its normalized path, the digest of
+    /// the bytes read and those bytes parsed. Read errors read as before.
+    /// </summary>
+    public static GisDriftReviewedFile ReadForReview(string path)
+    {
+        try
+        {
+            return GisDriftReview.Read(path);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or FormatException or ArgumentException or NotSupportedException)
+        {
+            throw new InvalidOperationException($"Could not read the drift file {path}: {error.Message}", error);
+        }
+    }
+
+    /// <summary>
+    /// What a review of <paramref name="document"/> is made in: its live document token, the project
+    /// revision the observer holds for it (which advances on any edit, undo, Save As or project switch),
+    /// and the station and model key located for it.
+    /// </summary>
+    public static GisDriftReviewScope ReviewScope(Document document, string station, string modelKey)
+    {
+        string documentId = DocumentIdentity.Create(document);
+        ProjectReviewLedger ledger = ProjectObserver.Instance.Ledger;
+        ledger.Observe(documentId);
+        return new GisDriftReviewScope(documentId, ledger.Revision, station, modelKey);
+    }
+
+    /// <summary>
+    /// For a write, on the API thread: one fresh read of <paramref name="path"/>, refused with
+    /// <see cref="GisDriftReviewStaleException"/> unless it and the live document reproduce
+    /// <paramref name="reviewStamp"/>. The caller plans only from the returned bytes.
+    /// </summary>
+    public static (GisDriftReviewScope, GisDriftReviewedFile) Reviewed(Document document, string path, string? reviewStamp)
+    {
+        (string modelKey, string station, _) = GisDriftSource.Locate(document);
+        GisDriftReviewScope scope = ReviewScope(document, station, modelKey);
+        return (scope, GisDriftReview.Verify(reviewStamp, scope, path));
+    }
+
+    // Retain the exact original scope and bytes. Only our own completed transactions may advance
+    // the revision before the next inspect. A later edit or a file replacement must clear choices.
+    public static string AfterWrite(GisDriftReviewScope scope, GisDriftReviewedFile reviewed) =>
+        GisDriftReview.Stamp(
+            new GisDriftReviewScope(scope.DocumentId, ProjectObserver.Instance.Ledger.Revision, scope.Station, scope.Model),
+            reviewed);
+
+    /// <summary>The reviewed file with only the rows and shapes of <paramref name="document"/> itself; see <see cref="ReadFor"/>.</summary>
+    public static GisDriftFile HostRows(Document document, GisDriftReviewedFile reviewed) =>
+        GisDriftHostScope.Of(reviewed.File, HostKey(document)).File;
+
+    /// <summary>A stale review becomes the <c>GIS_DRIFT_REVIEW_STALE</c> failure, in the UI language.</summary>
+    public static async Task<object?> Refusing(Task<object?> work)
+    {
+        try
+        {
+            return await work.ConfigureAwait(false);
+        }
+        catch (GisDriftReviewStaleException stale)
+        {
+            throw new RpcFailureException(stale.Code, UiLocalizer.Instance.Get("GisDrift.Refused.ReviewStale"), stale);
         }
     }
 
