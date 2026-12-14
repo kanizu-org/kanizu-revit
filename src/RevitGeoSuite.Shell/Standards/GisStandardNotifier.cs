@@ -107,6 +107,7 @@ internal sealed class GisStandardNotifier
 
     private void OnDocumentSavedAs(object sender, DocumentSavedAsEventArgs e)
     {
+        ProjectObserver.Instance.NoteSavedAs();
         HandleDocumentSaved(e.Document);
     }
 
@@ -130,9 +131,11 @@ internal sealed class GisStandardNotifier
         new ElementClassFilter(typeof(FamilyInstance)));
 
     // An edit or an Undo can settle or reopen a GDB edit. Only a flag here: the Idling poll counts
-    // again at most every few seconds, so nothing is re-planned per edit.
+    // again at most every few seconds, so nothing is re-planned per edit. The project revision advances
+    // first, for every change: anchors, walls and other uncounted elements still invalidate a review.
     private void OnModelChanged(object sender, DocumentChangedEventArgs e)
     {
+        ProjectObserver.Instance.NoteModelChanged();
         if (!_modelChanged &&
             (e.GetDeletedElementIds().Count > 0 || e.GetAddedElementIds(CountedElements).Count > 0 || e.GetModifiedElementIds(CountedElements).Count > 0))
         {
@@ -142,12 +145,14 @@ internal sealed class GisStandardNotifier
 
     private void OnDocumentClosed(object sender, DocumentClosedEventArgs e)
     {
+        ProjectObserver.Instance.NoteDocumentClosed();
         _buttonDocumentKey = null;
         _syncActiveDocument = true;
     }
 
     private void OnViewActivated(object sender, ViewActivatedEventArgs e)
     {
+        ProjectObserver.Instance.Observe(e.Document);
         _activeDocument = e.Document;
         Refresh(e.Document, force: false);
         GisNetworkWork.ReloadIfWritten(sender as UIApplication, e.Document);
@@ -180,6 +185,8 @@ internal sealed class GisStandardNotifier
             _syncActiveDocument = false;
             WebShellWindowManager.Instance.NotifyActiveDocument(active);
         }
+
+        ProjectObserver.Instance.OnIdle(active);
 
         if (_forceRefresh && active != null)
         {

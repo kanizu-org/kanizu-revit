@@ -12,6 +12,10 @@ import type {
   PlateauCkanResourcesRequest,
   PlateauCkanResourcesResponse,
   PlateauGroundImportRequest,
+  ProjectChangedEvent,
+  ProjectSnapshotRequest,
+  ProjectSnapshotResponse,
+  RpcEvents,
   RpcMethods,
   WindowEmptyRequest,
   WindowResizeRequest
@@ -232,6 +236,7 @@ describe('rpc bridge', () => {
         'georeference.apply',
         'georeference.revert',
         'floorplan.run',
+        'bootstrapSync.run',
         'unitFloors.create',
         'verticalImport.apply',
         'shellImport.apply'
@@ -279,7 +284,7 @@ describe('rpc bridge', () => {
     }
   })
 
-  it('typed RpcMethods cover window, plateau CKAN/ground, and bootstrapSync contracts', async () => {
+  it('typed RpcMethods cover window, plateau CKAN/ground, bootstrapSync and project snapshot contracts', async () => {
     const { request } = await import('../rpc')
 
     // Compile-time assertions on generated RpcMethods signatures (verified by tsc and svelte-check).
@@ -299,9 +304,12 @@ describe('rpc bridge', () => {
       AssertEqual<BootstrapSyncInspectResponse['anchorRevision'], number | null | undefined>,
       AssertEqual<BootstrapSyncInspectResponse['stationNameJa'], string | null | undefined>,
       AssertEqual<BootstrapSyncRunResponse['failureReason'], string | null | undefined>,
+      AssertEqual<RpcMethods['project.getSnapshot'], { request: ProjectSnapshotRequest; response: ProjectSnapshotResponse }>,
+      AssertEqual<RpcEvents['project.changed'], ProjectChangedEvent>,
+      AssertEqual<BootstrapSyncInspectResponse['planId'], string>,
       AssertEqual<'echo' extends keyof RpcMethods ? true : false, false>
-    ] = [true, true, true, true, true, true, true, true, true, true, true, true, true, true, true]
-    expect(_checks).toHaveLength(15)
+    ] = [true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true]
+    expect(_checks).toHaveLength(18)
 
     const p = request('window.resize', { direction: 'bottom-right' })
     const sent = postedMessages[0] as RpcEnvelope

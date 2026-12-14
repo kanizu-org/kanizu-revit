@@ -167,7 +167,7 @@ public sealed class WebRpcBridge
             {
                 response.Error = new RpcError
                 {
-                    Code = "HANDLER_ERROR",
+                    Code = ex is RpcFailureException failure ? failure.Code : "HANDLER_ERROR",
                     Message = ex.Message
                 };
             }

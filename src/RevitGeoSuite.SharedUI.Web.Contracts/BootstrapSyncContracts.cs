@@ -2,11 +2,24 @@ using System;
 
 namespace RevitGeoSuite.SharedUI.Web.Contracts;
 
-/// <summary>Payload of the <c>bootstrapSync.inspect</c> and <c>bootstrapSync.run</c> requests.</summary>
+/// <summary>
+/// Payload of the <c>bootstrapSync.inspect</c> and <c>bootstrapSync.run</c> requests. Inspect binds to
+/// <see cref="DocumentId"/> and <see cref="Revision"/> from <c>project.getSnapshot</c>. Run needs only
+/// <see cref="PlanId"/>; any manifest path or option it repeats must equal the reviewed ones.
+/// </summary>
 [TsExport]
 public sealed class BootstrapSyncRequest
 {
     public string ManifestPath { get; set; } = string.Empty;
+
+    /// <summary>The one-use plan id a successful inspect returned. Required by run.</summary>
+    public string? PlanId { get; set; }
+
+    /// <summary>The live document token the client reviewed. Required by inspect.</summary>
+    public string? DocumentId { get; set; }
+
+    /// <summary>The project revision the client reviewed. Required by inspect.</summary>
+    public long? Revision { get; set; }
 
     public string? DxfOutputDirectory { get; set; }
 
@@ -109,6 +122,13 @@ public sealed class BootstrapSyncContextBuildingsPlan
 [TsExport]
 public sealed class BootstrapSyncInspectResponse
 {
+    /// <summary>Opaque one-use id of the reviewed plan; pass it to <c>bootstrapSync.run</c>.</summary>
+    public string PlanId { get; set; } = string.Empty;
+
+    public string DocumentId { get; set; } = string.Empty;
+
+    public long Revision { get; set; }
+
     public string StationId { get; set; } = string.Empty;
 
     public string? StationUuid { get; set; }

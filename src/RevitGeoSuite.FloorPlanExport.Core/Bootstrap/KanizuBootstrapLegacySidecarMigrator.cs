@@ -853,7 +853,7 @@ public static class KanizuBootstrapLegacySidecarMigrator
         string suffix,
         string handoverKind)
     {
-        if (File.Exists(canonicalSidecarPath))
+        if (BootstrapInputSnapshot.FileExists(canonicalSidecarPath))
         {
             return canonicalSidecarPath;
         }
@@ -864,8 +864,8 @@ public static class KanizuBootstrapLegacySidecarMigrator
             return null;
         }
 
-        string[] matchingSidecars = Directory
-            .GetFiles(handoverDir!, "*" + suffix, SearchOption.TopDirectoryOnly)
+        string[] matchingSidecars = BootstrapInputSnapshot
+            .GetFiles(handoverDir!, "*" + suffix)
             .OrderBy(p => p, StringComparer.OrdinalIgnoreCase)
             .ToArray();
 
@@ -886,13 +886,20 @@ public static class KanizuBootstrapLegacySidecarMigrator
         return matchingSidecars[0];
     }
 
+    private static string ReadSharedFromDisk(string path)
+    {
+        using FileStream fs = new(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        using StreamReader reader = new(fs, Encoding.UTF8);
+        return reader.ReadToEnd();
+    }
+
     private static string ReadSidecarReadOnly(string path, string handoverKind)
     {
         try
         {
-            using FileStream fs = new(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-            using StreamReader reader = new(fs, Encoding.UTF8);
-            string json = reader.ReadToEnd();
+            string json = BootstrapInputSnapshot.IsActiveFor(path)
+                ? BootstrapInputSnapshot.ReadAllText(path)
+                : ReadSharedFromDisk(path);
             if (string.IsNullOrWhiteSpace(json))
             {
                 throw new KanizuBootstrapPreflightException(

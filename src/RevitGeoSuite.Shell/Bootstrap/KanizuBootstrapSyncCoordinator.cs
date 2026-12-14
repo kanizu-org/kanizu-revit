@@ -438,7 +438,30 @@ public static class KanizuBootstrapSyncCoordinator
             throw new ArgumentNullException(nameof(application));
         }
 
-        LoadedKanizuBootstrap loaded = KanizuBootstrapManifestLoader.Load(manifestPath);
+        return Execute(application, KanizuBootstrapManifestLoader.Load(manifestPath), options, openDocument, closeCreatedDocumentAfterSave);
+    }
+
+    /// <summary>
+    /// Executes an already loaded manifest, such as the record a user reviewed, without reading the manifest
+    /// again. Every preflight, identity and confirmation check of the path overload still runs.
+    /// </summary>
+    public static (Document? Document, KanizuBootstrapSyncResult Result) Execute(
+        Application application,
+        LoadedKanizuBootstrap loaded,
+        KanizuBootstrapSyncOptions? options = null,
+        Document? openDocument = null,
+        bool closeCreatedDocumentAfterSave = false)
+    {
+        if (application is null)
+        {
+            throw new ArgumentNullException(nameof(application));
+        }
+
+        if (loaded is null)
+        {
+            throw new ArgumentNullException(nameof(loaded));
+        }
+
         KanizuBootstrapSyncOptions effectiveOptions = options ?? new KanizuBootstrapSyncOptions();
 
         // Fail-fast preflight BEFORE CreateNewProjectDocument, placement, DXF staging, or any Revit transaction.
@@ -566,12 +589,6 @@ public static class KanizuBootstrapSyncCoordinator
         EnsureEditableProjectDocument(doc);
 
         KanizuBootstrapExistingDocumentState existingState = ReadExistingDocumentState(doc);
-        // P0-2 / P0-3: Merge v2 level sync.adopts (exact Revit Level.UniqueId) extracted during preflight
-        // into existingState BEFORE KanizuBootstrapSyncPlanner.Plan runs.
-        foreach (KeyValuePair<string, string> adopt in preflightHandovers.LevelAdoptsByManifestLevelId)
-        {
-            existingState.LevelAdoptsByManifestLevelId[adopt.Key] = adopt.Value;
-        }
 
         ModuleStateStorage moduleStateStore = new();
         RevitDocumentHandle docHandle = new(doc);
@@ -584,28 +601,15 @@ public static class KanizuBootstrapSyncCoordinator
             ? new KanizuSyncStorage().Load(docHandle).Clone()
             : null;
 
-        KanizuBootstrapSyncOptions planOptions = new()
-        {
-            Mode = createdFromTemplate ? KanizuBootstrapSyncMode.CreateNewProject : KanizuBootstrapSyncMode.SyncIntoOpenDocument,
-            ExplicitTemplatePath = resolvedTemplatePath ?? options.ExplicitTemplatePath,
-            ProjectTemplatesDirectory = options.ProjectTemplatesDirectory,
-            PreferJapaneseTemplates = options.PreferJapaneseTemplates,
-            DxfOutputDirectory = options.DxfOutputDirectory,
-            SaveAsRvtPath = options.SaveAsRvtPath,
-            IncludeSiteMapDxf = options.IncludeSiteMapDxf,
-            IncludeFloorGdbDxfs = options.IncludeFloorGdbDxfs,
-            IncludeContextBuildings3D = options.IncludeContextBuildings3D,
-            IncludeShellImport = options.IncludeShellImport,
-            IncludeVerticalImport = options.IncludeVerticalImport,
-            AllowProjectAdoption = options.AllowProjectAdoption,
-            AllowCrsChange = options.AllowCrsChange,
-            AllowLevelMetadataOverwrite = options.AllowLevelMetadataOverwrite,
-            AllowReanchor = options.AllowReanchor,
-            ContextBuildingsOptions = options.ContextBuildingsOptions ?? new ContextBuildingsPlanOptions(),
-        };
-
         // Pure planning + all P0-1 / P0-3 / P0-4 guards run BEFORE staging external DXFs or starting any Revit transaction.
-        KanizuBootstrapSyncPlan plan = KanizuBootstrapSyncPlanner.Plan(loaded, planOptions, existingState);
+        // P0-2 / P0-3: v2 level sync.adopts from preflight are merged into existingState first (shared with the RPC review).
+        KanizuBootstrapSyncPlan plan = KanizuBootstrapSyncPlanner.PlanAgainstDocument(
+            loaded,
+            options,
+            existingState,
+            preflightHandovers,
+            createdFromTemplate,
+            resolvedTemplatePath);
 
         // A reanchor moves every bound element, including ones this sync does not deliver. Bindings written before
         // frames were recorded get the frame they were placed under now, before the adopted anchor moves, so a

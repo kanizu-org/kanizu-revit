@@ -29,6 +29,7 @@ export interface BootstrapSyncInspectResponse {
   anchorRevision?: number | null
   contextBuildings3D: BootstrapSyncContextBuildingsPlan
   coordinateAction: string
+  documentId: string
   dxfOutputDirectory: string
   floorGdbDxfs: BootstrapSyncFloorGdbDxfPlan[]
   legacyFilesForCleanup: string[]
@@ -36,7 +37,9 @@ export interface BootstrapSyncInspectResponse {
   modelId?: string | null
   northReference?: string | null
   orderedSteps: string[]
+  planId: string
   projectEpsg: number
+  revision: number
   shellImportAction: string
   siteMapDxf: BootstrapSyncSiteMapDxfPlan
   stationId: string
@@ -67,6 +70,7 @@ export interface BootstrapSyncRequest {
   contextBuildingsMaxCount?: number | null
   contextBuildingsMaxRadiusMeters?: number | null
   contextBuildingsMinAreaSqMeters?: number | null
+  documentId?: string | null
   dxfOutputDirectory?: string | null
   includeContextBuildings3D?: boolean | null
   includeFloorGdbDxfs?: boolean | null
@@ -74,6 +78,8 @@ export interface BootstrapSyncRequest {
   includeSiteMapDxf?: boolean | null
   includeVerticalImport?: boolean | null
   manifestPath: string
+  planId?: string | null
+  revision?: number | null
 }
 
 export interface BootstrapSyncRunResponse {
@@ -1364,6 +1370,40 @@ export interface PreviewViewPayload {
   warnings: string[]
 }
 
+export interface ProjectChangedEvent {
+  documentId?: string | null
+  revision: number
+}
+
+export interface ProjectOutcome {
+  detail?: string | null
+  finishedAtUtc?: string | null
+  kind: string
+  outcome: string
+  warningCount?: number | null
+}
+
+export interface ProjectSnapshotRequest {
+}
+
+export interface ProjectSnapshotResponse {
+  crsEpsg?: number | null
+  documentId?: string | null
+  lastOutcome?: ProjectOutcome | null
+  modelId?: string | null
+  revision: number
+  state: string
+  station?: ProjectStation | null
+  templateStatus?: string | null
+  title?: string | null
+  verticalDatumEpsg?: number | null
+}
+
+export interface ProjectStation {
+  id: string
+  name?: string | null
+}
+
 export interface ReadinessExportItem {
   detail: string
   isSatisfied: boolean
@@ -1981,6 +2021,7 @@ export interface RpcMethods {
   'plateau.onlineGrids': { request: PlateauOnlineGridsRequest; response: JobStarted }
   'plateau.onlineImport': { request: PlateauOnlineImportRequest; response: JobStarted }
   'plateau.scanFolder': { request: PlateauScanRequest; response: JobStarted }
+  'project.getSnapshot': { request: ProjectSnapshotRequest; response: ProjectSnapshotResponse }
   'readiness.getStatus': { request: ReadinessStatusRequest; response: ReadinessStatusResponse }
   'shellImport.apply': { request: ShellImportPlanRequest; response: ShellImportApplyResponse }
   'shellImport.inspect': { request: ShellImportInspectRequest; response: ShellImportInspectResponse }
@@ -2010,5 +2051,6 @@ export interface RpcEvents {
   'job.failed': JobFailed
   'job.progress': JobProgress
   'navigate': NavigateEvent
+  'project.changed': ProjectChangedEvent
 }
 

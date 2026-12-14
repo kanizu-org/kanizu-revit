@@ -15,6 +15,8 @@ public sealed class WebShellWindowManager
     private WebShellOptions? currentOptions;
     private string? lastNotifiedDocumentId;
     private string? lastNotifiedDocumentTitle;
+    private string? lastAnnouncedProjectId;
+    private long? lastAnnouncedRevision;
 
     private WebShellWindowManager() { }
 
@@ -30,6 +32,8 @@ public sealed class WebShellWindowManager
         currentOptions = options;
         lastNotifiedDocumentId = null;
         lastNotifiedDocumentTitle = null;
+        lastAnnouncedProjectId = null;
+        lastAnnouncedRevision = null;
         currentWindow = new WebShellWindow(options);
         currentWindow.Closed += OnWindowClosed;
         return currentWindow;
@@ -69,8 +73,35 @@ public sealed class WebShellWindowManager
         });
     }
 
+    /// <summary>
+    /// Tells the open shell the project moved to another document or revision, at most once per change.
+    /// Called from Revit's idle path, so a burst of edits becomes one refresh.
+    /// </summary>
+    public void NotifyProjectChanged(string? documentId, long revision)
+    {
+        WebShellWindow? window = currentWindow;
+        if (window == null || window.IsClosed)
+        {
+            return;
+        }
+
+        if (lastAnnouncedRevision == revision && string.Equals(lastAnnouncedProjectId, documentId, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        lastAnnouncedProjectId = documentId;
+        lastAnnouncedRevision = revision;
+        window.Bridge.SendEvent("project.changed", new ProjectChangedEvent
+        {
+            DocumentId = documentId,
+            Revision = revision
+        });
+    }
+
     private void OnWindowClosed(object? sender, EventArgs e)
     {
+        ProjectObserver.Instance.NoteWindowClosed();
         if (currentWindow != null)
         {
             currentWindow.Closed -= OnWindowClosed;
@@ -78,5 +109,7 @@ public sealed class WebShellWindowManager
         currentWindow = null;
         lastNotifiedDocumentId = null;
         lastNotifiedDocumentTitle = null;
+        lastAnnouncedProjectId = null;
+        lastAnnouncedRevision = null;
     }
 }

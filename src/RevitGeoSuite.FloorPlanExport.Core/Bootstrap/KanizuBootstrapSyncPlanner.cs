@@ -616,6 +616,90 @@ public static class KanizuBootstrapSyncPlanner
         };
 
     /// <summary>
+    /// Read-only preview of syncing into an open document, running the same preflight the coordinator runs before
+    /// it mutates: the DXF destination check, handover validation (which supplies level <c>sync.adopts</c>), the
+    /// shared planning of <see cref="PlanAgainstDocument"/>, and the handover model check.
+    /// </summary>
+    public static KanizuBootstrapSyncPlan PreviewSyncIntoOpenDocument(
+        LoadedKanizuBootstrap loaded,
+        KanizuBootstrapSyncOptions options,
+        KanizuBootstrapExistingDocumentState existingState)
+    {
+        if (loaded is null)
+        {
+            throw new ArgumentNullException(nameof(loaded));
+        }
+
+        if (options is null)
+        {
+            throw new ArgumentNullException(nameof(options));
+        }
+
+        ResolveDxfOutputDirectory(loaded.Paths.BootstrapDirectory, options.DxfOutputDirectory);
+        KanizuBootstrapHandoverPreflightResult preflight = KanizuBootstrapHandoverPreflight.Validate(loaded, options);
+        KanizuBootstrapSyncPlan plan = PlanAgainstDocument(loaded, options, existingState, preflight);
+        KanizuBootstrapHandoverPreflight.ValidateHandoverModelsAgainstTarget(preflight, existingState.ExistingModelId, createsNewProject: false);
+        return plan;
+    }
+
+    /// <summary>
+    /// Plans a sync against an existing document exactly as the coordinator executes it: v2 level
+    /// <c>sync.adopts</c> from handover preflight are merged into <paramref name="existingState"/>, and the plan
+    /// options are the coordinator's. The RPC review and the execution both call this, so the reviewed level
+    /// actions are the executed ones.
+    /// </summary>
+    public static KanizuBootstrapSyncPlan PlanAgainstDocument(
+        LoadedKanizuBootstrap loaded,
+        KanizuBootstrapSyncOptions options,
+        KanizuBootstrapExistingDocumentState existingState,
+        KanizuBootstrapHandoverPreflightResult preflightHandovers,
+        bool createdFromTemplate = false,
+        string? resolvedTemplatePath = null)
+    {
+        if (options is null)
+        {
+            throw new ArgumentNullException(nameof(options));
+        }
+
+        if (existingState is null)
+        {
+            throw new ArgumentNullException(nameof(existingState));
+        }
+
+        if (preflightHandovers is null)
+        {
+            throw new ArgumentNullException(nameof(preflightHandovers));
+        }
+
+        foreach (KeyValuePair<string, string> adopt in preflightHandovers.LevelAdoptsByManifestLevelId)
+        {
+            existingState.LevelAdoptsByManifestLevelId[adopt.Key] = adopt.Value;
+        }
+
+        KanizuBootstrapSyncOptions planOptions = new()
+        {
+            Mode = createdFromTemplate ? KanizuBootstrapSyncMode.CreateNewProject : KanizuBootstrapSyncMode.SyncIntoOpenDocument,
+            ExplicitTemplatePath = resolvedTemplatePath ?? options.ExplicitTemplatePath,
+            ProjectTemplatesDirectory = options.ProjectTemplatesDirectory,
+            PreferJapaneseTemplates = options.PreferJapaneseTemplates,
+            DxfOutputDirectory = options.DxfOutputDirectory,
+            SaveAsRvtPath = options.SaveAsRvtPath,
+            IncludeSiteMapDxf = options.IncludeSiteMapDxf,
+            IncludeFloorGdbDxfs = options.IncludeFloorGdbDxfs,
+            IncludeContextBuildings3D = options.IncludeContextBuildings3D,
+            IncludeShellImport = options.IncludeShellImport,
+            IncludeVerticalImport = options.IncludeVerticalImport,
+            AllowProjectAdoption = options.AllowProjectAdoption,
+            AllowCrsChange = options.AllowCrsChange,
+            AllowLevelMetadataOverwrite = options.AllowLevelMetadataOverwrite,
+            AllowReanchor = options.AllowReanchor,
+            ContextBuildingsOptions = options.ContextBuildingsOptions ?? new ContextBuildingsPlanOptions(),
+        };
+
+        return Plan(loaded, planOptions, existingState);
+    }
+
+    /// <summary>
     /// Computes the ordered bootstrap sync execution plan.
     /// Enforces P0-1 external DXF path isolation, P0-3 identity/CRS/level-metadata guards, and P0-4
     /// anchor-drift guards before returning an executable plan.

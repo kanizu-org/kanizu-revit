@@ -1,9 +1,9 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import { on, request } from '$lib/bridge/rpc'
-  import type { GeoreferenceCurrentStateResponse } from '$lib/bridge/contracts.generated'
   import type { MeshOverlayResponse } from '$lib/bridge/contracts.generated'
   import { PROJECT_CONTEXT_CHANGED_EVENT } from '$lib/projectContext'
+  import { projectSnapshot, refreshProjectSnapshot, watchProjectSnapshot } from '$lib/project/snapshot'
   // Importing these modules triggers their bottom-of-file side effects: theme applies the initial
   // theme/listener, and i18n fetches localization.getAll.
   import '$lib/ui/theme'
@@ -27,9 +27,11 @@
   }
 
   let currentRoute = $state(routeFromHash())
-  let documentName = $state('')
-  let crs = $state('')
   let meshCode = $state('')
+  // Title and CRS come from the one project snapshot, which drops replies for a previous project.
+  let documentName = $derived($projectSnapshot.title ?? '')
+  let crs = $derived($projectSnapshot.crsEpsg != null ? `EPSG:${$projectSnapshot.crsEpsg}` : '')
+  let statusRun = 0
 
   onMount(() => {
     const onHashChange = () => {
@@ -37,34 +39,31 @@
       void refreshReadiness()
     }
     const onProjectContextChanged = () => { void refreshStatusBar() }
-    const offDocumentChanged = on('document.changed', (evt) => {
-      documentName = evt?.documentTitle ?? ''
-      void refreshStatusBar()
+    const offSnapshot = watchProjectSnapshot()
+    const offDocumentChanged = on('document.changed', () => {
+      meshCode = ''
+      void refreshStatusBar(false)
     })
     window.addEventListener('hashchange', onHashChange)
     window.addEventListener(PROJECT_CONTEXT_CHANGED_EVENT, onProjectContextChanged)
     refreshStatusBar()
     return () => {
+      offSnapshot()
       offDocumentChanged()
       window.removeEventListener('hashchange', onHashChange)
       window.removeEventListener(PROJECT_CONTEXT_CHANGED_EVENT, onProjectContextChanged)
     }
   })
 
-  // Pulls the status-bar values from the RPCs that already expose them, and readiness for the
-  // pill, status line and sidebar marks. Each fetch is guarded so one failure doesn't blank the bar.
-  async function refreshStatusBar() {
+  // Pulls the project snapshot, the mesh code and readiness for the pill, status line and sidebar
+  // marks. Each fetch is guarded so one failure doesn't blank the bar, and only the newest refresh
+  // may write, so a slow reply for the previous project never lands after a switch.
+  async function refreshStatusBar(withSnapshot = true) {
+    const mine = ++statusRun
     void refreshReadiness()
-    const [stateResult, meshResult] = await Promise.allSettled([
-      request<GeoreferenceCurrentStateResponse>('georeference.getCurrentState', {}),
-      request('mesh.getOverlay', {})
-    ])
-
-    if (stateResult.status === 'fulfilled') {
-      const s = stateResult.value
-      documentName = s.documentTitle ?? ''
-      crs = s.storedCrsEpsgCode != null ? `EPSG:${s.storedCrsEpsgCode}` : ''
-    }
+    if (withSnapshot) void refreshProjectSnapshot()
+    const [meshResult] = await Promise.allSettled([request('mesh.getOverlay', {})])
+    if (mine !== statusRun) return
 
     if (meshResult.status === 'fulfilled') {
       const m = (meshResult.value as MeshOverlayResponse | undefined)?.primaryMeshCode

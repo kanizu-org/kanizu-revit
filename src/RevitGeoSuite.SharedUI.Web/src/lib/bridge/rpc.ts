@@ -41,6 +41,7 @@ const NO_TIMEOUT_METHODS = new Set<string>([
   'georeference.apply',
   'georeference.revert',
   'floorplan.run',
+  'bootstrapSync.run',
   'floorplan.preparePreview',
   'floorplan.saveProfile',
   'floorplan.deleteProfile',
