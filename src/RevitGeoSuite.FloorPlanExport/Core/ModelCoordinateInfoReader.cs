@@ -19,7 +19,6 @@ public sealed class ModelCoordinateInfoReader
         }
 
         ProjectLocation? location = document.ActiveProjectLocation;
-        Transform? internalToShared = location?.GetTotalTransform().Inverse;
         SiteLocation? siteLocation = document.SiteLocation;
         string siteCoordinateSystemId = siteLocation?.GeoCoordinateSystemId?.Trim() ?? string.Empty;
         string siteCoordinateSystemDefinition = siteLocation?.GeoCoordinateSystemDefinition?.Trim() ?? string.Empty;
@@ -33,7 +32,7 @@ public sealed class ModelCoordinateInfoReader
         {
             DisplayLengthUnitLabel = ReadDisplayLengthUnitLabel(document),
             ActiveProjectLocationName = location?.Name?.Trim() ?? string.Empty,
-            SharedCoordinateSummary = BuildSharedCoordinateSummary(internalToShared),
+            SharedCoordinateSummary = BuildSharedCoordinateSummary(location),
             SiteCoordinateSystemId = siteCoordinateSystemId,
             SiteCoordinateSystemDefinition = siteCoordinateSystemDefinition,
             ResolvedSourceEpsg = resolvedSourceEpsg,
@@ -61,22 +60,25 @@ public sealed class ModelCoordinateInfoReader
         }
     }
 
-    private static string BuildSharedCoordinateSummary(Transform? internalToShared)
+    private static string BuildSharedCoordinateSummary(ProjectLocation? location)
     {
-        if (internalToShared == null)
+        if (location == null)
         {
             return "Unavailable";
         }
 
+        Transform internalToShared = location.GetTotalTransform().Inverse;
         XYZ sharedOrigin = internalToShared.Origin;
         XYZ basisX = internalToShared.BasisX;
         double eastWestMeters = sharedOrigin.X * CrsTransformer.FeetToMetersFactor;
         double northSouthMeters = sharedOrigin.Y * CrsTransformer.FeetToMetersFactor;
-        double elevationMeters = sharedOrigin.Z * CrsTransformer.FeetToMetersFactor;
+        // Use the same shared elevation as GIS level export, sampled at the model origin.
+        using ProjectPosition position = location.GetProjectPosition(XYZ.Zero);
+        double elevationMeters = position.Elevation * CrsTransformer.FeetToMetersFactor;
         double angleDegrees = Math.Atan2(basisX.Y, basisX.X) * (180d / Math.PI);
         return string.Format(
             CultureInfo.InvariantCulture,
-            "EW {0:0.###} m, NS {1:0.###} m, Elev {2:0.###} m, Angle {3:0.###}ﾂｰ",
+            "EW {0:0.###} m, NS {1:0.###} m, Elev {2:0.###} m, Angle {3:0.###}°",
             eastWestMeters,
             northSouthMeters,
             elevationMeters,

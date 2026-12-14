@@ -112,6 +112,85 @@ public sealed class VerticalCirculationTests
     }
 
     [Fact]
+    public void LevelsServed_AmbiguousCaseInsensitiveCollision_DoesNotSilentlyPickAFloor()
+    {
+        ElevatorStop[] colliding =
+        {
+            new("lv-1-upper", "1F", "1F", 0.0),
+            new("lv-1-lower", "1f", "1f", 0.5),
+            new("lv-2", "2FL", "2F", 4.0),
+            new("lv-3", "3FL", "3F", 8.0),
+        };
+        ElevatorCar[] shaft = { Car(1, 0, 0, 0.0, 2.6) };
+
+        // 5-arg overload separates unknown and ambiguous names and never silently picks lv-1-upper or lv-1-lower.
+        List<string> unknown = new();
+        List<string> ambiguous = new();
+        IReadOnlyList<string> stops = VerticalCirculation.ResolveLevelsServed(colliding, shaft, "1F, 2f, 9F", unknown, ambiguous);
+
+        Assert.Equal(new[] { "lv-2" }, stops);
+        Assert.Equal(new[] { "9F" }, unknown);
+        Assert.Equal(new[] { "1F" }, ambiguous);
+
+        // 4-arg overload also refuses to pick a colliding floor and surfaces it in unknownNames.
+        List<string> legacyUnknown = new();
+        IReadOnlyList<string> legacyStops = VerticalCirculation.ResolveLevelsServed(colliding, shaft, "1f, 2F, 3f", legacyUnknown);
+
+        Assert.Equal(new[] { "lv-2", "lv-3" }, legacyStops);
+        Assert.Equal(new[] { "1f" }, legacyUnknown);
+    }
+
+    [Fact]
+    public void LevelsServed_AmbiguousNameVsShortNameCollision_DoesNotSilentlyPickAFloor()
+    {
+        ElevatorStop[] colliding =
+        {
+            new("lv-north", "North 1F", "1F", 0.0),
+            new("lv-south", "1f", null, 3.0),
+            new("lv-2", "2FL", "2F", 6.0),
+        };
+        List<string> unknown = new();
+        List<string> ambiguous = new();
+
+        IReadOnlyList<string> stops = VerticalCirculation.ResolveLevelsServed(
+            colliding,
+            new[] { Car(1, 0, 0, 0.0, 2.6) },
+            "1F, 2F",
+            unknown,
+            ambiguous);
+
+        Assert.Equal(new[] { "lv-2" }, stops);
+        Assert.Empty(unknown);
+        Assert.Equal(new[] { "1F" }, ambiguous);
+        Assert.True(colliding[0].Answers(" 1f "));
+        Assert.False(colliding[0].Answers("   "));
+    }
+
+    [Fact]
+    public void LevelsServed_SameLevelAliasAndDuplicateStopEntries_ResolveUnambiguously()
+    {
+        ElevatorStop[] stops =
+        {
+            new("lv-1", " 1F ", "1f", 0.0),
+            new("lv-1", " 1F ", "1f", 0.0),
+            new("lv-2", "Second", "2F", 4.0),
+        };
+        List<string> unknown = new();
+        List<string> ambiguous = new();
+
+        IReadOnlyList<string> resolved = VerticalCirculation.ResolveLevelsServed(
+            stops,
+            new[] { Car(1, 0, 0, 0.0, 2.6) },
+            "1F, 2F",
+            unknown,
+            ambiguous);
+
+        Assert.Equal(new[] { "lv-1", "lv-2" }, resolved);
+        Assert.Empty(unknown);
+        Assert.Empty(ambiguous);
+    }
+
+    [Fact]
     public void Shafts_JoinObjectsInTheSamePlanSpot_AndKeepABankApart()
     {
         // A bank of two cars 1.8 m apart, each drawn on B1, 1F and 2F with up to 0.3 m of drawing offset,

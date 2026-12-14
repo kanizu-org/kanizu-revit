@@ -137,6 +137,9 @@ public static class VerticalImportLevelMatcher
             }
         }
 
+        // Pass 1a: exact GIS level_id matches (must run before name/ordinal across all levels).
+        Dictionary<int, VerticalImportTargetLevel> gisIdCandidates = new();
+        Dictionary<long, int> gisIdTargetCounts = new();
         for (int i = 0; i < kanizuLevels.Count; i++)
         {
             if (matched[i] != null)
@@ -144,31 +147,79 @@ public static class VerticalImportLevelMatcher
                 continue;
             }
 
-            VerticalCirculationLevel kl = kanizuLevels[i];
-            VerticalImportTargetLevel? byGisId = FindByGisLevelId(kl, targetLevels, claimedTargetIds);
+            VerticalImportTargetLevel? byGisId = FindByGisLevelId(kanizuLevels[i], targetLevels, claimedTargetIds);
             if (byGisId != null)
             {
-                matched[i] = byGisId;
-                kinds[i] = VerticalLevelMatchKind.GisLevelId;
-                claimedTargetIds.Add(byGisId.ElementId);
+                gisIdCandidates[i] = byGisId;
+                gisIdTargetCounts[byGisId.ElementId] = gisIdTargetCounts.TryGetValue(byGisId.ElementId, out int c) ? c + 1 : 1;
+            }
+        }
+
+        foreach (KeyValuePair<int, VerticalImportTargetLevel> candidate in gisIdCandidates)
+        {
+            if (gisIdTargetCounts[candidate.Value.ElementId] == 1)
+            {
+                matched[candidate.Key] = candidate.Value;
+                kinds[candidate.Key] = VerticalLevelMatchKind.GisLevelId;
+                claimedTargetIds.Add(candidate.Value.ElementId);
+            }
+        }
+
+        // Pass 1b: unique case-insensitive normalized name / short_name matches.
+        // Both 1-to-many (multiple targets) and many-to-1 (multiple unmatched Kanizu levels hitting one target)
+        // are treated as ambiguous so collisions never silently pick a floor.
+        Dictionary<int, VerticalImportTargetLevel> nameCandidates = new();
+        Dictionary<long, int> nameTargetCounts = new();
+        for (int i = 0; i < kanizuLevels.Count; i++)
+        {
+            if (matched[i] != null)
+            {
                 continue;
             }
 
-            VerticalImportTargetLevel? byName = FindByNormalizedName(kl, targetLevels, claimedTargetIds);
+            VerticalImportTargetLevel? byName = FindByNormalizedName(kanizuLevels[i], targetLevels, claimedTargetIds);
             if (byName != null)
             {
-                matched[i] = byName;
-                kinds[i] = VerticalLevelMatchKind.NormalizedName;
-                claimedTargetIds.Add(byName.ElementId);
+                nameCandidates[i] = byName;
+                nameTargetCounts[byName.ElementId] = nameTargetCounts.TryGetValue(byName.ElementId, out int c) ? c + 1 : 1;
+            }
+        }
+
+        foreach (KeyValuePair<int, VerticalImportTargetLevel> candidate in nameCandidates)
+        {
+            if (nameTargetCounts[candidate.Value.ElementId] == 1)
+            {
+                matched[candidate.Key] = candidate.Value;
+                kinds[candidate.Key] = VerticalLevelMatchKind.NormalizedName;
+                claimedTargetIds.Add(candidate.Value.ElementId);
+            }
+        }
+
+        // Pass 1c: unique ordinal matches.
+        Dictionary<int, VerticalImportTargetLevel> ordinalCandidates = new();
+        Dictionary<long, int> ordinalTargetCounts = new();
+        for (int i = 0; i < kanizuLevels.Count; i++)
+        {
+            if (matched[i] != null)
+            {
                 continue;
             }
 
-            VerticalImportTargetLevel? byOrdinal = FindByUniqueOrdinal(kl, targetLevels, claimedTargetIds);
+            VerticalImportTargetLevel? byOrdinal = FindByUniqueOrdinal(kanizuLevels[i], targetLevels, claimedTargetIds);
             if (byOrdinal != null)
             {
-                matched[i] = byOrdinal;
-                kinds[i] = VerticalLevelMatchKind.Ordinal;
-                claimedTargetIds.Add(byOrdinal.ElementId);
+                ordinalCandidates[i] = byOrdinal;
+                ordinalTargetCounts[byOrdinal.ElementId] = ordinalTargetCounts.TryGetValue(byOrdinal.ElementId, out int c) ? c + 1 : 1;
+            }
+        }
+
+        foreach (KeyValuePair<int, VerticalImportTargetLevel> candidate in ordinalCandidates)
+        {
+            if (ordinalTargetCounts[candidate.Value.ElementId] == 1)
+            {
+                matched[candidate.Key] = candidate.Value;
+                kinds[candidate.Key] = VerticalLevelMatchKind.Ordinal;
+                claimedTargetIds.Add(candidate.Value.ElementId);
             }
         }
 
@@ -246,6 +297,11 @@ public static class VerticalImportLevelMatcher
         if (exact.Count == 1)
         {
             return exact[0];
+        }
+
+        if (exact.Count > 1)
+        {
+            return null;
         }
 
         if (!string.Equals(stripped, kl.LevelId, StringComparison.OrdinalIgnoreCase))

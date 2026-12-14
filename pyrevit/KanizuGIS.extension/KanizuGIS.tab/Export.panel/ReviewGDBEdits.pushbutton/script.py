@@ -42,9 +42,10 @@ if model and drift_file.model and drift_file.model != model:
                        % (drift_file.model, model), yes=True, no=True):
         script.exit()
 
+host_key = revit_io.host_model_key(doc, info)
 changes, problems = drift.plan(
     drift_file, lambda unique_id, name, binding: revit_io.drift_current_value(doc, unique_id, name, binding),
-    standard)
+    standard, host_model=host_key)
 
 output.print_md(u"## Review GDB edits / GDB の編集を確認")
 output.print_md(u"From %s (applied version %s)." % (path, drift_file.applied_version or u"unknown"))

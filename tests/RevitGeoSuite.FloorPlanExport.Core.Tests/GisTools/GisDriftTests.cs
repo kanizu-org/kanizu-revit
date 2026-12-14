@@ -417,25 +417,63 @@ public sealed class GisDriftTests
     }
 
     [Fact]
-    public void SplitFeatureWithMultipleGdbValuesKeepsEveryConflictRowForKeepEntries()
+    public void DifferingWritesToOnePhysicalParameterAreRefusedOrderIndependentlyAndPreserveConflicts()
     {
-        JObject firstPiece = Entry("category", "walkway", revit: "retail", conflict: false, uniqueId: "u-2");
-        JObject secondPiece = Entry("category", "office", revit: "retail", conflict: true, uniqueId: "u-2");
+        JObject north = Entry("name", "North", revit: "Old", conflict: false, uniqueId: "u-stair:ms101");
+        JObject south = Entry("name", "South", revit: "Old", conflict: true, uniqueId: "u-stair:ms202");
         var model = Model(new Dictionary<(string, string, string), string>
         {
-            [("u-2", "category", "instance")] = "retail",
+            [("u-stair", "name", "instance")] = "Old",
         });
 
-        GisDriftFile file = GisDrift.Parse(Text(new[] { firstPiece, secondPiece }));
-        var (planned, problems) = GisDrift.Plan(file, model, Standard);
+        var (fwdChanges, fwdProblems) = GisDrift.Plan(GisDrift.Parse(Text(new[] { north, south })), model, Standard);
+        var (revChanges, revProblems) = GisDrift.Plan(GisDrift.Parse(Text(new[] { south, north })), model, Standard);
 
-        Assert.Empty(problems);
-        GisDriftChange collapsed = Assert.Single(planned);
+        Assert.Empty(fwdChanges);
+        Assert.Empty(revChanges);
+        string fwdProblem = Assert.Single(fwdProblems);
+        string revProblem = Assert.Single(revProblems);
+        Assert.Equal(fwdProblem, revProblem);
+        Assert.Contains("North", fwdProblem);
+        Assert.Contains("South", fwdProblem);
+        Assert.Contains("also changed in Revit", fwdProblem);
+        Assert.Contains("Nothing is written here.", fwdProblem);
+
+        // Even if live Revit already holds one of the differing values, refuse instead of ping-ponging.
+        var alreadyNorth = Model(new Dictionary<(string, string, string), string>
+        {
+            [("u-stair", "name", "instance")] = "North",
+        });
+        var (ppChanges, ppProblems) = GisDrift.Plan(GisDrift.Parse(Text(new[] { north, south })), alreadyNorth, Standard);
+        Assert.Empty(ppChanges);
+        Assert.Single(ppProblems);
+    }
+
+    [Fact]
+    public void SameValueDuplicatesCollapseOrderIndependentlyAndKeepEveryRowForKeepEntries()
+    {
+        JObject firstStorey = Entry("name", "North", revit: "Old", conflict: false, uniqueId: "u-stair:ms101");
+        JObject secondStorey = Entry("name", " North ", revit: "Old", conflict: true, uniqueId: "u-stair:ms202");
+        var model = Model(new Dictionary<(string, string, string), string>
+        {
+            [("u-stair", "name", "instance")] = "Old",
+        });
+
+        var (fwdPlanned, fwdProblems) = GisDrift.Plan(GisDrift.Parse(Text(new[] { firstStorey, secondStorey })), model, Standard);
+        var (revPlanned, revProblems) = GisDrift.Plan(GisDrift.Parse(Text(new[] { secondStorey, firstStorey })), model, Standard);
+
+        Assert.Empty(fwdProblems);
+        Assert.Empty(revProblems);
+        GisDriftChange collapsed = Assert.Single(fwdPlanned);
+        GisDriftChange reversed = Assert.Single(revPlanned);
+        Assert.Equal("u-stair", collapsed.UniqueId);
+        Assert.Equal("North", collapsed.NewValue);
         Assert.True(collapsed.Conflict);
-        Assert.Equal("walkway", collapsed.NewValue);
-        Assert.Equal(new[] { "walkway", "office" }, collapsed.Rows.Select(row => row.Gdb));
+        Assert.True(reversed.Conflict);
+        Assert.Equal("North", reversed.NewValue);
+        Assert.Equal(2, collapsed.Rows.Count);
 
-        var (accepted, skipped) = GisDrift.Accept(planned, new[]
+        var (accepted, skipped) = GisDrift.Accept(fwdPlanned, new[]
         {
             (collapsed.UniqueId, collapsed.Parameter, collapsed.Binding, collapsed.OldValue, collapsed.NewValue, collapsed.Label()),
         });
@@ -449,10 +487,33 @@ public sealed class GisDriftTests
         Assert.Equal(
             new[]
             {
-                new GisKeepEntry("model|u-2|0", "unit", "category", "retail", "walkway", "2026-11-21T09:30:00Z"),
-                new GisKeepEntry("model|u-2|0", "unit", "category", "retail", "office", "2026-11-21T09:30:00Z"),
+                new GisKeepEntry("model|u-stair:ms101|0", "unit", "name", "Old", "North", "2026-11-21T09:30:00Z"),
+                new GisKeepEntry("model|u-stair:ms202|0", "unit", "name", "Old", " North ", "2026-11-21T09:30:00Z"),
             },
             entries);
+    }
+
+    [Fact]
+    public void SplitFeatureWithMultipleGdbValuesIsRefusedAsDifferingWriteInsteadOfPickingByOrder()
+    {
+        JObject firstPiece = Entry("category", "walkway", revit: "retail", conflict: false, uniqueId: "u-2");
+        JObject secondPiece = Entry("category", "office", revit: "retail", conflict: true, uniqueId: "u-2");
+        var model = Model(new Dictionary<(string, string, string), string>
+        {
+            [("u-2", "category", "instance")] = "retail",
+        });
+
+        var (fwdPlanned, fwdProblems) = GisDrift.Plan(GisDrift.Parse(Text(new[] { firstPiece, secondPiece })), model, Standard);
+        var (revPlanned, revProblems) = GisDrift.Plan(GisDrift.Parse(Text(new[] { secondPiece, firstPiece })), model, Standard);
+
+        Assert.Empty(fwdPlanned);
+        Assert.Empty(revPlanned);
+        string fwdProblem = Assert.Single(fwdProblems);
+        string revProblem = Assert.Single(revProblems);
+        Assert.Equal(fwdProblem, revProblem);
+        Assert.Contains("walkway", fwdProblem);
+        Assert.Contains("office", fwdProblem);
+        Assert.Contains("also changed in Revit", fwdProblem);
     }
 
     [Fact]
@@ -544,5 +605,90 @@ public sealed class GisDriftTests
         string reason = Assert.Single(skipped);
         Assert.Contains("u-dir-edit", reason);
         Assert.Contains("Revit changed since the last export", reason);
+    }
+
+    public static IEnumerable<object[]> MalformedDriftDocuments() => new[]
+    {
+        new object[] { "trailing content after object", "{\"schema\":\"kanizu.gis-drift\",\"version\":1,\"rows\":[]} trailing" },
+        new object[] { "trailing second json value", "{\"schema\":\"kanizu.gis-drift\",\"version\":1,\"rows\":[]} {}" },
+        new object[] { "root array", "[]" },
+        new object[] { "version boolean true", "{\"schema\":\"kanizu.gis-drift\",\"version\":true,\"rows\":[]}" },
+        new object[] { "version string", "{\"schema\":\"kanizu.gis-drift\",\"version\":\"1\",\"rows\":[]}" },
+        new object[] { "version fractional", "{\"schema\":\"kanizu.gis-drift\",\"version\":1.5,\"rows\":[]}" },
+        new object[] { "model null", "{\"schema\":\"kanizu.gis-drift\",\"version\":1,\"model\":null}" },
+        new object[] { "model integer", "{\"schema\":\"kanizu.gis-drift\",\"version\":1,\"model\":123}" },
+        new object[] { "appliedVersion null", "{\"schema\":\"kanizu.gis-drift\",\"version\":1,\"appliedVersion\":null}" },
+        new object[] { "appliedVersion object", "{\"schema\":\"kanizu.gis-drift\",\"version\":1,\"appliedVersion\":{}}" },
+        new object[] { "rows string", "{\"schema\":\"kanizu.gis-drift\",\"version\":1,\"rows\":\"bad\"}" },
+        new object[] { "rows object", "{\"schema\":\"kanizu.gis-drift\",\"version\":1,\"rows\":{}}" },
+        new object[] { "rows null", "{\"schema\":\"kanizu.gis-drift\",\"version\":1,\"rows\":null}" },
+        new object[] { "rows contains scalar", "{\"schema\":\"kanizu.gis-drift\",\"version\":1,\"rows\":[123]}" },
+        new object[] { "rows contains null", "{\"schema\":\"kanizu.gis-drift\",\"version\":1,\"rows\":[null]}" },
+        new object[] { "row revitKey integer", "{\"schema\":\"kanizu.gis-drift\",\"version\":1,\"rows\":[{\"revitKey\":123}]}" },
+        new object[] { "row layer null", "{\"schema\":\"kanizu.gis-drift\",\"version\":1,\"rows\":[{\"layer\":null}]}" },
+        new object[] { "row gdb integer", "{\"schema\":\"kanizu.gis-drift\",\"version\":1,\"rows\":[{\"gdb\":42}]}" },
+        new object[] { "row revit boolean", "{\"schema\":\"kanizu.gis-drift\",\"version\":1,\"rows\":[{\"revit\":true}]}" },
+        new object[] { "row conflict string", "{\"schema\":\"kanizu.gis-drift\",\"version\":1,\"rows\":[{\"conflict\":\"true\"}]}" },
+        new object[] { "row conflict integer", "{\"schema\":\"kanizu.gis-drift\",\"version\":1,\"rows\":[{\"conflict\":1}]}" },
+        new object[] { "row conflict null", "{\"schema\":\"kanizu.gis-drift\",\"version\":1,\"rows\":[{\"conflict\":null}]}" },
+        new object[] { "shapes string", "{\"schema\":\"kanizu.gis-drift\",\"version\":1,\"shapes\":\"bad\"}" },
+        new object[] { "shapes null", "{\"schema\":\"kanizu.gis-drift\",\"version\":1,\"shapes\":null}" },
+        new object[] { "shapes contains scalar", "{\"schema\":\"kanizu.gis-drift\",\"version\":1,\"shapes\":[\"bad\"]}" },
+        new object[] { "shape keeps string", "{\"schema\":\"kanizu.gis-drift\",\"version\":1,\"shapes\":[{\"edit\":\"split\",\"keeps\":\"yes\"}]}" },
+        new object[] { "shape edit null", "{\"schema\":\"kanizu.gis-drift\",\"version\":1,\"shapes\":[{\"edit\":null}]}" },
+        new object[] { "shape gdbName integer", "{\"schema\":\"kanizu.gis-drift\",\"version\":1,\"shapes\":[{\"edit\":\"split\",\"gdbName\":123}]}" },
+        new object[] { "shape outline string", "{\"schema\":\"kanizu.gis-drift\",\"version\":1,\"shapes\":[{\"edit\":\"reshaped\",\"outline\":\"bad\"}]}" },
+        new object[] { "shape outline unsupported geometry type", "{\"schema\":\"kanizu.gis-drift\",\"version\":1,\"shapes\":[{\"edit\":\"reshaped\",\"outline\":{\"type\":\"Point\",\"coordinates\":[0,0]}}]}" },
+        new object[] { "shape outline boolean coordinate", "{\"schema\":\"kanizu.gis-drift\",\"version\":1,\"shapes\":[{\"edit\":\"reshaped\",\"outline\":{\"type\":\"Polygon\",\"coordinates\":[[[true,0],[1,0],[1,1],[0,0]]]}}]}" },
+        new object[] { "shape outline short point", "{\"schema\":\"kanizu.gis-drift\",\"version\":1,\"shapes\":[{\"edit\":\"reshaped\",\"outline\":{\"type\":\"Polygon\",\"coordinates\":[[[0]]]}}]}" },
+        new object[] { "epsg string", "{\"schema\":\"kanizu.gis-drift\",\"version\":1,\"epsg\":\"6677\"}" },
+        new object[] { "epsg negative", "{\"schema\":\"kanizu.gis-drift\",\"version\":1,\"epsg\":-1}" },
+        new object[] { "epsg float", "{\"schema\":\"kanizu.gis-drift\",\"version\":1,\"epsg\":6677.5}" },
+        new object[] { "epsg overflow", "{\"schema\":\"kanizu.gis-drift\",\"version\":1,\"epsg\":9999999999999}" },
+        new object[] { "notPlaced not array", "{\"schema\":\"kanizu.gis-drift\",\"version\":1,\"notPlaced\":\"m|u|0\"}" },
+        new object[] { "notPlaced non-string element", "{\"schema\":\"kanizu.gis-drift\",\"version\":1,\"notPlaced\":[123]}" },
+        new object[] { "gdbs not array", "{\"schema\":\"kanizu.gis-drift\",\"version\":1,\"gdbs\":{}}" },
+        new object[] { "notPlacedStops non-object element", "{\"schema\":\"kanizu.gis-drift\",\"version\":1,\"notPlacedStops\":[123]}" },
+        new object[] { "notPlacedStops non-string field", "{\"schema\":\"kanizu.gis-drift\",\"version\":1,\"notPlacedStops\":[{\"revitKey\":123}]}" },
+    };
+
+    [Theory]
+    [MemberData(nameof(MalformedDriftDocuments))]
+    public void FailsClosedOnMalformedDriftDocuments(string caseName, string json)
+    {
+        FormatException ex = Assert.Throws<FormatException>(() => GisDrift.Parse(json));
+        Assert.False(string.IsNullOrWhiteSpace(caseName));
+        Assert.False(string.IsNullOrWhiteSpace(ex.Message));
+    }
+
+    [Fact]
+    public void AcceptsWellFormedMinimalAndNullableDriftDocuments()
+    {
+        const string json = """
+        {
+          "schema": "kanizu.gis-drift",
+          "version": 1,
+          "epsg": null,
+          "notPlaced": ["m|x|0"],
+          "notPlacedStops": [{ "revitKey": "m|x|0", "layer": "unit", "levelId": "L1" }],
+          "gdbs": ["station.gdb"],
+          "futureOptionalField": { "nested": [1, 2, 3] },
+          "rows": [
+            { "revitKey": "m|u-1|0", "layer": "unit", "field": "name", "revit": null, "gdb": null, "base": null, "gdbCategory": null, "gdbRestriction": null, "levelId": "L1" }
+          ],
+          "shapes": [
+            { "edit": "deleted", "revitKey": "m|u-2|0", "layer": "unit", "outline": null, "gdbName": null, "gdbAltName": null, "gdbCategory": null, "gdbRestriction": null }
+          ]
+        }
+        """;
+
+        GisDriftFile parsed = GisDrift.Parse(json);
+
+        Assert.Equal("", parsed.Model);
+        Assert.Equal("", parsed.AppliedVersion);
+        Assert.Equal(0, parsed.Epsg);
+        Assert.Single(parsed.Rows);
+        Assert.Single(parsed.Shapes);
+        Assert.Empty(parsed.Shapes[0].Outline);
     }
 }

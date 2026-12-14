@@ -83,4 +83,65 @@ public sealed class VerticalImportLevelMatcherTests
         Assert.Equal(202, matches[1].TargetLevel!.ElementId);
         Assert.InRange(matches[1].ElevationDeltaMeters, -0.1, 0.1);
     }
+
+    [Fact]
+    public void MatchLevels_AmbiguousCaseInsensitiveTargetCollision_DoesNotSilentlyPickAFloor()
+    {
+        VerticalCirculationLevel[] kanizuLevels =
+        {
+            new("k-hall", "main", 0, "Hall", 0.0, 10.0, "set"),
+        };
+        VerticalImportTargetLevel[] targets =
+        {
+            new(301, "uid-301", "Hall", 5.0, gisLevelId: null, shortName: null, ordinal: null),
+            new(302, "uid-302", "hall", 9.0, gisLevelId: null, shortName: null, ordinal: null),
+        };
+
+        IReadOnlyList<VerticalImportLevelMatch> matches = VerticalImportLevelMatcher.MatchLevels(kanizuLevels, targets);
+
+        Assert.Equal(VerticalLevelMatchKind.Unmatched, matches[0].MatchKind);
+        Assert.Null(matches[0].TargetLevel);
+    }
+
+    [Fact]
+    public void MatchLevels_AmbiguousCaseInsensitiveKanizuCollision_DoesNotSilentlyPickAFloor()
+    {
+        VerticalCirculationLevel[] kanizuLevels =
+        {
+            new("k-upper", "main", 0, "Hall", 0.0, 10.0, "set"),
+            new("k-lower", "main", 1, "hall", 10.0, 20.0, "set"),
+        };
+        VerticalImportTargetLevel[] targets =
+        {
+            new(401, "uid-401", "HALL", 5.0, gisLevelId: null, shortName: null, ordinal: null),
+        };
+
+        IReadOnlyList<VerticalImportLevelMatch> matches = VerticalImportLevelMatcher.MatchLevels(kanizuLevels, targets);
+
+        Assert.All(matches, m =>
+        {
+            Assert.Equal(VerticalLevelMatchKind.Unmatched, m.MatchKind);
+            Assert.Null(m.TargetLevel);
+        });
+    }
+
+    [Fact]
+    public void MatchLevels_GisLevelIdPriorityRunsBeforeNormalizedNameAcrossAllLevels()
+    {
+        VerticalCirculationLevel[] kanizuLevels =
+        {
+            new("k-name-only", "main", 0, "1F", 0.0, 10.0, "set"),
+            new("k-explicit-id", "main", 1, "Ground", 4.0, 14.0, "set"),
+        };
+        VerticalImportTargetLevel[] targets =
+        {
+            new(501, "uid-501", "1F", 4.0, gisLevelId: "k-explicit-id", shortName: "1F", ordinal: 1),
+        };
+
+        IReadOnlyList<VerticalImportLevelMatch> matches = VerticalImportLevelMatcher.MatchLevels(kanizuLevels, targets);
+
+        Assert.Equal(VerticalLevelMatchKind.Unmatched, matches[0].MatchKind);
+        Assert.Equal(VerticalLevelMatchKind.GisLevelId, matches[1].MatchKind);
+        Assert.Equal(501, matches[1].TargetLevel!.ElementId);
+    }
 }
