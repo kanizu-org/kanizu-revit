@@ -1390,62 +1390,8 @@ internal static class KanizuHandoverV2Executor
         IReadOnlyList<LocalPoint3DFeet> ring = transform.ToLocalRing(shaft.Ring, baseLevel.ProjectElevation);
         double heightFeet = shaft.HeightMeters * MetersToFeet;
 
-        double minX = ring.Min(p => p.XFeet);
-        double maxX = ring.Max(p => p.XFeet);
-        double minY = ring.Min(p => p.YFeet);
-        double maxY = ring.Max(p => p.YFeet);
-        double cx = (minX + maxX) * 0.5d;
-        double cy = (minY + maxY) * 0.5d;
-        double widthFeet = Math.Max(0.5d, maxX - minX);
-        double depthFeet = Math.Max(0.5d, maxY - minY);
-
-        FamilySymbol? symbol = FindFamilySymbol(doc, VerticalImportPlanOptions.DefaultElevatorFamilyName);
-        if (symbol is not null)
-        {
-            using SubTransaction sub = new(doc);
-            if (sub.Start() == TransactionStatus.Started)
-            {
-                try
-                {
-                    if (!symbol.IsActive)
-                    {
-                        symbol.Activate();
-                        doc.Regenerate();
-                    }
-
-                    XYZ origin = new(cx, cy, baseLevel.ProjectElevation);
-                    FamilyInstance inst = doc.Create.NewFamilyInstance(origin, symbol, baseLevel, StructuralType.NonStructural);
-
-                    Vec2D? facing = transform.TryFacingTokenToLocalUnit(shaft.DoorFacing);
-                    if (facing.HasValue)
-                    {
-                        double rot = VerticalImportCoordinateProjector.ComputeFamilyRotationRadiansForLocalY(facing.Value);
-                        if (Math.Abs(rot) > 1e-9d)
-                        {
-                            ElementTransformUtils.RotateElement(doc, inst.Id, Line.CreateBound(origin, origin + XYZ.BasisZ), rot);
-                        }
-                    }
-
-                    TrySetNamedDoubleParam(inst, "Width", widthFeet);
-                    TrySetNamedDoubleParam(inst, "Depth", depthFeet);
-                    TrySetNamedDoubleParam(inst, "Height", heightFeet);
-                    StampSyncMetadata(inst, ownerAppId, shaft.SyncKey, shaft.Id);
-                    if (sub.Commit() == TransactionStatus.Committed)
-                    {
-                        return (inst, "NativeElevatorFamily", string.Empty);
-                    }
-                }
-                catch
-                {
-                    if (sub.GetStatus() == TransactionStatus.Started)
-                    {
-                        sub.RollBack();
-                    }
-                }
-            }
-        }
-
-        // Extrude exact shaft ring prism when KNZ_CIRC_Elevator family is not loaded.
+        // The kit elevator is a fixed car, while this record describes a multi-storey
+        // enclosure. Preserve the surveyed footprint and height even when the car is loaded.
         CurveLoop? loop = TryBuildHorizontalCurveLoop(ring, baseLevel.ProjectElevation, shortCurveTol);
         if (loop is null)
         {
@@ -2124,9 +2070,6 @@ internal static class KanizuHandoverV2Executor
         return pts;
     }
 
-    private static FamilySymbol? FindFamilySymbol(Document doc, string familyName) =>
-        FindFamilySymbols(doc, familyName).FirstOrDefault();
-
     private static IEnumerable<FamilySymbol> FindFamilySymbols(Document doc, string familyName)
     {
         if (string.IsNullOrWhiteSpace(familyName))
@@ -2174,24 +2117,6 @@ internal static class KanizuHandoverV2Executor
         if (p is not null && !p.IsReadOnly && p.StorageType == StorageType.Double)
         {
             p.Set(valueFeet);
-        }
-    }
-
-    private static void TrySetNamedDoubleParam(Element elem, string paramName, double value)
-    {
-        Parameter? p = elem.LookupParameter(paramName);
-        if (p is null || p.IsReadOnly)
-        {
-            return;
-        }
-
-        if (p.StorageType == StorageType.Double)
-        {
-            p.Set(value);
-        }
-        else if (p.StorageType == StorageType.Integer)
-        {
-            p.Set((int)Math.Round(value));
         }
     }
 
