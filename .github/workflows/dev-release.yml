@@ -1,0 +1,363 @@
+name: Dev Release
+
+# Automatically publishes unsigned rolling `dev-latest` pre-releases on push to `main`
+# (and supports manual workflow_dispatch).
+#
+# Safety guarantees:
+# - Never touches signing secrets or minisign keys, and uploads no `.minisig` files.
+# - Always publishes with `--prerelease` and `--latest=false`, so GitHub's `/releases/latest`
+#   endpoint (used by `RevitGeoSuite.Core.Updates.LatestRelease`) never serves `dev-latest`.
+# - Omits `-p:KanizuVersion` during .NET builds so `BuildStamp.ReleaseVersion` remains null
+#   and installed dev builds never auto-check for updates on their own.
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-dev-installer-2024:
+    runs-on: windows-latest
+    concurrency:
+      group: dev-release-build-2024
+      cancel-in-progress: true
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: src/RevitGeoSuite.SharedUI.Web/package-lock.json
+
+      - name: Provision Revit 2024 API
+        shell: pwsh
+        run: |
+          $package = Join-Path $env:RUNNER_TEMP 'revit-api.zip'
+          $apiDir = Join-Path $env:RUNNER_TEMP 'revit-api'
+          Invoke-WebRequest -Uri 'https://api.nuget.org/v3-flatcontainer/revit_api_x64/2024.0.2/revit_api_x64.2024.0.2.nupkg' -OutFile $package
+          if ((Get-FileHash $package -Algorithm SHA256).Hash -ne '0065A7C8AD8B51011FDA19ECDBE299AAB9CAC0E1F2AAB62F91C4D45FADD5D65B') {
+            throw 'Revit API package checksum mismatch.'
+          }
+          Expand-Archive -Path $package -DestinationPath $apiDir -Force
+          $revitApiDir = Join-Path $apiDir 'lib\NET480'
+          "RevitInstallDir=$revitApiDir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "RevitApiDir=$revitApiDir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Restore .NET dependencies
+        run: dotnet restore RevitGeoSuite.AddIn.slnf -p:RevitYear=2024
+
+      - name: Build web assets
+        working-directory: src/RevitGeoSuite.SharedUI.Web
+        run: |
+          npm ci
+          npm run build
+
+      - name: Run web tests
+        working-directory: src/RevitGeoSuite.SharedUI.Web
+        run: npm test
+
+      - name: Build .NET add-in (Revit 2024, unsigned dev)
+        run: dotnet build RevitGeoSuite.AddIn.slnf --no-restore --configuration Release -p:RevitYear=2024
+
+      - name: Run .NET tests (Revit 2024)
+        run: dotnet test RevitGeoSuite.AddIn.slnf --no-build --configuration Release -p:RevitYear=2024
+
+      - name: Ensure Inno Setup 6
+        shell: pwsh
+        run: |
+          $candidates = @(
+            (Join-Path $env:ProgramFiles 'Inno Setup 6\ISCC.exe'),
+            (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe')
+          )
+          if (-not ($candidates | Where-Object { Test-Path -LiteralPath $_ })) {
+            choco install innosetup -y --no-progress
+          }
+
+      - name: Build Revit 2024 unsigned dev installer EXE
+        shell: pwsh
+        run: |
+          $shortSha = $env:GITHUB_SHA.Substring(0, 7)
+          $devVersion = "0.1.0-dev.$shortSha"
+          pwsh ./install/build-installer.ps1 -RevitYear 2024 -Version $devVersion
+          $built = "install/output/KanizuRevit-Setup-2024-$devVersion.exe"
+          $stable = "install/output/KanizuRevit-Setup-2024-dev.exe"
+          Move-Item -LiteralPath $built -Destination $stable -Force
+
+      - name: Record the installer hash
+        shell: pwsh
+        run: |
+          $file = 'install/output/KanizuRevit-Setup-2024-dev.exe'
+          $hash = (Get-FileHash $file -Algorithm SHA256).Hash.ToLowerInvariant()
+          "| ``$(Split-Path $file -Leaf)`` | ``$env:GITHUB_SHA`` | ``$hash`` |" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+
+      - name: Upload Revit 2024 dev installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: dev-installer-2024-${{ github.sha }}
+          path: install/output/KanizuRevit-Setup-2024-dev.exe
+          if-no-files-found: error
+
+  build-dev-installer-2027:
+    runs-on: windows-latest
+    concurrency:
+      group: dev-release-build-2027
+      cancel-in-progress: true
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: src/RevitGeoSuite.SharedUI.Web/package-lock.json
+
+      - name: Provision Revit 2027 API
+        shell: pwsh
+        run: |
+          $apiDir = Join-Path $env:RUNNER_TEMP 'revit-api'
+          $packages = @(
+            @{ Id = 'nice3point.revit.api.revitapi'; Sha256 = 'DCB7815656DBA80ADF69C83D73119F9BA00A45BBE5B4BAE2B2E260D99EED9255' },
+            @{ Id = 'nice3point.revit.api.revitapiui'; Sha256 = 'C280AC2BF65ADDFFC85503799BFAA7F5621611BCC93626BF08811D0B9F88119B' }
+          )
+          foreach ($p in $packages) {
+            $package = Join-Path $env:RUNNER_TEMP "$($p.Id).zip"
+            Invoke-WebRequest -Uri "https://api.nuget.org/v3-flatcontainer/$($p.Id)/2027.4.0/$($p.Id).2027.4.0.nupkg" -OutFile $package
+            if ((Get-FileHash $package -Algorithm SHA256).Hash -ne $p.Sha256) {
+              throw "$($p.Id) package checksum mismatch."
+            }
+            Expand-Archive -Path $package -DestinationPath $apiDir -Force
+          }
+          $revitApiDir = Join-Path $apiDir 'ref\net10.0-windows7.0'
+          "RevitInstallDir=$revitApiDir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "RevitApiDir=$revitApiDir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Restore .NET dependencies
+        run: dotnet restore RevitGeoSuite.AddIn.slnf -p:RevitYear=2027
+
+      - name: Build web assets
+        working-directory: src/RevitGeoSuite.SharedUI.Web
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build .NET add-in (Revit 2027, unsigned dev)
+        run: dotnet build RevitGeoSuite.AddIn.slnf --no-restore --configuration Release -p:RevitYear=2027
+
+      - name: Run .NET tests (Revit 2027)
+        run: dotnet test RevitGeoSuite.AddIn.slnf --no-build --configuration Release -p:RevitYear=2027
+
+      - name: Ensure Inno Setup 6
+        shell: pwsh
+        run: |
+          $candidates = @(
+            (Join-Path $env:ProgramFiles 'Inno Setup 6\ISCC.exe'),
+            (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe')
+          )
+          if (-not ($candidates | Where-Object { Test-Path -LiteralPath $_ })) {
+            choco install innosetup -y --no-progress
+          }
+
+      - name: Build Revit 2027 unsigned dev installer EXE
+        shell: pwsh
+        run: |
+          $shortSha = $env:GITHUB_SHA.Substring(0, 7)
+          $devVersion = "0.1.0-dev.$shortSha"
+          pwsh ./install/build-installer.ps1 -RevitYear 2027 -Version $devVersion
+          $built = "install/output/KanizuRevit-Setup-2027-$devVersion.exe"
+          $stable = "install/output/KanizuRevit-Setup-2027-dev.exe"
+          Move-Item -LiteralPath $built -Destination $stable -Force
+
+      - name: Record the installer hash
+        shell: pwsh
+        run: |
+          $file = 'install/output/KanizuRevit-Setup-2027-dev.exe'
+          $hash = (Get-FileHash $file -Algorithm SHA256).Hash.ToLowerInvariant()
+          "| ``$(Split-Path $file -Leaf)`` | ``$env:GITHUB_SHA`` | ``$hash`` |" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+
+      - name: Upload Revit 2027 dev installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: dev-installer-2027-${{ github.sha }}
+          path: install/output/KanizuRevit-Setup-2027-dev.exe
+          if-no-files-found: error
+
+  publish-dev-release:
+    if: github.ref == 'refs/heads/main'
+    needs:
+      - build-dev-installer-2024
+      - build-dev-installer-2027
+    runs-on: ubuntu-latest
+    concurrency:
+      group: dev-release-publish
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    env:
+      TAG: dev-latest
+
+    steps:
+      - name: Checkout commit metadata
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Download dev installers
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Validate installers and generate SHA-256 checksums
+        run: |
+          expected=$(printf '%s\n' "KanizuRevit-Setup-2024-dev.exe" "KanizuRevit-Setup-2027-dev.exe")
+          actual=$(find release-assets -type f -printf '%f\n' | sort)
+          if [[ "$actual" != "$expected" ]]; then
+            echo "::error::Expected exactly these dev installers:"$'\n'"$expected"$'\n'"Found:"$'\n'"$actual"
+            exit 1
+          fi
+          for f in release-assets/*.exe; do
+            if [[ ! -s "$f" || "$(head -c 2 "$f")" != MZ ]]; then
+              echo "::error::$(basename "$f") is not a Windows executable."
+              exit 1
+            fi
+          done
+          (
+            cd release-assets
+            for f in *.exe; do
+              sha256sum "$f" > "$f.sha256"
+            done
+          )
+
+      - name: Publish or update rolling dev-latest pre-release
+        id: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          commit_subject="$(git show -s --format=%s "$GITHUB_SHA")"
+          built_at_utc="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+          run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+
+          {
+            printf '%s\n' '> **Unsigned development pre-release.** Built automatically from `main` for testing and development.'
+            printf '%s\n' '> These installers are **unsigned** (no `.minisig` signatures) and published as a rolling pre-release (`--prerelease`, not `Latest`), so installed Kanizu Revit add-ins will **never** auto-update to it.'
+            printf '\n'
+            printf -- '- **Commit:** `%s`\n' "$GITHUB_SHA"
+            printf -- '- **Subject:** %s\n' "$commit_subject"
+            printf -- '- **Built (UTC):** `%s`\n' "$built_at_utc"
+            printf -- '- **Workflow run:** %s\n' "$run_url"
+            printf '\n'
+            printf '%s\n' '## Unsigned Installers'
+            printf '\n'
+            printf '%s\n' 'Each installer requires administrator rights and cleanly replaces any previous RevitGeoSuite / Kanizu Revit install for that Revit year. Dev builds omit `KanizuReleaseVersion` and do not check for updates automatically.'
+            printf '\n'
+            printf '%s\n' '| File | SHA-256 |'
+            printf '%s\n' '| --- | --- |'
+            for f in release-assets/*.exe; do
+              printf '| `%s` | `%s` |\n' "$(basename "$f")" "$(sha256sum "$f" | awk '{print $1}')"
+            done
+          } > notes.md
+
+          main_head=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/main" --jq .object.sha)
+          if [[ "$main_head" != "$GITHUB_SHA" ]]; then
+            echo "Skipping publish: main moved to $main_head (built $GITHUB_SHA)"
+            echo "published=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # Point the rolling tag at the exact commit SHA before creating or updating the release.
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" >/dev/null 2>&1; then
+            gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$TAG" \
+              -f "sha=$GITHUB_SHA" \
+              -F force=true >/dev/null
+          else
+            gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
+              -f "ref=refs/tags/$TAG" \
+              -f "sha=$GITHUB_SHA" >/dev/null
+          fi
+
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --clobber
+
+            existing_assets="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
+            while IFS= read -r asset; do
+              [[ -z "$asset" ]] && continue
+              if [[ ! -f "release-assets/$asset" ]]; then
+                gh release delete-asset "$TAG" "$asset" --repo "$GITHUB_REPOSITORY" --yes
+              fi
+            done <<< "$existing_assets"
+
+            gh release edit "$TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "Kanizu Revit Dev (rolling)" \
+              --notes-file notes.md \
+              --prerelease \
+              --latest=false
+          else
+            gh release create "$TAG" release-assets/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "Kanizu Revit Dev (rolling)" \
+              --notes-file notes.md \
+              --prerelease \
+              --latest=false
+          fi
+          echo "published=true" >> "$GITHUB_OUTPUT"
+
+      - name: Confirm dev-latest state and signed Latest safety
+        if: steps.publish.outputs.published == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tagged=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.sha)
+          if [[ "$tagged" != "$GITHUB_SHA" ]]; then
+            echo "::error::Tag $TAG points at $tagged, expected $GITHUB_SHA."
+            exit 1
+          fi
+          is_prerelease=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq .prerelease)
+          if [[ "$is_prerelease" != "true" ]]; then
+            echo "::error::Release $TAG is not marked as a prerelease (prerelease=$is_prerelease)."
+            exit 1
+          fi
+          err_file="$(mktemp)"
+          trap 'rm -f "$err_file"' EXIT
+          if latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>"$err_file"); then
+            if [[ "$latest" == "$TAG" ]]; then
+              echo "::error::The latest release became $TAG; dev-latest must never be Latest."
+              exit 1
+            fi
+            echo "Published $TAG from $GITHUB_SHA. Signed latest release remains: $latest."
+          elif grep -q 'HTTP 404' "$err_file"; then
+            echo "Published $TAG from $GITHUB_SHA. No stable latest release exists yet."
+          else
+            cat "$err_file" >&2
+            echo "::error::Failed to verify /releases/latest."
+            exit 1
+          fi
