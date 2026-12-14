@@ -127,6 +127,46 @@ public static class KanizuBootstrapFileIdentity
         return ComputeSha256(stream);
     }
 
+    /// <summary>Returns the SHA-256 of <paramref name="content"/> as upper-case hex, the format every fingerprint here uses.</summary>
+    public static string ComputeSha256(byte[] content)
+    {
+        using SHA256 sha = SHA256.Create();
+        return BitConverter.ToString(sha.ComputeHash(content)).Replace("-", string.Empty);
+    }
+
+    /// <summary>
+    /// Reads every byte of the file at <paramref name="path"/> through ONE open handle and returns those exact bytes,
+    /// but only after verifying on that handle that it is <paramref name="expected"/> and a regular file with exactly one
+    /// hard link, and (when <paramref name="expectedSha256"/> is given) that the bytes read hash to it. Callers use the
+    /// returned bytes and never read the path again, so a file swapped after the check is never used.
+    /// </summary>
+    public static byte[] ReadVerified(string path, FileSystemObjectIdentity expected, string? expectedSha256)
+    {
+        using FileStream stream = new(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        EnsureSameSingleLinkFile(path, expected, FromHandle(stream.SafeFileHandle));
+        using MemoryStream buffer = new();
+        stream.CopyTo(buffer);
+        byte[] content = buffer.ToArray();
+        if (expectedSha256 is not null)
+        {
+            EnsureFingerprint(path, expectedSha256, ComputeSha256(content));
+        }
+
+        return content;
+    }
+
+    /// <summary>
+    /// Creates a new file at <paramref name="path"/> (failing if any entry already exists there), writes
+    /// <paramref name="content"/>, and returns the identity of the file that handle created.
+    /// </summary>
+    public static FileSystemObjectIdentity WriteNew(string path, byte[] content)
+    {
+        using FileStream stream = new(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        stream.Write(content, 0, content.Length);
+        stream.Flush(flushToDisk: true);
+        return FromHandle(stream.SafeFileHandle);
+    }
+
     /// <summary>
     /// Overwrites the file at <paramref name="path"/> with <paramref name="content"/> only if the opened file is
     /// <paramref name="expected"/>, is a regular file with exactly one hard link, and still holds content whose

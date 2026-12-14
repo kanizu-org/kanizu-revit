@@ -20,6 +20,7 @@ public sealed class KanizuBootstrapExternalDxfStage : IDisposable
             string directoryPath,
             bool existedBefore,
             string? backupFilePath,
+            FileSystemObjectIdentity? backupIdentity,
             FileSystemObjectIdentity? preWriteIdentity,
             string? preWriteSha256)
         {
@@ -27,6 +28,7 @@ public sealed class KanizuBootstrapExternalDxfStage : IDisposable
             DirectoryPath = directoryPath;
             ExistedBefore = existedBefore;
             BackupFilePath = backupFilePath;
+            BackupIdentity = backupIdentity;
             PreWriteIdentity = preWriteIdentity;
             PreWriteSha256 = preWriteSha256;
         }
@@ -39,9 +41,13 @@ public sealed class KanizuBootstrapExternalDxfStage : IDisposable
 
         public string? BackupFilePath { get; }
 
+        /// <summary>Identity of the backup file this stage created; rollback restores only from that exact file.</summary>
+        public FileSystemObjectIdentity? BackupIdentity { get; }
+
         /// <summary>Identity of the file that existed before staging, if any.</summary>
         public FileSystemObjectIdentity? PreWriteIdentity { get; }
 
+        /// <summary>SHA-256 of the original bytes, which the backup file must still hold when rollback reads it.</summary>
         public string? PreWriteSha256 { get; }
 
         /// <summary>Identity of the file after the most recent staged write, if the write produced one.</summary>
@@ -61,6 +67,7 @@ public sealed class KanizuBootstrapExternalDxfStage : IDisposable
     private readonly Dictionary<string, BackupEntry> _entries = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, FileSystemObjectIdentity> _directoryIdentities = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<string> _rollbackErrors = new();
+    private FileSystemObjectIdentity? _backupDirectoryIdentity;
     private bool _committed;
     private bool _rolledBack;
     private bool _disposed;
@@ -134,16 +141,20 @@ public sealed class KanizuBootstrapExternalDxfStage : IDisposable
         {
             FileSystemObjectIdentity? preWriteIdentity = ReadExistingSingleLinkFile(normalizedTarget);
             string? backupPath = null;
+            FileSystemObjectIdentity? backupIdentity = null;
             string? preWriteSha256 = null;
             if (preWriteIdentity.HasValue)
             {
-                Directory.CreateDirectory(_backupRootDirectory);
+                // Read the original through a handle verified to be the checked file, and back up exactly those bytes.
+                byte[] original = KanizuBootstrapFileIdentity.ReadVerified(normalizedTarget, preWriteIdentity.Value, expectedSha256: null);
+                preWriteSha256 = KanizuBootstrapFileIdentity.ComputeSha256(original);
+                PinBackupDirectory();
                 backupPath = Path.Combine(_backupRootDirectory, Guid.NewGuid().ToString("N") + ".bak");
-                File.Copy(normalizedTarget, backupPath, overwrite: true);
-                preWriteSha256 = KanizuBootstrapFileIdentity.ComputeSha256(backupPath);
+                KanizuBootstrapFileIdentity.EnsureNoLinkedSegments(backupPath, "DXF backup file");
+                backupIdentity = KanizuBootstrapFileIdentity.WriteNew(backupPath, original);
             }
 
-            entry = new BackupEntry(normalizedTarget, targetDir!, preWriteIdentity.HasValue, backupPath, preWriteIdentity, preWriteSha256);
+            entry = new BackupEntry(normalizedTarget, targetDir!, preWriteIdentity.HasValue, backupPath, backupIdentity, preWriteIdentity, preWriteSha256);
             _entries[normalizedTarget] = entry;
         }
         else
@@ -368,13 +379,8 @@ public sealed class KanizuBootstrapExternalDxfStage : IDisposable
         bool targetExists = KanizuBootstrapFileIdentity.TryGetNoFollow(entry.TargetPath, out FileSystemObjectIdentity targetNow);
         if (entry.ExistedBefore)
         {
-            if (string.IsNullOrEmpty(entry.BackupFilePath) || !File.Exists(entry.BackupFilePath))
-            {
-                throw new FileNotFoundException(
-                    $"Backup file '{entry.BackupFilePath ?? "(null)"}' is missing for '{entry.TargetPath}'.");
-            }
-
-            byte[] original = File.ReadAllBytes(entry.BackupFilePath);
+            // Verified before either restore path; on failure nothing is written and the backup directory is kept.
+            byte[] original = ReadVerifiedBackup(entry);
             if (!targetExists)
             {
                 // The staged file is gone; recreate the original without ever opening an existing entry.
@@ -400,6 +406,60 @@ public sealed class KanizuBootstrapExternalDxfStage : IDisposable
 
         KanizuBootstrapFileIdentity.EnsureSameSingleLinkFile(entry.TargetPath, RequireExpectedIdentity(entry), targetNow);
         KanizuBootstrapFileIdentity.DeleteVerified(entry.TargetPath, RequireExpectedIdentity(entry), RequireExpectedSha256(entry));
+    }
+
+    /// <summary>
+    /// Returns the original bytes from the backup this stage wrote for <paramref name="entry"/>. Throws unless the backup
+    /// directory is still the one this stage created, no segment of the backup path is a link, and the open backup handle
+    /// is the recorded backup file with one hard link whose bytes hash to the recorded pre-write SHA-256 (F1).
+    /// </summary>
+    private byte[] ReadVerifiedBackup(BackupEntry entry)
+    {
+        if (string.IsNullOrEmpty(entry.BackupFilePath)
+            || !entry.BackupIdentity.HasValue
+            || entry.PreWriteSha256 is null
+            || !_backupDirectoryIdentity.HasValue)
+        {
+            throw new InvalidOperationException(
+                $"No verified backup was recorded for '{entry.TargetPath}'; refusing to restore it from an unverified file.");
+        }
+
+        KanizuBootstrapFileIdentity.EnsureNoLinkedSegments(entry.BackupFilePath!, "DXF backup file");
+        if (!KanizuBootstrapFileIdentity.TryGetNoFollow(_backupRootDirectory, out FileSystemObjectIdentity directoryNow))
+        {
+            throw new DirectoryNotFoundException($"DXF backup directory '{_backupRootDirectory}' no longer exists.");
+        }
+
+        FileSystemObjectIdentity pinned = _backupDirectoryIdentity.Value;
+        if (directoryNow.IsLink || !directoryNow.IsDirectory || !directoryNow.Equals(pinned))
+        {
+            throw new InvalidOperationException(
+                $"DXF backup directory '{_backupRootDirectory}' was replaced after staging (expected {pinned}, found {directoryNow}); refusing to restore from it.");
+        }
+
+        return KanizuBootstrapFileIdentity.ReadVerified(entry.BackupFilePath!, entry.BackupIdentity.Value, entry.PreWriteSha256);
+    }
+
+    /// <summary>Creates the backup directory on first use and records its identity; later calls verify it is unchanged.</summary>
+    private void PinBackupDirectory()
+    {
+        KanizuBootstrapFileIdentity.EnsureNoLinkedSegments(_backupRootDirectory, "DXF backup directory");
+        Directory.CreateDirectory(_backupRootDirectory);
+        if (!KanizuBootstrapFileIdentity.TryGetNoFollow(_backupRootDirectory, out FileSystemObjectIdentity identity)
+            || identity.IsLink
+            || !identity.IsDirectory)
+        {
+            throw new InvalidOperationException(
+                $"DXF backup directory '{_backupRootDirectory}' is not a real directory (it is missing, a link, or a reparse point).");
+        }
+
+        if (_backupDirectoryIdentity.HasValue && !identity.Equals(_backupDirectoryIdentity.Value))
+        {
+            throw new InvalidOperationException(
+                $"DXF backup directory '{_backupRootDirectory}' was replaced after staging began; refusing to write more backups into it.");
+        }
+
+        _backupDirectoryIdentity = identity;
     }
 
     private static string RequireExpectedSha256(BackupEntry entry)

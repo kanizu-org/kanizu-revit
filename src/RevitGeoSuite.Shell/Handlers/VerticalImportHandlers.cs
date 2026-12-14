@@ -8,7 +8,6 @@ using Autodesk.Revit.DB;
 using Autodesk.Revit.DB.Architecture;
 using Autodesk.Revit.DB.Structure;
 using NetTopologySuite.Geometries;
-using NetTopologySuite.Operation.Union;
 using Newtonsoft.Json.Linq;
 using RevitGeoSuite.Core.Coordinates;
 using RevitGeoSuite.FloorPlanExport.Core.Bootstrap;
@@ -1717,27 +1716,8 @@ internal static class VerticalImportWork
             floorsByLevelCache[levelIdLong] = levelFloors;
         }
 
-        List<Floor> hostFloors = new();
-        foreach ((Floor floor, NtsGeometry outline) in levelFloors)
-        {
-            try
-            {
-                if (!outline.EnvelopeInternal.Intersects(voidPoly.EnvelopeInternal))
-                {
-                    continue;
-                }
-
-                NtsGeometry intersection = outline.Intersection(voidPoly);
-                if (!intersection.IsEmpty && intersection.Area >= MinVoidOverlapSqFeet)
-                {
-                    hostFloors.Add(floor);
-                }
-            }
-            catch (TopologyException)
-            {
-                // Ignore topology noise on a single floor and continue checking other host floors.
-            }
-        }
+        // F11B: an overlap test that throws fails the whole import (and rolls it back); it never drops that floor.
+        List<Floor> hostFloors = VoidHostDiscovery.SelectHosts(levelFloors, floor => floor.Id.Value, voidPoly, MinVoidOverlapSqFeet);
 
         if (hostFloors.Count == 0)
         {
@@ -2582,92 +2562,65 @@ internal static class VerticalImportWork
         }
     }
 
+    /// <summary>
+    /// Reads every floor outline on <paramref name="levelId"/>. A floor whose top faces cannot be read fails the whole
+    /// import instead of being skipped, so a void is never cut through only some of its hosts (F11B).
+    /// </summary>
     private static List<(Floor Floor, NtsGeometry Outline)> ReadFloorOutlinesInLocalFeet(Document doc, ElementId levelId)
     {
-        List<(Floor, NtsGeometry)> result = new();
         IEnumerable<Floor> floors = new FilteredElementCollector(doc)
             .OfClass(typeof(Floor))
             .Cast<Floor>()
             .Where(floor => floor.LevelId == levelId);
 
-        foreach (Floor floor in floors)
+        return VoidHostDiscovery.ReadOutlines(floors, floor => floor.Id.Value, ReadTopFacePolygonsInLocalFeet);
+    }
+
+    private static IReadOnlyList<NtsGeometry> ReadTopFacePolygonsInLocalFeet(Floor floor)
+    {
+        List<NtsGeometry> parts = new();
+        foreach (Reference faceRef in HostObjectUtils.GetTopFaces(floor))
         {
-            List<NtsGeometry> parts = new();
-            try
-            {
-                foreach (Reference faceRef in HostObjectUtils.GetTopFaces(floor))
-                {
-                    if (floor.GetGeometryObjectFromReference(faceRef) is not Face face)
-                    {
-                        continue;
-                    }
-
-                    List<LinearRing> rings = new();
-                    foreach (CurveLoop loop in face.GetEdgesAsCurveLoops())
-                    {
-                        List<Coordinate> coords = new();
-                        foreach (Curve curve in loop)
-                        {
-                            IList<XYZ> pts = curve.Tessellate();
-                            for (int i = 0; i < pts.Count - 1; i++)
-                            {
-                                coords.Add(new Coordinate(pts[i].X, pts[i].Y));
-                            }
-                        }
-
-                        if (coords.Count >= 3)
-                        {
-                            coords.Add(coords[0].Copy());
-                            try
-                            {
-                                LinearRing ring = NtsFactory.CreateLinearRing(coords.ToArray());
-                                if (!ring.IsEmpty)
-                                {
-                                    rings.Add(ring);
-                                }
-                            }
-                            catch
-                            {
-                                // Ignore malformed edge loop on a host floor.
-                            }
-                        }
-                    }
-
-                    foreach (NtsPolygon facePoly in UnitFloorPlanner.PolygonsFromRings(rings, NtsFactory))
-                    {
-                        NtsGeometry valid = facePoly.IsValid ? facePoly : facePoly.Buffer(0.0d);
-                        if (!valid.IsEmpty && valid.Area > 1e-4d)
-                        {
-                            parts.Add(valid);
-                        }
-                    }
-                }
-            }
-            catch
-            {
-                // Skip floors whose top faces cannot be queried.
-            }
-
-            if (parts.Count == 0)
+            if (floor.GetGeometryObjectFromReference(faceRef) is not Face face)
             {
                 continue;
             }
 
-            try
+            List<LinearRing> rings = new();
+            foreach (CurveLoop loop in face.GetEdgesAsCurveLoops())
             {
-                NtsGeometry outline = parts.Count == 1 ? parts[0] : UnaryUnionOp.Union(parts).Buffer(0.0d);
-                if (!outline.IsEmpty)
+                List<Coordinate> coords = new();
+                foreach (Curve curve in loop)
                 {
-                    result.Add((floor, outline));
+                    IList<XYZ> pts = curve.Tessellate();
+                    for (int i = 0; i < pts.Count - 1; i++)
+                    {
+                        coords.Add(new Coordinate(pts[i].X, pts[i].Y));
+                    }
+                }
+
+                if (coords.Count >= 3)
+                {
+                    coords.Add(coords[0].Copy());
+                    LinearRing ring = NtsFactory.CreateLinearRing(coords.ToArray());
+                    if (!ring.IsEmpty)
+                    {
+                        rings.Add(ring);
+                    }
                 }
             }
-            catch (TopologyException)
+
+            foreach (NtsPolygon facePoly in UnitFloorPlanner.PolygonsFromRings(rings, NtsFactory))
             {
-                result.Add((floor, parts[0]));
+                NtsGeometry valid = facePoly.IsValid ? facePoly : facePoly.Buffer(0.0d);
+                if (!valid.IsEmpty && valid.Area > 1e-4d)
+                {
+                    parts.Add(valid);
+                }
             }
         }
 
-        return result;
+        return parts;
     }
 
     private static VerticalImportLinkFile? TryLoadExistingLinkFile(string linkPath, List<VerticalImportWarning> warnings)

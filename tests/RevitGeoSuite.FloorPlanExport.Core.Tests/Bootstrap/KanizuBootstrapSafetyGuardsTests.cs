@@ -3092,6 +3092,253 @@ public sealed class KanizuBootstrapSafetyGuardsTests : IDisposable
         };
     }
 
+    // -------------------------------------------------------------------------
+    // Round-5 Audit Regression Tests (F1 backup integrity, F11B host discovery): one test per Astra round-4 probe.
+    // -------------------------------------------------------------------------
+
+    private enum BackupTamper
+    {
+        SymlinkToDecoy,
+        HardLinkToDecoy,
+        TruncatedInPlace,
+    }
+
+    [Fact]
+    public void R5_F01_Rollback_BackupReplacedBySymlink_DestinationPresent_RefusesAndPreservesBackup()
+    {
+        AssertTamperedBackupIsRefused(BackupTamper.SymlinkToDecoy, destinationPresent: true);
+    }
+
+    [Fact]
+    public void R5_F01_Rollback_BackupReplacedBySymlink_DestinationAbsent_RefusesAndPreservesBackup()
+    {
+        AssertTamperedBackupIsRefused(BackupTamper.SymlinkToDecoy, destinationPresent: false);
+    }
+
+    [Fact]
+    public void R5_F01_Rollback_BackupReplacedByHardLink_DestinationPresent_RefusesAndPreservesBackup()
+    {
+        AssertTamperedBackupIsRefused(BackupTamper.HardLinkToDecoy, destinationPresent: true);
+    }
+
+    [Fact]
+    public void R5_F01_Rollback_BackupReplacedByHardLink_DestinationAbsent_RefusesAndPreservesBackup()
+    {
+        AssertTamperedBackupIsRefused(BackupTamper.HardLinkToDecoy, destinationPresent: false);
+    }
+
+    [Fact]
+    public void R5_F01_Rollback_BackupTruncated_DestinationPresent_RefusesAndPreservesBackup()
+    {
+        AssertTamperedBackupIsRefused(BackupTamper.TruncatedInPlace, destinationPresent: true);
+    }
+
+    [Fact]
+    public void R5_F01_Rollback_BackupTruncated_DestinationAbsent_RefusesAndPreservesBackup()
+    {
+        AssertTamperedBackupIsRefused(BackupTamper.TruncatedInPlace, destinationPresent: false);
+    }
+
+    [Fact]
+    public void R5_F01_Rollback_UntamperedBackup_RestoresOriginalBytesWithDestinationPresentOrAbsent()
+    {
+        string externalDir = KanizuBootstrapDxfPathResolver.GetDefaultExternalDirectory(_bundleDir);
+        Directory.CreateDirectory(externalDir);
+        string presentDxf = Path.Combine(externalDir, "KNZ_Ref_SiteMap.dxf");
+        string absentDxf = Path.Combine(externalDir, "KNZ_Ref_GDB_1F.dxf");
+        byte[] presentOriginal = Encoding.ASCII.GetBytes("0\nSECTION\nORIGINAL_PRESENT\n0\nEOF\n");
+        byte[] absentOriginal = Encoding.ASCII.GetBytes("0\nSECTION\nORIGINAL_ABSENT\n0\nEOF\n");
+        File.WriteAllBytes(presentDxf, presentOriginal);
+        File.WriteAllBytes(absentDxf, absentOriginal);
+
+        using KanizuBootstrapExternalDxfStage stage = new(_bundleDir);
+        stage.StageWriteText(presentDxf, "STAGED_PRESENT");
+        stage.StageWriteText(absentDxf, "STAGED_ABSENT");
+        File.Delete(absentDxf);
+        stage.Rollback();
+
+        Assert.False(stage.HasRollbackErrors, stage.FormatRollbackErrorReport());
+        Assert.False(stage.BackupDirectoryPreserved);
+        Assert.Equal(presentOriginal, File.ReadAllBytes(presentDxf));
+        Assert.Equal(absentOriginal, File.ReadAllBytes(absentDxf));
+    }
+
+    private void AssertTamperedBackupIsRefused(BackupTamper tamper, bool destinationPresent)
+    {
+        string externalDir = KanizuBootstrapDxfPathResolver.GetDefaultExternalDirectory(_bundleDir);
+        Directory.CreateDirectory(externalDir);
+        string existingDxf = Path.Combine(externalDir, "KNZ_Ref_SiteMap.dxf");
+        byte[] originalBytes = Encoding.ASCII.GetBytes("0\nSECTION\nORIGINAL_EXTERNAL\n0\nEOF\n");
+        byte[] stagedBytes = Encoding.ASCII.GetBytes("0\nSECTION\nSTAGED_UPDATE\n0\nEOF\n");
+        File.WriteAllBytes(existingDxf, originalBytes);
+
+        using KanizuBootstrapExternalDxfStage stage = new(_bundleDir);
+        stage.StageWrite(existingDxf, path => File.WriteAllBytes(path, stagedBytes));
+        string backupDir = stage.BackupDirectoryPath;
+        string backupFile = Assert.Single(Directory.GetFiles(backupDir, "*.bak"));
+        Assert.Equal(originalBytes, File.ReadAllBytes(backupFile));
+
+        // Astra probe: swap the backup for wrong bytes, then roll back.
+        string decoy = Path.Combine(_tempRoot, "decoy-" + tamper + ".dxf");
+        byte[] wrongBytes = Encoding.ASCII.GetBytes("0\nSECTION\nATTACKER_BYTES\n0\nEOF\n");
+        File.WriteAllBytes(decoy, wrongBytes);
+        string expectedError;
+        switch (tamper)
+        {
+            case BackupTamper.SymlinkToDecoy:
+                File.Delete(backupFile);
+                Assert.True(TryCreateFileSymlink(backupFile, decoy), $"Could not create a file symlink at '{backupFile}'.");
+                expectedError = "symbolic link, junction, or reparse point";
+                break;
+            case BackupTamper.HardLinkToDecoy:
+                File.Delete(backupFile);
+                Assert.True(TryCreateHardLink(backupFile, decoy), $"Could not create a hard link at '{backupFile}'.");
+                expectedError = "was substituted after staging";
+                break;
+            default:
+                File.WriteAllBytes(backupFile, originalBytes.Take(originalBytes.Length / 2).ToArray());
+                expectedError = "no longer holds the content";
+                break;
+        }
+
+        if (!destinationPresent)
+        {
+            File.Delete(existingDxf);
+        }
+
+        try
+        {
+            stage.Rollback();
+
+            string error = Assert.Single(stage.RollbackErrors);
+            Assert.Contains(existingDxf, error, StringComparison.Ordinal);
+            Assert.Contains(expectedError, error, StringComparison.Ordinal);
+            Assert.True(stage.HasRollbackErrors);
+            Assert.Contains(backupDir, stage.FormatRollbackErrorReport(), StringComparison.Ordinal);
+            Assert.True(stage.BackupDirectoryPreserved);
+            Assert.True(Directory.Exists(backupDir));
+            if (destinationPresent)
+            {
+                Assert.Equal(stagedBytes, File.ReadAllBytes(existingDxf));
+            }
+            else
+            {
+                Assert.False(File.Exists(existingDxf));
+            }
+
+            Assert.Equal(wrongBytes, File.ReadAllBytes(decoy));
+        }
+        finally
+        {
+            DeleteDirectoryQuietly(backupDir);
+        }
+    }
+
+    private sealed class SyntheticHostFloor
+    {
+        public SyntheticHostFloor(long id, double minX, double maxX)
+        {
+            Id = id;
+            Outline = new NetTopologySuite.Geometries.GeometryFactory().ToGeometry(
+                new NetTopologySuite.Geometries.Envelope(minX, maxX, 0.0d, 10.0d));
+        }
+
+        public long Id { get; }
+
+        public NetTopologySuite.Geometries.Geometry Outline { get; }
+    }
+
+    private static (SyntheticHostFloor[] Floors, NetTopologySuite.Geometries.Geometry Void) TwoOverlappingHostFloors()
+    {
+        // Floors 501 and 502 overlap each other and the void, as in Astra's round-4 probe.
+        SyntheticHostFloor[] floors = { new(501, 0.0d, 10.0d), new(502, 5.0d, 15.0d) };
+        NetTopologySuite.Geometries.Geometry voidPolygon = new NetTopologySuite.Geometries.GeometryFactory().ToGeometry(
+            new NetTopologySuite.Geometries.Envelope(6.0d, 9.0d, 2.0d, 8.0d));
+        return (floors, voidPolygon);
+    }
+
+    [Fact]
+    public void R5_F11B_HostDiscovery_BothOverlappingFloorsEvaluate_ReturnsBothHosts()
+    {
+        (SyntheticHostFloor[] floors, NetTopologySuite.Geometries.Geometry voidPolygon) = TwoOverlappingHostFloors();
+
+        List<(SyntheticHostFloor Host, NetTopologySuite.Geometries.Geometry Outline)> outlines =
+            VoidHostDiscovery.ReadOutlines(floors, f => f.Id, f => new[] { f.Outline });
+        List<SyntheticHostFloor> hosts = VoidHostDiscovery.SelectHosts(outlines, f => f.Id, voidPolygon, minOverlapArea: 0.01d);
+
+        Assert.Equal(new long[] { 501, 502 }, hosts.Select(f => f.Id).ToArray());
+    }
+
+    [Fact]
+    public void R5_F11B_HostDiscovery_SecondFloorGeometryQueryThrows_FailsInsteadOfReturningOnlyFloor501()
+    {
+        (SyntheticHostFloor[] floors, NetTopologySuite.Geometries.Geometry voidPolygon) = TwoOverlappingHostFloors();
+        int cuts = 0;
+
+        VoidHostDiscoveryException ex = Assert.Throws<VoidHostDiscoveryException>(() =>
+        {
+            List<(SyntheticHostFloor Host, NetTopologySuite.Geometries.Geometry Outline)> outlines = VoidHostDiscovery.ReadOutlines(
+                floors,
+                f => f.Id,
+                f => f.Id == 502
+                    ? throw new InvalidOperationException("Simulated HostObjectUtils.GetTopFaces failure.")
+                    : new[] { f.Outline });
+            List<SyntheticHostFloor> hosts = VoidHostDiscovery.SelectHosts(outlines, f => f.Id, voidPolygon, minOverlapArea: 0.01d);
+            VoidHostCutPolicy.CutAllOrNothing(
+                hosts.Select(f => f.Id).ToList(),
+                id =>
+                {
+                    cuts++;
+                    return new object();
+                },
+                _ => true,
+                () => null,
+                () => { });
+        });
+
+        Assert.Equal(502, ex.HostId);
+        Assert.Contains("top-face geometry of floor 502", ex.Message, StringComparison.Ordinal);
+        Assert.IsType<InvalidOperationException>(ex.InnerException);
+        Assert.Equal(0, cuts);
+    }
+
+    [Fact]
+    public void R5_F11B_HostDiscovery_SecondFloorIntersectionThrows_FailsInsteadOfReturningOnlyFloor501()
+    {
+        (SyntheticHostFloor[] floors, NetTopologySuite.Geometries.Geometry voidPolygon) = TwoOverlappingHostFloors();
+        List<(SyntheticHostFloor Host, NetTopologySuite.Geometries.Geometry Outline)> outlines =
+            VoidHostDiscovery.ReadOutlines(floors, f => f.Id, f => new[] { f.Outline });
+        Assert.Equal(2, outlines.Count);
+        int cuts = 0;
+
+        VoidHostDiscoveryException ex = Assert.Throws<VoidHostDiscoveryException>(() =>
+        {
+            List<SyntheticHostFloor> hosts = VoidHostDiscovery.SelectHosts(
+                outlines,
+                f => f.Id,
+                voidPolygon,
+                minOverlapArea: 0.01d,
+                intersect: (outline, polygon) => ReferenceEquals(outline, floors[1].Outline)
+                    ? throw new NetTopologySuite.Geometries.TopologyException("Simulated side-location conflict.")
+                    : outline.Intersection(polygon));
+            VoidHostCutPolicy.CutAllOrNothing(
+                hosts.Select(f => f.Id).ToList(),
+                id =>
+                {
+                    cuts++;
+                    return new object();
+                },
+                _ => true,
+                () => null,
+                () => { });
+        });
+
+        Assert.Equal(502, ex.HostId);
+        Assert.Contains("overlaps the void", ex.Message, StringComparison.Ordinal);
+        Assert.IsType<NetTopologySuite.Geometries.TopologyException>(ex.InnerException);
+        Assert.Equal(0, cuts);
+    }
+
     private static LiveRevitElementDescriptor StampedShellElement(string uniqueId, string elementClass, string category, string linkKey) =>
         new(uniqueId, elementClass, category, kanizuOwnerApplicationId: KanizuBootstrapLegacySidecarMigrator.ShellDirectShapeApplicationId, kanizuOwnerLinkKey: linkKey);
 
