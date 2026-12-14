@@ -123,6 +123,61 @@ public sealed class KanizuBootstrapExternalDxfStage : IDisposable
     }
 
     /// <summary>
+    /// Executes <paramref name="operation"/> while this DXF stage is active. If <paramref name="operation"/>
+    /// throws (including DXF staging failures, <c>TransactionGroup</c> construction/<c>Start()</c> exceptions,
+    /// Revit document mutation failures, or post-assimilate failures), explicitly invokes <see cref="Rollback"/>,
+    /// reports the preserved backup directory and rollback errors via <paramref name="onFailure"/>, and
+    /// propagates an exception containing <see cref="FormatRollbackErrorReport"/> whenever rollback fails
+    /// instead of letting <see cref="Dispose"/> silently swallow rollback errors (P0-4 / F3).
+    /// </summary>
+    public T ExecuteWithRollbackOnFailure<T>(
+        Func<T> operation,
+        Action<string, string?, IReadOnlyList<string>>? onFailure = null)
+    {
+        if (_disposed)
+        {
+            throw new ObjectDisposedException(nameof(KanizuBootstrapExternalDxfStage));
+        }
+
+        if (_committed || _rolledBack)
+        {
+            throw new InvalidOperationException("Cannot execute an operation on a DXF stage that has already been committed or rolled back.");
+        }
+
+        if (operation is null)
+        {
+            throw new ArgumentNullException(nameof(operation));
+        }
+
+        try
+        {
+            return operation();
+        }
+        catch (Exception ex)
+        {
+            Rollback();
+            if (HasRollbackErrors)
+            {
+                string? preservedBackupDir = BackupDirectoryPreserved ? _backupRootDirectory : null;
+                string report = FormatRollbackErrorReport();
+                bool alreadyReported = !string.IsNullOrEmpty(report)
+                    && ex.Message.IndexOf(_backupRootDirectory, StringComparison.OrdinalIgnoreCase) >= 0;
+                string combinedMessage = alreadyReported ? ex.Message : $"{ex.Message} {report}";
+                onFailure?.Invoke(combinedMessage, preservedBackupDir, RollbackErrors);
+                if (alreadyReported)
+                {
+                    throw;
+                }
+
+                throw new InvalidOperationException(combinedMessage, ex);
+            }
+
+            onFailure?.Invoke(ex.Message, null, Array.Empty<string>());
+            throw;
+        }
+    }
+
+    /// <summary>
     /// Runs an optional post-assimilate persistence step (such as <c>Document.SaveAs</c> for new projects)
     /// while retaining external DXF backups, finalizing/deleting backups ONLY after it succeeds, and restoring
     /// external DXF backups cleanly if it throws.
@@ -188,11 +243,10 @@ public sealed class KanizuBootstrapExternalDxfStage : IDisposable
         {
             try
             {
-                if (KanizuBootstrapDxfPathResolver.IsReparsePointOrSymlinkEntry(entry.TargetPath))
-                {
-                    throw new InvalidOperationException(
-                        $"Refusing to modify '{entry.TargetPath}' during rollback because it is now a symbolic link or reparse point.");
-                }
+                // F1: Revalidate BOTH the full parent directory chain (same physical/reparse-point check
+                // used during staging) AND the final destination file path itself before restoring or
+                // deleting any file, so a replaced parent junction cannot redirect rollback into B.
+                KanizuBootstrapDxfPathResolver.ValidateOutputFilePath(_bootstrapDirectory, entry.TargetPath);
 
                 if (entry.ExistedBefore)
                 {
@@ -208,6 +262,8 @@ public sealed class KanizuBootstrapExternalDxfStage : IDisposable
                         Directory.CreateDirectory(parent);
                     }
 
+                    // Re-verify parent chain and target file immediately before overwriting.
+                    KanizuBootstrapDxfPathResolver.ValidateOutputFilePath(_bootstrapDirectory, entry.TargetPath);
                     File.Copy(entry.BackupFilePath, entry.TargetPath, overwrite: true);
                 }
                 else if (File.Exists(entry.TargetPath))

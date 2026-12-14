@@ -10,6 +10,52 @@ using RevitGeoSuite.FloorPlanExport.Core.VerticalImport;
 
 namespace RevitGeoSuite.FloorPlanExport.Core.Bootstrap;
 
+/// <summary>
+/// Live Revit element metadata snapshot used to verify that a legacy-sidecar or link-file
+/// <c>ElementUniqueId</c> resolves to an element of the expected Revit class/category and
+/// compatible Kanizu ownership metadata before migration or deletion (P0-1 / F12).
+/// </summary>
+public sealed class LiveRevitElementDescriptor
+{
+    public LiveRevitElementDescriptor(
+        string uniqueId,
+        string elementClass,
+        string? categoryName = null,
+        string? directShapeApplicationId = null,
+        string? directShapeApplicationDataId = null,
+        string? gisId = null,
+        string? gisRevitKey = null)
+    {
+        UniqueId = uniqueId ?? string.Empty;
+        ElementClass = elementClass ?? string.Empty;
+        CategoryName = string.IsNullOrWhiteSpace(categoryName) ? null : categoryName!.Trim();
+        DirectShapeApplicationId = string.IsNullOrWhiteSpace(directShapeApplicationId) ? null : directShapeApplicationId!.Trim();
+        DirectShapeApplicationDataId = string.IsNullOrWhiteSpace(directShapeApplicationDataId) ? null : directShapeApplicationDataId!.Trim();
+        GisId = string.IsNullOrWhiteSpace(gisId) ? null : gisId!.Trim();
+        GisRevitKey = string.IsNullOrWhiteSpace(gisRevitKey) ? null : gisRevitKey!.Trim();
+    }
+
+    public string UniqueId { get; }
+
+    /// <summary>Canonical Revit element class token (<c>Wall</c>, <c>FamilyInstance</c>, <c>Opening</c>, <c>Stairs</c>, <c>DirectShape</c>, or CLR type name).</summary>
+    public string ElementClass { get; }
+
+    /// <summary>Optional <c>BuiltInCategory</c> name (e.g. <c>OST_Walls</c>, <c>OST_Doors</c>, <c>OST_SpecialityEquipment</c>).</summary>
+    public string? CategoryName { get; }
+
+    /// <summary>For <c>DirectShape</c> elements, <c>DirectShape.ApplicationId</c> (e.g. <c>Kanizu.ShellImport</c> or <c>Kanizu.VerticalImport</c>).</summary>
+    public string? DirectShapeApplicationId { get; }
+
+    /// <summary>For <c>DirectShape</c> elements, <c>DirectShape.ApplicationDataId</c> (canonical ID).</summary>
+    public string? DirectShapeApplicationDataId { get; }
+
+    /// <summary>Optional Kanizu shared parameter <c>id</c> / <c>gis_id</c> stamped on the live Revit element.</summary>
+    public string? GisId { get; }
+
+    /// <summary>Optional Kanizu shared parameter <c>gis_key</c> / <c>gis_revit_key</c> stamped on the live Revit element.</summary>
+    public string? GisRevitKey { get; }
+}
+
 /// <summary>Outcome of resolving model-owned or read-only migrated legacy v1 handover linkage.</summary>
 public sealed class HandoverLinkResolutionResult<TLink>
     where TLink : class
@@ -48,16 +94,416 @@ public sealed class HandoverLinkResolutionResult<TLink>
 /// </summary>
 public static class KanizuBootstrapLegacySidecarMigrator
 {
+    public const string ShellDirectShapeApplicationId = "Kanizu.ShellImport";
+    public const string VerticalDirectShapeApplicationId = "Kanizu.VerticalImport";
+
     private static readonly JsonLoadSettings StrictJsonLoadSettings = new()
     {
         DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error,
     };
 
+    private static readonly HashSet<string> ValidShellKinds = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "wall",
+        "opening",
+        "ticket_gate",
+    };
+
+    private static readonly HashSet<string> ValidVerticalKinds = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "stairs",
+        "escalator",
+        "movingwalkway",
+        "elevator",
+        "void",
+    };
+
+    private static readonly HashSet<string> ValidOpeningFamilyCategories = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "OST_Doors",
+        "OST_Windows",
+        "OST_DoorOpening",
+        "OST_ArcWallRectOpening",
+        "OST_SWallRectOpening",
+        "OST_GenericModel",
+    };
+
+    private static readonly HashSet<string> ValidTicketGateFamilyCategories = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "OST_SpecialityEquipment",
+        "OST_GenericModel",
+        "OST_Furniture",
+        "OST_Doors",
+    };
+
+    private static readonly HashSet<string> ValidTicketGateDirectShapeCategories = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "OST_SpecialityEquipment",
+        "OST_GenericModel",
+    };
+
+    private static readonly HashSet<string> ValidVerticalEquipmentFamilyCategories = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "OST_SpecialityEquipment",
+        "OST_GenericModel",
+        "OST_ConveyingEquipment",
+        "OST_MechanicalEquipment",
+        "OST_Stairs",
+        "OST_Ramps",
+    };
+
+    private static readonly HashSet<string> ValidVerticalEquipmentDirectShapeCategories = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "OST_SpecialityEquipment",
+        "OST_GenericModel",
+        "OST_ConveyingEquipment",
+        "OST_MechanicalEquipment",
+    };
+
+    /// <summary>
+    /// Verifies that a live Revit element described by <paramref name="element"/> matches the expected
+    /// Revit class, category, <c>DirectShape.ApplicationId</c>, and stamped Kanizu ownership metadata
+    /// for <paramref name="entry"/> so corrupt linkage can never migrate or delete an unrelated Revit element (F12).
+    /// </summary>
+    public static bool ValidateLiveElementForShellLink(
+        ShellImportLinkElement entry,
+        LiveRevitElementDescriptor element,
+        out string? mismatchReason)
+    {
+        if (entry is null)
+        {
+            mismatchReason = "Shell link entry is null.";
+            return false;
+        }
+
+        if (element is null)
+        {
+            mismatchReason = "Live Revit element descriptor is null.";
+            return false;
+        }
+
+        string kind = (entry.Kind ?? string.Empty).Trim().ToLowerInvariant();
+        string cls = (element.ElementClass ?? string.Empty).Trim();
+        string buildMode = (entry.BuildMode ?? string.Empty).Trim();
+
+        switch (kind)
+        {
+            case "wall":
+                if (!string.Equals(cls, "Wall", StringComparison.OrdinalIgnoreCase))
+                {
+                    mismatchReason = $"expected Wall for kind 'wall', found '{cls}'";
+                    return false;
+                }
+
+                if (!string.IsNullOrWhiteSpace(element.CategoryName)
+                    && !string.Equals(element.CategoryName, "OST_Walls", StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(element.CategoryName, "Walls", StringComparison.OrdinalIgnoreCase))
+                {
+                    mismatchReason = $"expected category OST_Walls for kind 'wall', found '{element.CategoryName}'";
+                    return false;
+                }
+
+                break;
+
+            case "opening":
+                bool isOpeningClass = string.Equals(cls, "FamilyInstance", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(cls, "Opening", StringComparison.OrdinalIgnoreCase);
+                if (!isOpeningClass)
+                {
+                    mismatchReason = $"expected FamilyInstance or Opening for kind 'opening', found '{cls}'";
+                    return false;
+                }
+
+                if (string.Equals(cls, "FamilyInstance", StringComparison.OrdinalIgnoreCase)
+                    && !string.IsNullOrWhiteSpace(element.CategoryName)
+                    && !ValidOpeningFamilyCategories.Contains(element.CategoryName!))
+                {
+                    mismatchReason = $"unexpected category '{element.CategoryName}' for shell opening FamilyInstance";
+                    return false;
+                }
+
+                break;
+
+            case "ticket_gate":
+                bool isGateClass = string.Equals(cls, "FamilyInstance", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(cls, "DirectShape", StringComparison.OrdinalIgnoreCase);
+                if (!isGateClass)
+                {
+                    mismatchReason = $"expected FamilyInstance or DirectShape for kind 'ticket_gate', found '{cls}'";
+                    return false;
+                }
+
+                if (string.Equals(cls, "DirectShape", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!string.Equals(element.DirectShapeApplicationId, ShellDirectShapeApplicationId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        mismatchReason = $"DirectShape ApplicationId '{element.DirectShapeApplicationId ?? "(none)"}' does not match '{ShellDirectShapeApplicationId}'";
+                        return false;
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(element.DirectShapeApplicationDataId)
+                        && !string.IsNullOrWhiteSpace(entry.CanonicalId)
+                        && !string.Equals(element.DirectShapeApplicationDataId, entry.CanonicalId.Trim(), StringComparison.OrdinalIgnoreCase))
+                    {
+                        mismatchReason = $"DirectShape ApplicationDataId '{element.DirectShapeApplicationDataId}' does not match canonicalId '{entry.CanonicalId}'";
+                        return false;
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(element.CategoryName)
+                        && !ValidTicketGateDirectShapeCategories.Contains(element.CategoryName!))
+                    {
+                        mismatchReason = $"unexpected DirectShape category '{element.CategoryName}' for kind 'ticket_gate'";
+                        return false;
+                    }
+                }
+                else if (!string.IsNullOrWhiteSpace(element.CategoryName)
+                    && !ValidTicketGateFamilyCategories.Contains(element.CategoryName!))
+                {
+                    mismatchReason = $"unexpected category '{element.CategoryName}' for ticket_gate FamilyInstance";
+                    return false;
+                }
+
+                break;
+
+            default:
+                mismatchReason = $"unknown or blank shell link kind '{entry.Kind}'";
+                return false;
+        }
+
+        if (buildMode.Length > 0)
+        {
+            if (buildMode.IndexOf("DirectShape", StringComparison.OrdinalIgnoreCase) >= 0
+                && !string.Equals(cls, "DirectShape", StringComparison.OrdinalIgnoreCase))
+            {
+                mismatchReason = $"link buildMode '{buildMode}' expects DirectShape, found '{cls}'";
+                return false;
+            }
+
+            if ((string.Equals(buildMode, "FamilyInstance", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(buildMode, "HostedDoorFamily", StringComparison.OrdinalIgnoreCase))
+                && !string.Equals(cls, "FamilyInstance", StringComparison.OrdinalIgnoreCase))
+            {
+                mismatchReason = $"link buildMode '{buildMode}' expects FamilyInstance, found '{cls}'";
+                return false;
+            }
+
+            if (string.Equals(buildMode, "NativeBasicWall", StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(cls, "Wall", StringComparison.OrdinalIgnoreCase))
+            {
+                mismatchReason = $"link buildMode '{buildMode}' expects Wall, found '{cls}'";
+                return false;
+            }
+        }
+
+        return ValidateStampedKanizuMetadata(entry.CanonicalId, entry.GisId, entry.GisRevitKey, element, out mismatchReason);
+    }
+
+    /// <summary>
+    /// Verifies that a live Revit element described by <paramref name="element"/> matches the expected
+    /// Revit class, category, <c>DirectShape.ApplicationId</c>, and stamped Kanizu ownership metadata
+    /// for <paramref name="entry"/> so corrupt linkage can never migrate or delete an unrelated Revit element (F12).
+    /// </summary>
+    public static bool ValidateLiveElementForVerticalLink(
+        VerticalImportLinkElement entry,
+        LiveRevitElementDescriptor element,
+        out string? mismatchReason)
+    {
+        if (entry is null)
+        {
+            mismatchReason = "Vertical link entry is null.";
+            return false;
+        }
+
+        if (element is null)
+        {
+            mismatchReason = "Live Revit element descriptor is null.";
+            return false;
+        }
+
+        string kind = (entry.Kind ?? string.Empty).Trim().ToLowerInvariant();
+        string cls = (element.ElementClass ?? string.Empty).Trim();
+        string buildMode = (entry.BuildMode ?? string.Empty).Trim();
+        string baseCanonicalId = VerticalImportLinkFile.GetBaseCanonicalId(entry.CanonicalId);
+
+        switch (kind)
+        {
+            case "stairs":
+                bool isStairClass = string.Equals(cls, "Stairs", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(cls, "DirectShape", StringComparison.OrdinalIgnoreCase);
+                if (!isStairClass)
+                {
+                    mismatchReason = $"expected Stairs or DirectShape for kind 'stairs', found '{cls}'";
+                    return false;
+                }
+
+                if (string.Equals(cls, "DirectShape", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!string.Equals(element.DirectShapeApplicationId, VerticalDirectShapeApplicationId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        mismatchReason = $"DirectShape ApplicationId '{element.DirectShapeApplicationId ?? "(none)"}' does not match '{VerticalDirectShapeApplicationId}'";
+                        return false;
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(element.DirectShapeApplicationDataId)
+                        && !string.IsNullOrWhiteSpace(baseCanonicalId)
+                        && !string.Equals(element.DirectShapeApplicationDataId, baseCanonicalId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        mismatchReason = $"DirectShape ApplicationDataId '{element.DirectShapeApplicationDataId}' does not match canonicalId '{baseCanonicalId}'";
+                        return false;
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(element.CategoryName)
+                        && !string.Equals(element.CategoryName, "OST_Stairs", StringComparison.OrdinalIgnoreCase)
+                        && !string.Equals(element.CategoryName, "OST_GenericModel", StringComparison.OrdinalIgnoreCase))
+                    {
+                        mismatchReason = $"unexpected DirectShape category '{element.CategoryName}' for kind 'stairs'";
+                        return false;
+                    }
+                }
+                else if (!string.IsNullOrWhiteSpace(element.CategoryName)
+                    && !string.Equals(element.CategoryName, "OST_Stairs", StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(element.CategoryName, "Stairs", StringComparison.OrdinalIgnoreCase))
+                {
+                    mismatchReason = $"expected category OST_Stairs for kind 'stairs', found '{element.CategoryName}'";
+                    return false;
+                }
+
+                break;
+
+            case "escalator":
+            case "movingwalkway":
+            case "elevator":
+                bool isEquipClass = string.Equals(cls, "FamilyInstance", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(cls, "DirectShape", StringComparison.OrdinalIgnoreCase);
+                if (!isEquipClass)
+                {
+                    mismatchReason = $"expected FamilyInstance or DirectShape for kind '{kind}', found '{cls}'";
+                    return false;
+                }
+
+                if (string.Equals(cls, "DirectShape", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!string.Equals(element.DirectShapeApplicationId, VerticalDirectShapeApplicationId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        mismatchReason = $"DirectShape ApplicationId '{element.DirectShapeApplicationId ?? "(none)"}' does not match '{VerticalDirectShapeApplicationId}'";
+                        return false;
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(element.DirectShapeApplicationDataId)
+                        && !string.IsNullOrWhiteSpace(baseCanonicalId)
+                        && !string.Equals(element.DirectShapeApplicationDataId, baseCanonicalId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        mismatchReason = $"DirectShape ApplicationDataId '{element.DirectShapeApplicationDataId}' does not match canonicalId '{baseCanonicalId}'";
+                        return false;
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(element.CategoryName)
+                        && !ValidVerticalEquipmentDirectShapeCategories.Contains(element.CategoryName!))
+                    {
+                        mismatchReason = $"unexpected DirectShape category '{element.CategoryName}' for kind '{kind}'";
+                        return false;
+                    }
+                }
+                else if (!string.IsNullOrWhiteSpace(element.CategoryName)
+                    && !ValidVerticalEquipmentFamilyCategories.Contains(element.CategoryName!))
+                {
+                    mismatchReason = $"unexpected category '{element.CategoryName}' for kind '{kind}' FamilyInstance";
+                    return false;
+                }
+
+                break;
+
+            case "void":
+                if (!string.Equals(cls, "Opening", StringComparison.OrdinalIgnoreCase))
+                {
+                    mismatchReason = $"expected Opening for kind 'void', found '{cls}'";
+                    return false;
+                }
+
+                break;
+
+            default:
+                mismatchReason = $"unknown or blank vertical link kind '{entry.Kind}'";
+                return false;
+        }
+
+        if (buildMode.Length > 0)
+        {
+            if (buildMode.IndexOf("DirectShape", StringComparison.OrdinalIgnoreCase) >= 0
+                && !string.Equals(cls, "DirectShape", StringComparison.OrdinalIgnoreCase))
+            {
+                mismatchReason = $"link buildMode '{buildMode}' expects DirectShape, found '{cls}'";
+                return false;
+            }
+
+            if (string.Equals(buildMode, "FamilyInstance", StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(cls, "FamilyInstance", StringComparison.OrdinalIgnoreCase))
+            {
+                mismatchReason = $"link buildMode '{buildMode}' expects FamilyInstance, found '{cls}'";
+                return false;
+            }
+
+            if ((string.Equals(buildMode, "NativeStraightRuns", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(buildMode, "FallbackSketchedRun", StringComparison.OrdinalIgnoreCase))
+                && !string.Equals(cls, "Stairs", StringComparison.OrdinalIgnoreCase))
+            {
+                mismatchReason = $"link buildMode '{buildMode}' expects Stairs, found '{cls}'";
+                return false;
+            }
+
+            if (string.Equals(buildMode, "Opening", StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(cls, "Opening", StringComparison.OrdinalIgnoreCase))
+            {
+                mismatchReason = $"link buildMode '{buildMode}' expects Opening, found '{cls}'";
+                return false;
+            }
+        }
+
+        return ValidateStampedKanizuMetadata(baseCanonicalId, entry.GisId, entry.GisRevitKey, element, out mismatchReason);
+    }
+
+    private static bool ValidateStampedKanizuMetadata(
+        string? canonicalId,
+        string? expectedGisId,
+        string? expectedGisRevitKey,
+        LiveRevitElementDescriptor element,
+        out string? mismatchReason)
+    {
+        string trimmedCanonical = (canonicalId ?? string.Empty).Trim();
+        string trimmedExpectedGisId = (expectedGisId ?? string.Empty).Trim();
+        string trimmedExpectedRevitKey = (expectedGisRevitKey ?? string.Empty).Trim();
+
+        if (!string.IsNullOrWhiteSpace(element.GisId) && trimmedExpectedGisId.Length > 0)
+        {
+            bool matchesGisId = string.Equals(element.GisId, trimmedExpectedGisId, StringComparison.OrdinalIgnoreCase)
+                || (trimmedCanonical.Length > 0 && string.Equals(element.GisId, trimmedCanonical, StringComparison.OrdinalIgnoreCase));
+            if (!matchesGisId)
+            {
+                mismatchReason = $"live element Kanizu id '{element.GisId}' does not match sidecar gisId '{trimmedExpectedGisId}'";
+                return false;
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(element.GisRevitKey) && trimmedExpectedRevitKey.Length > 0)
+        {
+            bool matchesRevitKey = string.Equals(element.GisRevitKey, trimmedExpectedRevitKey, StringComparison.OrdinalIgnoreCase)
+                || (trimmedCanonical.Length > 0 && string.Equals(element.GisRevitKey, trimmedCanonical, StringComparison.OrdinalIgnoreCase));
+            if (!matchesRevitKey)
+            {
+                mismatchReason = $"live element Kanizu gis_key '{element.GisRevitKey}' does not match sidecar gisRevitKey '{trimmedExpectedRevitKey}'";
+                return false;
+            }
+        }
+
+        mismatchReason = null;
+        return true;
+    }
+
     /// <summary>
     /// Resolves shell-import linkage strictly from model-owned <paramref name="modelOwnedLinkJson"/> when present,
     /// or (for existing projects without model-owned linkage yet) reads and validates a legacy
     /// <c>*.shell-import.json</c> sidecar read-only against live Revit <c>UniqueId</c>s in the open document.
-    /// Rejects corrupt, ambiguous, station-mismatched, or completely unmatched sidecars cleanly instead of
+    /// Rejects corrupt, empty, ambiguous, station-mismatched, or completely unmatched sidecars cleanly instead of
     /// silently falling back to null and duplicating elements.
     /// </summary>
     public static HandoverLinkResolutionResult<ShellImportLinkFile> ResolveShellLink(
@@ -67,14 +513,58 @@ public static class KanizuBootstrapLegacySidecarMigrator
         bool isExistingProjectSync,
         Func<string, bool> elementExistsByUniqueId)
     {
-        if (manifest is null)
-        {
-            throw new ArgumentNullException(nameof(manifest));
-        }
-
         if (elementExistsByUniqueId is null)
         {
             throw new ArgumentNullException(nameof(elementExistsByUniqueId));
+        }
+
+        return ResolveShellLinkCore(
+            modelOwnedLinkJson,
+            handoverFilePath,
+            manifest,
+            isExistingProjectSync,
+            elementExistsByUniqueId,
+            resolveLiveElement: null);
+    }
+
+    /// <summary>
+    /// Resolves shell-import linkage strictly from model-owned <paramref name="modelOwnedLinkJson"/> when present,
+    /// or validates and migrates a legacy <c>*.shell-import.json</c> sidecar read-only against live Revit
+    /// element descriptors (verifying UID existence, Revit element class/category, <c>DirectShape.ApplicationId</c>,
+    /// and stamped Kanizu ownership metadata so corrupt mappings can never delete an unrelated Revit element — F12).
+    /// </summary>
+    public static HandoverLinkResolutionResult<ShellImportLinkFile> ResolveShellLink(
+        string? modelOwnedLinkJson,
+        string? handoverFilePath,
+        KanizuBootstrapManifest manifest,
+        bool isExistingProjectSync,
+        Func<string, LiveRevitElementDescriptor?> resolveLiveElement)
+    {
+        if (resolveLiveElement is null)
+        {
+            throw new ArgumentNullException(nameof(resolveLiveElement));
+        }
+
+        return ResolveShellLinkCore(
+            modelOwnedLinkJson,
+            handoverFilePath,
+            manifest,
+            isExistingProjectSync,
+            elementExistsByUniqueId: null,
+            resolveLiveElement);
+    }
+
+    private static HandoverLinkResolutionResult<ShellImportLinkFile> ResolveShellLinkCore(
+        string? modelOwnedLinkJson,
+        string? handoverFilePath,
+        KanizuBootstrapManifest manifest,
+        bool isExistingProjectSync,
+        Func<string, bool>? elementExistsByUniqueId,
+        Func<string, LiveRevitElementDescriptor?>? resolveLiveElement)
+    {
+        if (manifest is null)
+        {
+            throw new ArgumentNullException(nameof(manifest));
         }
 
         if (!string.IsNullOrWhiteSpace(modelOwnedLinkJson))
@@ -133,8 +623,12 @@ public static class KanizuBootstrapLegacySidecarMigrator
             legacyPath!,
             "station-shell",
             e => e.CanonicalId,
+            e => e.Kind,
+            ValidShellKinds,
             e => e.ElementUniqueId,
             elementExistsByUniqueId,
+            resolveLiveElement,
+            ValidateLiveElementForShellLink,
             out int missingCount);
 
         ShellImportLinkFile migrated = new()
@@ -178,14 +672,58 @@ public static class KanizuBootstrapLegacySidecarMigrator
         bool isExistingProjectSync,
         Func<string, bool> elementExistsByUniqueId)
     {
-        if (manifest is null)
-        {
-            throw new ArgumentNullException(nameof(manifest));
-        }
-
         if (elementExistsByUniqueId is null)
         {
             throw new ArgumentNullException(nameof(elementExistsByUniqueId));
+        }
+
+        return ResolveVerticalLinkCore(
+            modelOwnedLinkJson,
+            handoverFilePath,
+            manifest,
+            isExistingProjectSync,
+            elementExistsByUniqueId,
+            resolveLiveElement: null);
+    }
+
+    /// <summary>
+    /// Resolves vertical-import linkage strictly from model-owned <paramref name="modelOwnedLinkJson"/> when present,
+    /// or validates and migrates a legacy <c>*.vertical-import.json</c> sidecar read-only against live Revit
+    /// element descriptors (verifying UID existence, Revit element class/category, <c>DirectShape.ApplicationId</c>,
+    /// and stamped Kanizu ownership metadata — F12).
+    /// </summary>
+    public static HandoverLinkResolutionResult<VerticalImportLinkFile> ResolveVerticalLink(
+        string? modelOwnedLinkJson,
+        string? handoverFilePath,
+        KanizuBootstrapManifest manifest,
+        bool isExistingProjectSync,
+        Func<string, LiveRevitElementDescriptor?> resolveLiveElement)
+    {
+        if (resolveLiveElement is null)
+        {
+            throw new ArgumentNullException(nameof(resolveLiveElement));
+        }
+
+        return ResolveVerticalLinkCore(
+            modelOwnedLinkJson,
+            handoverFilePath,
+            manifest,
+            isExistingProjectSync,
+            elementExistsByUniqueId: null,
+            resolveLiveElement);
+    }
+
+    private static HandoverLinkResolutionResult<VerticalImportLinkFile> ResolveVerticalLinkCore(
+        string? modelOwnedLinkJson,
+        string? handoverFilePath,
+        KanizuBootstrapManifest manifest,
+        bool isExistingProjectSync,
+        Func<string, bool>? elementExistsByUniqueId,
+        Func<string, LiveRevitElementDescriptor?>? resolveLiveElement)
+    {
+        if (manifest is null)
+        {
+            throw new ArgumentNullException(nameof(manifest));
         }
 
         if (!string.IsNullOrWhiteSpace(modelOwnedLinkJson))
@@ -244,8 +782,12 @@ public static class KanizuBootstrapLegacySidecarMigrator
             legacyPath!,
             "vertical-circulation",
             e => e.CanonicalId,
+            e => e.Kind,
+            ValidVerticalKinds,
             e => e.ElementUniqueId,
             elementExistsByUniqueId,
+            resolveLiveElement,
+            ValidateLiveElementForVerticalLink,
             out int missingCount);
 
         VerticalImportLinkFile migrated = new()
@@ -444,13 +986,22 @@ public static class KanizuBootstrapLegacySidecarMigrator
         }
     }
 
+    private delegate bool LiveElementValidator<TElement>(
+        TElement entry,
+        LiveRevitElementDescriptor element,
+        out string? mismatchReason);
+
     private static List<TElement> ValidateAndFilterEntries<TElement>(
         List<TElement>? elements,
         string sidecarPath,
         string handoverKind,
         Func<TElement, string?> getCanonicalId,
+        Func<TElement, string?> getKind,
+        HashSet<string> validKinds,
         Func<TElement, string?> getUniqueId,
-        Func<string, bool> elementExistsByUniqueId,
+        Func<string, bool>? elementExistsByUniqueId,
+        Func<string, LiveRevitElementDescriptor?>? resolveLiveElement,
+        LiveElementValidator<TElement> validateLiveElement,
         out int missingCount)
         where TElement : class
     {
@@ -460,6 +1011,16 @@ public static class KanizuBootstrapLegacySidecarMigrator
             throw new KanizuBootstrapPreflightException(
                 "BS-LINK-LEGACY-CORRUPT",
                 $"Legacy {handoverKind} sidecar '{sidecarPath}' has a null elements list.");
+        }
+
+        // F12: Reject empty-mappings legacy sidecars cleanly so an empty `elements` array cannot
+        // bypass unmatched-sidecar rejection and silently duplicate existing elements.
+        if (elements.Count == 0)
+        {
+            throw new KanizuBootstrapPreflightException(
+                "BS-LINK-LEGACY-UNMATCHED",
+                $"Legacy {handoverKind} sidecar '{sidecarPath}' contains zero element mappings ('elements' is empty). " +
+                "Refusing to adopt an empty legacy sidecar that could bypass unmatched-sidecar checks or silently duplicate elements.");
         }
 
         HashSet<string> seenCanonicalIds = new(StringComparer.Ordinal);
@@ -477,12 +1038,20 @@ public static class KanizuBootstrapLegacySidecarMigrator
             }
 
             string canonicalId = (getCanonicalId(entry) ?? string.Empty).Trim();
+            string kind = (getKind(entry) ?? string.Empty).Trim();
             string uniqueId = (getUniqueId(entry) ?? string.Empty).Trim();
             if (canonicalId.Length == 0 || uniqueId.Length == 0)
             {
                 throw new KanizuBootstrapPreflightException(
                     "BS-LINK-LEGACY-CORRUPT",
                     $"Legacy {handoverKind} sidecar '{sidecarPath}' entry elements[{i}] is missing canonicalId or elementUniqueId.");
+            }
+
+            if (kind.Length == 0 || !validKinds.Contains(kind))
+            {
+                throw new KanizuBootstrapPreflightException(
+                    "BS-LINK-LEGACY-CORRUPT",
+                    $"Legacy {handoverKind} sidecar '{sidecarPath}' entry elements[{i}] ('{canonicalId}') has invalid or missing kind '{kind}'.");
             }
 
             if (!seenCanonicalIds.Add(canonicalId))
@@ -501,7 +1070,26 @@ public static class KanizuBootstrapLegacySidecarMigrator
 
             canonicalByUniqueId[uniqueId] = canonicalId;
 
-            if (elementExistsByUniqueId(uniqueId))
+            if (resolveLiveElement is not null)
+            {
+                LiveRevitElementDescriptor? liveDescriptor = resolveLiveElement(uniqueId);
+                if (liveDescriptor is null)
+                {
+                    missingCount++;
+                    continue;
+                }
+
+                if (!validateLiveElement(entry, liveDescriptor, out string? mismatchReason))
+                {
+                    throw new KanizuBootstrapPreflightException(
+                        "BS-LINK-LEGACY-MISMATCH",
+                        $"Legacy {handoverKind} sidecar '{sidecarPath}' maps '{canonicalId}' (kind='{kind}') to live Revit element '{uniqueId}' that does not match ({mismatchReason}). " +
+                        "Refusing to adopt corrupt linkage that could modify or delete an unrelated Revit element.");
+                }
+
+                live.Add(entry);
+            }
+            else if (elementExistsByUniqueId is not null && elementExistsByUniqueId(uniqueId))
             {
                 live.Add(entry);
             }
@@ -511,7 +1099,7 @@ public static class KanizuBootstrapLegacySidecarMigrator
             }
         }
 
-        if (elements.Count > 0 && live.Count == 0)
+        if (live.Count == 0)
         {
             throw new KanizuBootstrapPreflightException(
                 "BS-LINK-LEGACY-UNMATCHED",

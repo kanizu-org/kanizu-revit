@@ -11,6 +11,7 @@ using NetTopologySuite.Geometries;
 using NetTopologySuite.Operation.Union;
 using Newtonsoft.Json.Linq;
 using RevitGeoSuite.Core.Coordinates;
+using RevitGeoSuite.FloorPlanExport.Core.Bootstrap;
 using RevitGeoSuite.FloorPlanExport.Core.Standards;
 using RevitGeoSuite.FloorPlanExport.Core.UnitFloors;
 using RevitGeoSuite.FloorPlanExport.Core.VerticalImport;
@@ -20,6 +21,7 @@ using RevitGeoSuite.RevitInterop.GeoPlacement;
 using RevitGeoSuite.RevitInterop.Storage;
 using RevitGeoSuite.SharedUI.Shell;
 using RevitGeoSuite.SharedUI.Web.Contracts;
+using RevitGeoSuite.Shell.Bootstrap;
 using NtsGeometry = NetTopologySuite.Geometries.Geometry;
 using NtsPolygon = NetTopologySuite.Geometries.Polygon;
 using RevitTransaction = Autodesk.Revit.DB.Transaction;
@@ -76,8 +78,8 @@ public sealed class VerticalImportApplyHandler : IRpcHandler
 
 internal static class VerticalImportWork
 {
-    private const string DirectShapeApplicationId = "Kanizu.VerticalImport";
-    private const string VoidAdditionalHostSeparator = "::host:";
+    private const string DirectShapeApplicationId = KanizuBootstrapLegacySidecarMigrator.VerticalDirectShapeApplicationId;
+    private const string VoidAdditionalHostSeparator = VerticalImportLinkFile.VoidAdditionalHostSeparator;
     private const double MinRunWidthFeet = 0.50d;
     private const double MinVoidOverlapSqFeet = 0.01d;
     private const double MillimetersToFeet = VerticalImportReferenceFrame.MetersToFeet / 1000.0d;
@@ -267,7 +269,7 @@ internal static class VerticalImportWork
             ElevatorFamilyName = !string.IsNullOrWhiteSpace(request.ElevatorFamilyName)
                 ? request.ElevatorFamilyName.Trim()
                 : VerticalImportPlanOptions.DefaultElevatorFamilyName,
-            ElementExistsByUniqueId = uid => !string.IsNullOrWhiteSpace(uid) && doc.GetElement(uid) is not null,
+            ElementExistsByUniqueId = uid => !string.IsNullOrWhiteSpace(uid) && doc.GetElement(uid) is Element elem && elem.IsValidObject,
         };
 
         if (request.MaxRiserHeightMeters.HasValue && request.MaxRiserHeightMeters.Value > 0.05d)
@@ -691,9 +693,26 @@ internal static class VerticalImportWork
                     {
                         if (!IsActionable(voidPlan.Action))
                         {
-                            skipped++;
-                            CarryOverVoidOrRecordSkip(nextLink, previousElements, voidPlan.Id, voidPlan.Action);
-                            results.Add(SkippedResult(voidPlan.Id, "void", voidPlan.Action, "Opening", previousById));
+                            bool carried = CarryOverVoidOrRecordSkip(doc, nextLink, previousElements, voidPlan.Id, voidPlan.Action);
+                            if (voidPlan.Action == VerticalImportElementAction.SkipExisting && !carried)
+                            {
+                                failed++;
+                                results.Add(new VerticalImportApplyResultItem
+                                {
+                                    Id = voidPlan.Id,
+                                    Kind = "void",
+                                    Action = voidPlan.Action.ToString(),
+                                    Status = "Failed",
+                                    BuildMode = "Opening",
+                                    Message = $"Void '{voidPlan.Id}' could not verify live Revit existence for all linked host openings.",
+                                });
+                            }
+                            else
+                            {
+                                skipped++;
+                                results.Add(SkippedResult(voidPlan.Id, "void", voidPlan.Action, "Opening", previousById));
+                            }
+
                             continue;
                         }
 
@@ -813,9 +832,25 @@ internal static class VerticalImportWork
 
                 foreach (StairwellVoidPlan voidPlan in plan.Voids)
                 {
-                    skipped++;
-                    CarryOverVoidOrRecordSkip(nextLink, previousElements, voidPlan.Id, voidPlan.Action);
-                    results.Add(SkippedResult(voidPlan.Id, "void", voidPlan.Action, "Opening", previousById));
+                    bool carried = CarryOverVoidOrRecordSkip(doc, nextLink, previousElements, voidPlan.Id, voidPlan.Action);
+                    if (voidPlan.Action == VerticalImportElementAction.SkipExisting && !carried)
+                    {
+                        failed++;
+                        results.Add(new VerticalImportApplyResultItem
+                        {
+                            Id = voidPlan.Id,
+                            Kind = "void",
+                            Action = voidPlan.Action.ToString(),
+                            Status = "Failed",
+                            BuildMode = "Opening",
+                            Message = $"Void '{voidPlan.Id}' could not verify live Revit existence for all linked host openings.",
+                        });
+                    }
+                    else
+                    {
+                        skipped++;
+                        results.Add(SkippedResult(voidPlan.Id, "void", voidPlan.Action, "Opening", previousById));
+                    }
                 }
             }
 
@@ -1885,7 +1920,8 @@ internal static class VerticalImportWork
         });
     }
 
-    private static void CarryOverVoidOrRecordSkip(
+    private static bool CarryOverVoidOrRecordSkip(
+        Document doc,
         VerticalImportLinkFile nextLink,
         List<VerticalImportLinkElement> previousElements,
         string canonicalId,
@@ -1893,21 +1929,52 @@ internal static class VerticalImportWork
     {
         if (action == VerticalImportElementAction.SkipExisting)
         {
-            bool carried = false;
+            // F11: Verify live Revit existence for ALL linked openings (primary AND every secondary ::host: opening)
+            // before carrying over a SkipExisting void so a deleted secondary opening can never survive as a stale mapping.
+            List<VerticalImportLinkElement> matching = new();
+            bool hasPrimary = false;
+            bool allLive = true;
+
             foreach (VerticalImportLinkElement prev in previousElements)
             {
-                if (string.Equals(prev.CanonicalId, canonicalId, StringComparison.Ordinal) ||
-                    prev.CanonicalId.StartsWith(canonicalId + VoidAdditionalHostSeparator, StringComparison.Ordinal))
+                bool isPrimary = string.Equals(prev.CanonicalId, canonicalId, StringComparison.Ordinal);
+                bool isSecondary = !isPrimary
+                    && prev.CanonicalId.StartsWith(canonicalId + VoidAdditionalHostSeparator, StringComparison.Ordinal);
+                if (!isPrimary && !isSecondary)
                 {
-                    nextLink.Elements.Add(prev);
-                    carried = true;
+                    continue;
                 }
+
+                if (isPrimary)
+                {
+                    hasPrimary = true;
+                }
+
+                Element? liveElem = !string.IsNullOrWhiteSpace(prev.ElementUniqueId)
+                    ? doc.GetElement(prev.ElementUniqueId)
+                    : null;
+                if (liveElem is not Opening || !liveElem.IsValidObject)
+                {
+                    allLive = false;
+                    break;
+                }
+
+                matching.Add(prev);
             }
 
-            if (carried)
+            if (hasPrimary && allLive && matching.Count > 0)
             {
-                return;
+                nextLink.Elements.AddRange(matching);
+                return true;
             }
+
+            nextLink.Skipped.Add(new VerticalImportLinkSkipped
+            {
+                CanonicalId = canonicalId,
+                Kind = "void",
+                Reason = "MissingLinkedOpening",
+            });
+            return false;
         }
 
         nextLink.Skipped.Add(new VerticalImportLinkSkipped
@@ -1916,6 +1983,7 @@ internal static class VerticalImportWork
             Kind = "void",
             Reason = action.ToString(),
         });
+        return true;
     }
 
     private static HashSet<string> CollectIdsToDeleteBeforeCreate(
@@ -1958,7 +2026,7 @@ internal static class VerticalImportWork
 
         foreach (StairwellVoidPlan v in plan.Voids)
         {
-            if (v.Action == VerticalImportElementAction.Update)
+            if (v.Action == VerticalImportElementAction.Update || v.Action == VerticalImportElementAction.Create)
             {
                 ids.Add(v.Id);
             }
@@ -2000,18 +2068,24 @@ internal static class VerticalImportWork
     {
         try
         {
+            // F12: Never fall back to an arbitrary numeric ElementId when ElementUniqueId is populated,
+            // and always verify live Revit element class/category + Kanizu ownership metadata before deleting.
             Element? elem = !string.IsNullOrWhiteSpace(entry.ElementUniqueId)
                 ? doc.GetElement(entry.ElementUniqueId)
-                : null;
-            if (elem is null && entry.ElementId > 0)
+                : (entry.ElementId > 0 ? doc.GetElement(new ElementId(entry.ElementId)) : null);
+
+            if (elem is null || !elem.IsValidObject)
             {
-                elem = doc.GetElement(new ElementId(entry.ElementId));
+                return;
             }
 
-            if (elem is not null)
+            LiveRevitElementDescriptor descriptor = KanizuBootstrapSyncCoordinator.DescribeLiveElement(elem);
+            if (!KanizuBootstrapLegacySidecarMigrator.ValidateLiveElementForVerticalLink(entry, descriptor, out _))
             {
-                doc.Delete(elem.Id);
+                return;
             }
+
+            doc.Delete(elem.Id);
         }
         catch
         {

@@ -56,9 +56,15 @@ public static class KanizuBootstrapSyncPlanner
 
     /// <summary>
     /// Computes the wrapped angular difference in radians in <c>[0, pi]</c>.
+    /// Returns <see cref="double.NaN"/> when either input is non-finite.
     /// </summary>
     public static double WrappedAngleDifferenceRadians(double aRadians, double bRadians)
     {
+        if (!IsFinite(aRadians) || !IsFinite(bRadians))
+        {
+            return double.NaN;
+        }
+
         double diff = (aRadians - bRadians) % (2.0d * Math.PI);
         if (diff > Math.PI)
         {
@@ -70,6 +76,184 @@ public static class KanizuBootstrapSyncPlanner
         }
 
         return Math.Abs(diff);
+    }
+
+    /// <summary>
+    /// Pure-C# builder and fail-closed validator for live Revit shared-coordinate transform samples (P0-4 / F7).
+    /// Fails closed whenever <c>ActiveProjectLocation</c>, <c>SurveyPoint</c>, <c>ProjectPosition</c>, or
+    /// <c>SiteLocation</c> is missing (never fabricating zero coordinates!) or when any numeric component
+    /// is <c>NaN</c> or infinite.
+    /// </summary>
+    public static bool TryCreateSampledTransformSnapshot(
+        bool hasActiveProjectLocation,
+        bool hasSurveyPoint,
+        bool hasSurveyPosition,
+        bool hasSiteLocation,
+        string? activeProjectLocationName,
+        string? activeProjectLocationUniqueId,
+        double siteLatitudeDeg,
+        double siteLongitudeDeg,
+        double surveyPointEastWestMeters,
+        double surveyPointNorthSouthMeters,
+        double surveyPointElevationMeters,
+        double trueNorthAngleRadians,
+        out SampledSharedCoordinateTransformSnapshot? snapshot,
+        out string? error)
+    {
+        snapshot = null;
+        error = null;
+
+        if (!hasActiveProjectLocation)
+        {
+            error = "Document.ActiveProjectLocation is null.";
+            return false;
+        }
+
+        if (!hasSurveyPoint)
+        {
+            error = "BasePoint.GetSurveyPoint(doc) returned null.";
+            return false;
+        }
+
+        if (!hasSurveyPosition)
+        {
+            error = "ActiveProjectLocation.GetProjectPosition(surveyPoint.Position) returned null.";
+            return false;
+        }
+
+        if (!hasSiteLocation)
+        {
+            error = "Document.SiteLocation is null; refusing to fabricate zero latitude/longitude coordinates.";
+            return false;
+        }
+
+        SampledSharedCoordinateTransformSnapshot candidate = new()
+        {
+            ActiveProjectLocationName = activeProjectLocationName ?? string.Empty,
+            ActiveProjectLocationUniqueId = activeProjectLocationUniqueId ?? string.Empty,
+            SiteLatitudeDeg = siteLatitudeDeg,
+            SiteLongitudeDeg = siteLongitudeDeg,
+            SurveyPointEastWestMeters = surveyPointEastWestMeters,
+            SurveyPointNorthSouthMeters = surveyPointNorthSouthMeters,
+            SurveyPointElevationMeters = surveyPointElevationMeters,
+            TrueNorthAngleRadians = trueNorthAngleRadians,
+        };
+
+        if (!TryValidateTransformSnapshot(candidate, "live shared-coordinate transform", out error))
+        {
+            return false;
+        }
+
+        snapshot = candidate;
+        return true;
+    }
+
+    /// <summary>
+    /// Validates that <paramref name="snapshot"/> is non-null and every numeric component is finite
+    /// (<c>!double.IsNaN(v) &amp;&amp; !double.IsInfinity(v)</c>) so non-finite values can never evade
+    /// tolerance comparisons (P0-4 / F7).
+    /// </summary>
+    public static bool TryValidateTransformSnapshot(
+        SampledSharedCoordinateTransformSnapshot? snapshot,
+        string label,
+        out string? error)
+    {
+        if (snapshot is null)
+        {
+            error = $"{label} is null.";
+            return false;
+        }
+
+        List<string> invalid = new();
+        CheckFinite(snapshot.SurveyPointEastWestMeters, nameof(snapshot.SurveyPointEastWestMeters), invalid);
+        CheckFinite(snapshot.SurveyPointNorthSouthMeters, nameof(snapshot.SurveyPointNorthSouthMeters), invalid);
+        CheckFinite(snapshot.SurveyPointElevationMeters, nameof(snapshot.SurveyPointElevationMeters), invalid);
+        CheckFinite(snapshot.TrueNorthAngleRadians, nameof(snapshot.TrueNorthAngleRadians), invalid);
+        CheckFinite(snapshot.SiteLatitudeDeg, nameof(snapshot.SiteLatitudeDeg), invalid);
+        CheckFinite(snapshot.SiteLongitudeDeg, nameof(snapshot.SiteLongitudeDeg), invalid);
+
+        if (invalid.Count > 0)
+        {
+            error = $"{label} contains non-finite numeric component(s): {string.Join(", ", invalid)}.";
+            return false;
+        }
+
+        error = null;
+        return true;
+    }
+
+    /// <summary>
+    /// Validates that <paramref name="anchor"/> is non-null and every numeric component is finite (P0-4 / F7).
+    /// </summary>
+    public static bool TryValidateAnchorSnapshot(
+        AdoptedBootstrapAnchorSnapshot? anchor,
+        string label,
+        out string? error)
+    {
+        if (anchor is null)
+        {
+            error = $"{label} is null.";
+            return false;
+        }
+
+        List<string> invalid = new();
+        CheckFinite(anchor.EastingMeters, nameof(anchor.EastingMeters), invalid);
+        CheckFinite(anchor.NorthingMeters, nameof(anchor.NorthingMeters), invalid);
+        CheckFinite(anchor.ElevationTpMeters, nameof(anchor.ElevationTpMeters), invalid);
+        CheckFinite(anchor.TrueNorthAngleDeg, nameof(anchor.TrueNorthAngleDeg), invalid);
+        CheckFinite(anchor.Latitude, nameof(anchor.Latitude), invalid);
+        CheckFinite(anchor.Longitude, nameof(anchor.Longitude), invalid);
+
+        if (invalid.Count > 0)
+        {
+            error = $"{label} contains non-finite numeric component(s): {string.Join(", ", invalid)}.";
+            return false;
+        }
+
+        error = null;
+        return true;
+    }
+
+    /// <summary>
+    /// Validates that incoming manifest <paramref name="anchor"/> is non-null and every numeric component is finite (P0-4 / F7).
+    /// </summary>
+    public static bool TryValidateIncomingAnchor(
+        KanizuBootstrapAnchor? anchor,
+        string label,
+        out string? error)
+    {
+        if (anchor is null)
+        {
+            error = $"{label} is null.";
+            return false;
+        }
+
+        List<string> invalid = new();
+        CheckFinite(anchor.EastingM, nameof(anchor.EastingM), invalid);
+        CheckFinite(anchor.NorthingM, nameof(anchor.NorthingM), invalid);
+        CheckFinite(anchor.ElevationTpM, nameof(anchor.ElevationTpM), invalid);
+        CheckFinite(anchor.TrueNorthAngleDeg, nameof(anchor.TrueNorthAngleDeg), invalid);
+        CheckFinite(anchor.Latitude, nameof(anchor.Latitude), invalid);
+        CheckFinite(anchor.Longitude, nameof(anchor.Longitude), invalid);
+
+        if (invalid.Count > 0)
+        {
+            error = $"{label} contains non-finite numeric component(s): {string.Join(", ", invalid)}.";
+            return false;
+        }
+
+        error = null;
+        return true;
+    }
+
+    private static bool IsFinite(double value) => !double.IsNaN(value) && !double.IsInfinity(value);
+
+    private static void CheckFinite(double value, string name, List<string> invalid)
+    {
+        if (!IsFinite(value))
+        {
+            invalid.Add($"{name}={value.ToString(CultureInfo.InvariantCulture)}");
+        }
     }
 
     /// <summary>
@@ -320,6 +504,16 @@ public static class KanizuBootstrapSyncPlanner
             && existingSyncState?.AdoptedAnchor is not null
             && existingSyncState.AdoptedTransform is not null)
         {
+            if (!TryValidateAnchorSnapshot(existingSyncState.AdoptedAnchor, "persisted adopted anchor", out string? anchorErr))
+            {
+                throw new KanizuBootstrapPreflightException("BS-DRIFT-SAMPLE-FAILED", anchorErr!);
+            }
+
+            if (!TryValidateTransformSnapshot(existingSyncState.AdoptedTransform, "persisted adopted transform", out string? transformErr))
+            {
+                throw new KanizuBootstrapPreflightException("BS-DRIFT-SAMPLE-FAILED", transformErr!);
+            }
+
             return (CloneAnchor(existingSyncState.AdoptedAnchor), CloneTransform(existingSyncState.AdoptedTransform));
         }
 
@@ -329,6 +523,11 @@ public static class KanizuBootstrapSyncPlanner
                 ? CloneAnchor(existingSyncState.AdoptedAnchor)
                 : BuildAnchorFromPlan(coordPlan, existingSyncState?.AdoptedAnchor?.AnchorRevision);
 
+            if (!TryValidateAnchorSnapshot(preservedOrInitialAnchor, "adopted anchor", out string? anchorErr))
+            {
+                throw new KanizuBootstrapPreflightException("BS-DRIFT-SAMPLE-FAILED", anchorErr!);
+            }
+
             SampledSharedCoordinateTransformSnapshot preservedOrInitialTransform =
                 existingSyncState?.AdoptedTransform is not null
                     ? CloneTransform(existingSyncState.AdoptedTransform)
@@ -337,6 +536,11 @@ public static class KanizuBootstrapSyncPlanner
                         : throw new KanizuBootstrapPreflightException(
                             "BS-DRIFT-SAMPLE-FAILED",
                             "Could not sample active ProjectLocation shared-coordinate transform while adopting initial baseline.");
+
+            if (!TryValidateTransformSnapshot(preservedOrInitialTransform, "adopted transform", out string? transformErr))
+            {
+                throw new KanizuBootstrapPreflightException("BS-DRIFT-SAMPLE-FAILED", transformErr!);
+            }
 
             return (preservedOrInitialAnchor, preservedOrInitialTransform);
         }
@@ -348,9 +552,18 @@ public static class KanizuBootstrapSyncPlanner
                 "Could not sample active ProjectLocation shared-coordinate transform after placement.");
         }
 
-        return (
-            BuildAnchorFromPlan(coordPlan, existingSyncState?.AdoptedAnchor?.AnchorRevision),
-            CloneTransform(currentLiveTransform));
+        if (!TryValidateTransformSnapshot(currentLiveTransform, "live shared-coordinate transform", out string? liveErr))
+        {
+            throw new KanizuBootstrapPreflightException("BS-DRIFT-SAMPLE-FAILED", liveErr!);
+        }
+
+        AdoptedBootstrapAnchorSnapshot nextAnchor = BuildAnchorFromPlan(coordPlan, existingSyncState?.AdoptedAnchor?.AnchorRevision);
+        if (!TryValidateAnchorSnapshot(nextAnchor, "adopted anchor", out string? nextAnchorErr))
+        {
+            throw new KanizuBootstrapPreflightException("BS-DRIFT-SAMPLE-FAILED", nextAnchorErr!);
+        }
+
+        return (nextAnchor, CloneTransform(currentLiveTransform));
     }
 
     private static AdoptedBootstrapAnchorSnapshot BuildAnchorFromPlan(
@@ -801,13 +1014,36 @@ public static class KanizuBootstrapSyncPlanner
         NorthReference? effectiveNorthRef = parsedNorth;
         BootstrapCoordinateAction action = BootstrapCoordinateAction.ApplySharedCoordinates;
 
+        // F7: Validate incoming manifest anchor has strictly finite numeric components so NaN/Infinity can never bypass guards.
+        if (!TryValidateIncomingAnchor(anchor, "incoming manifest anchor", out string? incomingAnchorError))
+        {
+            requirements.Add(new BootstrapAuthorizationRequirement(
+                "BS-ANCHOR-NONFINITE",
+                flagName: null,
+                isHardBlock: true,
+                existingValue: "(none)",
+                incomingValue: FormatAnchorSummary(anchor, manifest.AnchorRevision),
+                message: incomingAnchorError!));
+        }
+
         if (options.Mode == KanizuBootstrapSyncMode.SyncIntoOpenDocument && existingDocument is not null)
         {
             // P0-4 Step A: Independently compare live project location against persisted transform.
-            // Fail closed whenever a persisted adopted transform exists and live sampling failed or returned null!
+            // Fail closed whenever a persisted adopted transform exists and live sampling failed, returned null,
+            // or either transform contains non-finite (NaN / Infinity) values!
             if (existingDocument.PersistedTransform is not null)
             {
-                if (existingDocument.LiveTransform is null)
+                if (!TryValidateTransformSnapshot(existingDocument.PersistedTransform, "persisted adopted transform", out string? persistedError))
+                {
+                    requirements.Add(new BootstrapAuthorizationRequirement(
+                        "BS-DRIFT-SAMPLE-FAILED",
+                        flagName: null,
+                        isHardBlock: true,
+                        existingValue: FormatTransformSummary(existingDocument.PersistedTransform),
+                        incomingValue: "(invalid persisted transform)",
+                        message: $"Cannot verify live shared-coordinate drift because {persistedError} Refusing to proceed with non-finite transform values."));
+                }
+                else if (existingDocument.LiveTransform is null)
                 {
                     string sampleReason = !string.IsNullOrWhiteSpace(existingDocument.LiveTransformSamplingError)
                         ? existingDocument.LiveTransformSamplingError!
@@ -820,6 +1056,16 @@ public static class KanizuBootstrapSyncPlanner
                         incomingValue: "(sampling failed)",
                         message: $"Cannot verify live shared-coordinate drift against the persisted adopted transform because live transform sampling failed ({sampleReason}). Refusing to proceed without live drift verification."));
                 }
+                else if (!TryValidateTransformSnapshot(existingDocument.LiveTransform, "live shared-coordinate transform", out string? liveError))
+                {
+                    requirements.Add(new BootstrapAuthorizationRequirement(
+                        "BS-DRIFT-SAMPLE-FAILED",
+                        flagName: null,
+                        isHardBlock: true,
+                        existingValue: FormatTransformSummary(existingDocument.PersistedTransform),
+                        incomingValue: FormatTransformSummary(existingDocument.LiveTransform),
+                        message: $"Cannot verify live shared-coordinate drift because {liveError} Refusing to proceed with non-finite transform values."));
+                }
                 else if (DetectTransformDrift(existingDocument.PersistedTransform, existingDocument.LiveTransform, out string liveDriftDetail))
                 {
                     requirements.Add(new BootstrapAuthorizationRequirement(
@@ -831,17 +1077,29 @@ public static class KanizuBootstrapSyncPlanner
                         message: $"Unexplained live shared-coordinate drift detected in Revit document since last adopted sync ({liveDriftDetail}). Restore the adopted project location before re-syncing."));
                 }
             }
-            else if (existingDocument.IsGeoreferenced
-                && existingDocument.LiveTransform is null
-                && !string.IsNullOrWhiteSpace(existingDocument.LiveTransformSamplingError))
+            else if (existingDocument.IsGeoreferenced)
             {
-                requirements.Add(new BootstrapAuthorizationRequirement(
-                    "BS-DRIFT-SAMPLE-FAILED",
-                    flagName: null,
-                    isHardBlock: true,
-                    existingValue: "(georeferenced document)",
-                    incomingValue: "(sampling failed)",
-                    message: $"Cannot verify existing georeferenced placement because live transform sampling failed ({existingDocument.LiveTransformSamplingError})."));
+                if (existingDocument.LiveTransform is null && !string.IsNullOrWhiteSpace(existingDocument.LiveTransformSamplingError))
+                {
+                    requirements.Add(new BootstrapAuthorizationRequirement(
+                        "BS-DRIFT-SAMPLE-FAILED",
+                        flagName: null,
+                        isHardBlock: true,
+                        existingValue: "(georeferenced document)",
+                        incomingValue: "(sampling failed)",
+                        message: $"Cannot verify existing georeferenced placement because live transform sampling failed ({existingDocument.LiveTransformSamplingError})."));
+                }
+                else if (existingDocument.LiveTransform is not null
+                    && !TryValidateTransformSnapshot(existingDocument.LiveTransform, "live shared-coordinate transform", out string? liveGeoError))
+                {
+                    requirements.Add(new BootstrapAuthorizationRequirement(
+                        "BS-DRIFT-SAMPLE-FAILED",
+                        flagName: null,
+                        isHardBlock: true,
+                        existingValue: "(georeferenced document)",
+                        incomingValue: FormatTransformSummary(existingDocument.LiveTransform),
+                        message: $"Cannot verify existing georeferenced placement because {liveGeoError}"));
+                }
             }
 
             // P0-3 Step B: Check CRS changes (projected EPSG, vertical datum, north reference) independently.
@@ -911,55 +1169,68 @@ public static class KanizuBootstrapSyncPlanner
             if (existingDocument.AdoptedAnchor is not null)
             {
                 AdoptedBootstrapAnchorSnapshot adopted = existingDocument.AdoptedAnchor;
-                int adoptedRev = adopted.AnchorRevision ?? 0;
-
-                if (adopted.AnchorRevision.HasValue
-                    && manifest.AnchorRevision.HasValue
-                    && manifest.AnchorRevision.Value < adopted.AnchorRevision.Value)
+                if (!TryValidateAnchorSnapshot(adopted, "persisted adopted anchor", out string? adoptedAnchorError))
                 {
                     requirements.Add(new BootstrapAuthorizationRequirement(
-                        "BS-ANCHOR-REGRESSION",
+                        "BS-ANCHOR-NONFINITE",
                         flagName: null,
                         isHardBlock: true,
-                        existingValue: $"anchorRevision={adopted.AnchorRevision.Value}",
-                        incomingValue: $"anchorRevision={manifest.AnchorRevision.Value}",
-                        message: $"Incoming manifest anchorRevision ({manifest.AnchorRevision.Value}) is lower than the document's adopted anchorRevision ({adopted.AnchorRevision.Value})."));
-                }
-
-                bool anchorChanged = DetectAnchorDifference(adopted, anchor, out string anchorDiffDetail);
-                if (anchorChanged)
-                {
-                    if (!manifest.AnchorRevision.HasValue || manifest.AnchorRevision.Value <= adoptedRev)
-                    {
-                        requirements.Add(new BootstrapAuthorizationRequirement(
-                            "BS-ANCHOR-REV",
-                            flagName: null,
-                            isHardBlock: true,
-                            existingValue: $"anchorRevision={adoptedRev}",
-                            incomingValue: $"anchorRevision={manifest.AnchorRevision?.ToString(CultureInfo.InvariantCulture) ?? "none"} ({anchorDiffDetail})",
-                            message: $"Incoming anchor differs from adopted placement ({anchorDiffDetail}) without a higher anchorRevision (adopted: {adoptedRev}, incoming: {manifest.AnchorRevision?.ToString(CultureInfo.InvariantCulture) ?? "none"}). Re-export with --reanchor to increment anchorRevision."));
-                    }
-                    else
-                    {
-                        requirements.Add(new BootstrapAuthorizationRequirement(
-                            "BS-ANCHOR-REANCHOR",
-                            nameof(KanizuBootstrapSyncOptions.AllowReanchor),
-                            isHardBlock: false,
-                            existingValue: FormatAnchorSummary(adopted),
-                            incomingValue: FormatAnchorSummary(anchor, manifest.AnchorRevision),
-                            message: $"Incoming anchor (revision {manifest.AnchorRevision.Value}) differs from adopted placement ({anchorDiffDetail}). Re-anchoring requires explicit AllowReanchor authorization."));
-                    }
-
-                    action = BootstrapCoordinateAction.UpdateSharedCoordinates;
-                }
-                else if (crsChanged)
-                {
-                    action = BootstrapCoordinateAction.UpdateSharedCoordinates;
+                        existingValue: FormatAnchorSummary(adopted),
+                        incomingValue: FormatAnchorSummary(anchor, manifest.AnchorRevision),
+                        message: $"Cannot compare incoming anchor because {adoptedAnchorError}"));
                 }
                 else
                 {
-                    // P0-4: Skip placement completely on an unchanged already-adopted frame.
-                    action = BootstrapCoordinateAction.SkipUnchangedAdoptedFrame;
+                    int adoptedRev = adopted.AnchorRevision ?? 0;
+
+                    if (adopted.AnchorRevision.HasValue
+                        && manifest.AnchorRevision.HasValue
+                        && manifest.AnchorRevision.Value < adopted.AnchorRevision.Value)
+                    {
+                        requirements.Add(new BootstrapAuthorizationRequirement(
+                            "BS-ANCHOR-REGRESSION",
+                            flagName: null,
+                            isHardBlock: true,
+                            existingValue: $"anchorRevision={adopted.AnchorRevision.Value}",
+                            incomingValue: $"anchorRevision={manifest.AnchorRevision.Value}",
+                            message: $"Incoming manifest anchorRevision ({manifest.AnchorRevision.Value}) is lower than the document's adopted anchorRevision ({adopted.AnchorRevision.Value})."));
+                    }
+
+                    bool anchorChanged = DetectAnchorDifference(adopted, anchor, out string anchorDiffDetail);
+                    if (anchorChanged)
+                    {
+                        if (!manifest.AnchorRevision.HasValue || manifest.AnchorRevision.Value <= adoptedRev)
+                        {
+                            requirements.Add(new BootstrapAuthorizationRequirement(
+                                "BS-ANCHOR-REV",
+                                flagName: null,
+                                isHardBlock: true,
+                                existingValue: $"anchorRevision={adoptedRev}",
+                                incomingValue: $"anchorRevision={manifest.AnchorRevision?.ToString(CultureInfo.InvariantCulture) ?? "none"} ({anchorDiffDetail})",
+                                message: $"Incoming anchor differs from adopted placement ({anchorDiffDetail}) without a higher anchorRevision (adopted: {adoptedRev}, incoming: {manifest.AnchorRevision?.ToString(CultureInfo.InvariantCulture) ?? "none"}). Re-export with --reanchor to increment anchorRevision."));
+                        }
+                        else
+                        {
+                            requirements.Add(new BootstrapAuthorizationRequirement(
+                                "BS-ANCHOR-REANCHOR",
+                                nameof(KanizuBootstrapSyncOptions.AllowReanchor),
+                                isHardBlock: false,
+                                existingValue: FormatAnchorSummary(adopted),
+                                incomingValue: FormatAnchorSummary(anchor, manifest.AnchorRevision),
+                                message: $"Incoming anchor (revision {manifest.AnchorRevision.Value}) differs from adopted placement ({anchorDiffDetail}). Re-anchoring requires explicit AllowReanchor authorization."));
+                        }
+
+                        action = BootstrapCoordinateAction.UpdateSharedCoordinates;
+                    }
+                    else if (crsChanged)
+                    {
+                        action = BootstrapCoordinateAction.UpdateSharedCoordinates;
+                    }
+                    else
+                    {
+                        // P0-4: Skip placement completely on an unchanged already-adopted frame.
+                        action = BootstrapCoordinateAction.SkipUnchangedAdoptedFrame;
+                    }
                 }
             }
             else if (existingDocument.IsGeoreferenced)
@@ -1009,6 +1280,8 @@ public static class KanizuBootstrapSyncPlanner
     /// Compares two sampled Revit transforms against the exact P0-4 drift tolerances:
     /// <c>0.0005 m</c> per projected/elevation component, <c>1e-8 rad</c> wrapped angular difference,
     /// and <c>1e-8 deg</c> per geographic component.
+    /// Explicitly validates that every numeric component of both transforms is finite so <c>NaN</c>
+    /// or infinity can never evade <c>&gt;</c> tolerance checks (F7).
     /// </summary>
     public static bool DetectTransformDrift(
         SampledSharedCoordinateTransformSnapshot persisted,
@@ -1016,6 +1289,22 @@ public static class KanizuBootstrapSyncPlanner
         out string detail)
     {
         List<string> diffs = new();
+
+        if (!TryValidateTransformSnapshot(persisted, "persisted transform", out string? persistedErr))
+        {
+            diffs.Add(persistedErr!);
+        }
+
+        if (!TryValidateTransformSnapshot(live, "live transform", out string? liveErr))
+        {
+            diffs.Add(liveErr!);
+        }
+
+        if (diffs.Count > 0)
+        {
+            detail = string.Join("; ", diffs);
+            return true;
+        }
 
         if (!string.IsNullOrWhiteSpace(persisted.ActiveProjectLocationUniqueId)
             && !string.IsNullOrWhiteSpace(live.ActiveProjectLocationUniqueId)
@@ -1032,37 +1321,37 @@ public static class KanizuBootstrapSyncPlanner
         }
 
         double dE = Math.Abs(live.SurveyPointEastWestMeters - persisted.SurveyPointEastWestMeters);
-        if (dE > AnchorProjectedToleranceMeters)
+        if (!IsFinite(dE) || dE > AnchorProjectedToleranceMeters)
         {
             diffs.Add(string.Format(CultureInfo.InvariantCulture, "dE={0:F6} m (> {1} m)", dE, AnchorProjectedToleranceMeters));
         }
 
         double dN = Math.Abs(live.SurveyPointNorthSouthMeters - persisted.SurveyPointNorthSouthMeters);
-        if (dN > AnchorProjectedToleranceMeters)
+        if (!IsFinite(dN) || dN > AnchorProjectedToleranceMeters)
         {
             diffs.Add(string.Format(CultureInfo.InvariantCulture, "dN={0:F6} m (> {1} m)", dN, AnchorProjectedToleranceMeters));
         }
 
         double dZ = Math.Abs(live.SurveyPointElevationMeters - persisted.SurveyPointElevationMeters);
-        if (dZ > AnchorProjectedToleranceMeters)
+        if (!IsFinite(dZ) || dZ > AnchorProjectedToleranceMeters)
         {
             diffs.Add(string.Format(CultureInfo.InvariantCulture, "dZ={0:F6} m (> {1} m)", dZ, AnchorProjectedToleranceMeters));
         }
 
         double dAngle = WrappedAngleDifferenceRadians(live.TrueNorthAngleRadians, persisted.TrueNorthAngleRadians);
-        if (dAngle > AnchorAngleToleranceRadians)
+        if (!IsFinite(dAngle) || dAngle > AnchorAngleToleranceRadians)
         {
             diffs.Add(string.Format(CultureInfo.InvariantCulture, "dAngle={0:E3} rad (> {1:E1} rad)", dAngle, AnchorAngleToleranceRadians));
         }
 
         double dLat = Math.Abs(live.SiteLatitudeDeg - persisted.SiteLatitudeDeg);
-        if (dLat > AnchorGeographicToleranceDegrees)
+        if (!IsFinite(dLat) || dLat > AnchorGeographicToleranceDegrees)
         {
             diffs.Add(string.Format(CultureInfo.InvariantCulture, "dLat={0:E3} deg (> {1:E1} deg)", dLat, AnchorGeographicToleranceDegrees));
         }
 
         double dLon = Math.Abs(live.SiteLongitudeDeg - persisted.SiteLongitudeDeg);
-        if (dLon > AnchorGeographicToleranceDegrees)
+        if (!IsFinite(dLon) || dLon > AnchorGeographicToleranceDegrees)
         {
             diffs.Add(string.Format(CultureInfo.InvariantCulture, "dLon={0:E3} deg (> {1:E1} deg)", dLon, AnchorGeographicToleranceDegrees));
         }
@@ -1073,6 +1362,8 @@ public static class KanizuBootstrapSyncPlanner
 
     /// <summary>
     /// Compares a persisted adopted anchor against an incoming manifest anchor using the exact P0-4 tolerances.
+    /// Explicitly validates that every numeric component of both anchors is finite so <c>NaN</c> or
+    /// infinity can never evade <c>&gt;</c> tolerance checks (F7).
     /// </summary>
     public static bool DetectAnchorDifference(
         AdoptedBootstrapAnchorSnapshot adopted,
@@ -1081,20 +1372,36 @@ public static class KanizuBootstrapSyncPlanner
     {
         List<string> diffs = new();
 
+        if (!TryValidateAnchorSnapshot(adopted, "adopted anchor", out string? adoptedErr))
+        {
+            diffs.Add(adoptedErr!);
+        }
+
+        if (!TryValidateIncomingAnchor(incoming, "incoming anchor", out string? incomingErr))
+        {
+            diffs.Add(incomingErr!);
+        }
+
+        if (diffs.Count > 0)
+        {
+            detail = string.Join("; ", diffs);
+            return true;
+        }
+
         double dE = Math.Abs(incoming.EastingM - adopted.EastingMeters);
-        if (dE > AnchorProjectedToleranceMeters)
+        if (!IsFinite(dE) || dE > AnchorProjectedToleranceMeters)
         {
             diffs.Add(string.Format(CultureInfo.InvariantCulture, "dE={0:F6} m", dE));
         }
 
         double dN = Math.Abs(incoming.NorthingM - adopted.NorthingMeters);
-        if (dN > AnchorProjectedToleranceMeters)
+        if (!IsFinite(dN) || dN > AnchorProjectedToleranceMeters)
         {
             diffs.Add(string.Format(CultureInfo.InvariantCulture, "dN={0:F6} m", dN));
         }
 
         double dZ = Math.Abs(incoming.ElevationTpM - adopted.ElevationTpMeters);
-        if (dZ > AnchorProjectedToleranceMeters)
+        if (!IsFinite(dZ) || dZ > AnchorProjectedToleranceMeters)
         {
             diffs.Add(string.Format(CultureInfo.InvariantCulture, "dZ={0:F6} m", dZ));
         }
@@ -1102,19 +1409,19 @@ public static class KanizuBootstrapSyncPlanner
         double dAngle = WrappedAngleDifferenceRadians(
             incoming.TrueNorthAngleDeg * DegreesToRadiansFactor,
             adopted.TrueNorthAngleDeg * DegreesToRadiansFactor);
-        if (dAngle > AnchorAngleToleranceRadians)
+        if (!IsFinite(dAngle) || dAngle > AnchorAngleToleranceRadians)
         {
             diffs.Add(string.Format(CultureInfo.InvariantCulture, "dAngle={0:E3} rad", dAngle));
         }
 
         double dLat = Math.Abs(incoming.Latitude - adopted.Latitude);
-        if (dLat > AnchorGeographicToleranceDegrees)
+        if (!IsFinite(dLat) || dLat > AnchorGeographicToleranceDegrees)
         {
             diffs.Add(string.Format(CultureInfo.InvariantCulture, "dLat={0:E3} deg", dLat));
         }
 
         double dLon = Math.Abs(incoming.Longitude - adopted.Longitude);
-        if (dLon > AnchorGeographicToleranceDegrees)
+        if (!IsFinite(dLon) || dLon > AnchorGeographicToleranceDegrees)
         {
             diffs.Add(string.Format(CultureInfo.InvariantCulture, "dLon={0:E3} deg", dLon));
         }

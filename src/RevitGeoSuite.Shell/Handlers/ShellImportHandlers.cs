@@ -8,6 +8,7 @@ using Autodesk.Revit.DB;
 using Autodesk.Revit.DB.Structure;
 using Newtonsoft.Json.Linq;
 using RevitGeoSuite.Core.Coordinates;
+using RevitGeoSuite.FloorPlanExport.Core.Bootstrap;
 using RevitGeoSuite.FloorPlanExport.Core.ShellImport;
 using RevitGeoSuite.FloorPlanExport.Core.Standards;
 using RevitGeoSuite.FloorPlanExport.Core.VerticalImport;
@@ -17,6 +18,7 @@ using RevitGeoSuite.RevitInterop.GeoPlacement;
 using RevitGeoSuite.RevitInterop.Storage;
 using RevitGeoSuite.SharedUI.Shell;
 using RevitGeoSuite.SharedUI.Web.Contracts;
+using RevitGeoSuite.Shell.Bootstrap;
 using RevitTransaction = Autodesk.Revit.DB.Transaction;
 
 namespace RevitGeoSuite.Shell.Handlers;
@@ -321,7 +323,7 @@ internal static class ShellImportWork
             IncludeOpenings = request.IncludeOpenings,
             IncludeTicketGates = request.IncludeTicketGates,
             UpdateExistingOnChange = request.UpdateExistingOnChange,
-            ElementExistsByUniqueId = uid => !string.IsNullOrWhiteSpace(uid) && doc.GetElement(uid) is not null,
+            ElementExistsByUniqueId = uid => !string.IsNullOrWhiteSpace(uid) && doc.GetElement(uid) is Element elem && elem.IsValidObject,
         };
 
         if (request.MinWallLengthMeters.HasValue && request.MinWallLengthMeters.Value >= 0.05d)
@@ -1892,18 +1894,25 @@ internal static class ShellImportWork
     {
         try
         {
+            // F12: Never fall back to an arbitrary numeric ElementId when ElementUniqueId is populated
+            // (a missing UniqueId means the original element was already deleted), and always verify
+            // live Revit element class/category + Kanizu ownership metadata before deleting.
             Element? elem = !string.IsNullOrWhiteSpace(entry.ElementUniqueId)
                 ? doc.GetElement(entry.ElementUniqueId)
-                : null;
-            if (elem is null && entry.ElementId > 0)
+                : (entry.ElementId > 0 ? doc.GetElement(new ElementId(entry.ElementId)) : null);
+
+            if (elem is null || !elem.IsValidObject)
             {
-                elem = doc.GetElement(new ElementId(entry.ElementId));
+                return;
             }
 
-            if (elem is not null && elem.IsValidObject)
+            LiveRevitElementDescriptor descriptor = KanizuBootstrapSyncCoordinator.DescribeLiveElement(elem);
+            if (!KanizuBootstrapLegacySidecarMigrator.ValidateLiveElementForShellLink(entry, descriptor, out _))
             {
-                doc.Delete(elem.Id);
+                return;
             }
+
+            doc.Delete(elem.Id);
         }
         catch
         {

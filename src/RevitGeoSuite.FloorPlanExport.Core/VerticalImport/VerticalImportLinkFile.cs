@@ -17,6 +17,7 @@ public sealed class VerticalImportLinkFile
     public const string Format = "revitgeosuite.vertical-circulation-import";
     public const int CurrentVersion = 1;
     public const string Suffix = ".vertical-import.json";
+    public const string VoidAdditionalHostSeparator = "::host:";
 
     [JsonProperty("format")]
     public string FileFormat { get; set; } = Format;
@@ -86,6 +87,52 @@ public sealed class VerticalImportLinkFile
         }
 
         return map;
+    }
+
+    /// <summary>
+    /// Strips any <see cref="VoidAdditionalHostSeparator"/> (<c>::host:&lt;floorId&gt;</c>) suffix
+    /// from a linked void entry's <see cref="VerticalImportLinkElement.CanonicalId"/>.
+    /// </summary>
+    public static string GetBaseCanonicalId(string? canonicalId)
+    {
+        if (string.IsNullOrWhiteSpace(canonicalId))
+        {
+            return string.Empty;
+        }
+
+        string trimmed = canonicalId!.Trim();
+        int sepIdx = trimmed.IndexOf(VoidAdditionalHostSeparator, StringComparison.Ordinal);
+        return sepIdx > 0 ? trimmed.Substring(0, sepIdx) : trimmed;
+    }
+
+    /// <summary>
+    /// Returns ALL linked elements associated with <paramref name="canonicalId"/>, including both the
+    /// primary entry and every secondary multi-host <c>::host:</c> opening entry (F11).
+    /// </summary>
+    public IReadOnlyList<VerticalImportLinkElement> FindEntriesForCanonicalId(string canonicalId)
+    {
+        if (string.IsNullOrWhiteSpace(canonicalId) || Elements is null || Elements.Count == 0)
+        {
+            return Array.Empty<VerticalImportLinkElement>();
+        }
+
+        string prefix = canonicalId + VoidAdditionalHostSeparator;
+        List<VerticalImportLinkElement> matches = new();
+        foreach (VerticalImportLinkElement item in Elements)
+        {
+            if (item is null || string.IsNullOrWhiteSpace(item.CanonicalId))
+            {
+                continue;
+            }
+
+            if (string.Equals(item.CanonicalId, canonicalId, StringComparison.Ordinal)
+                || item.CanonicalId.StartsWith(prefix, StringComparison.Ordinal))
+            {
+                matches.Add(item);
+            }
+        }
+
+        return Array.AsReadOnly(matches.ToArray());
     }
 
     /// <summary>Atomic write through a temporary file + replace/move so readers never observe partial JSON.</summary>

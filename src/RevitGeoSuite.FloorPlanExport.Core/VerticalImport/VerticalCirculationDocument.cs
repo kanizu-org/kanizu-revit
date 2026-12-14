@@ -572,22 +572,56 @@ public static class VerticalCirculationParser
                 ReadString(obj, "height_basis", "set")));
         }
 
+        // F10: Enforce canonical ID uniqueness across ALL element kinds (flights, shafts, voided_openings)
+        // because VerticalImportLinkFile indexes all imported elements in a single CanonicalId dictionary.
+        Dictionary<string, string> allCanonicalIds = new(StringComparer.Ordinal);
+
         List<VerticalCirculationFlight> flights = new();
         foreach (JToken token in ReadArray(root, "flights", label))
         {
-            flights.Add(ParseFlight(AsObject(token, $"{label}.flights[]"), label));
+            VerticalCirculationFlight flight = ParseFlight(AsObject(token, $"{label}.flights[]"), label);
+            if (allCanonicalIds.TryGetValue(flight.Id, out string? existingKind))
+            {
+                throw new InvalidDataException(
+                    string.Equals(existingKind, "flight", StringComparison.Ordinal)
+                        ? $"{label}.flights[]: duplicate flight id '{flight.Id}'."
+                        : $"{label}.flights[]: duplicate canonical id '{flight.Id}' (already used by {existingKind}).");
+            }
+
+            allCanonicalIds[flight.Id] = "flight";
+            flights.Add(flight);
         }
 
         List<VerticalCirculationShaft> shafts = new();
         foreach (JToken token in ReadArray(root, "shafts", label))
         {
-            shafts.Add(ParseShaft(AsObject(token, $"{label}.shafts[]"), label));
+            VerticalCirculationShaft shaft = ParseShaft(AsObject(token, $"{label}.shafts[]"), label);
+            if (allCanonicalIds.TryGetValue(shaft.Id, out string? existingKind))
+            {
+                throw new InvalidDataException(
+                    string.Equals(existingKind, "shaft", StringComparison.Ordinal)
+                        ? $"{label}.shafts[]: duplicate shaft id '{shaft.Id}'."
+                        : $"{label}.shafts[]: duplicate canonical id '{shaft.Id}' (already used by {existingKind}).");
+            }
+
+            allCanonicalIds[shaft.Id] = "shaft";
+            shafts.Add(shaft);
         }
 
         List<VerticalCirculationVoid> voids = new();
         foreach (JToken token in ReadArray(root, "voided_openings", label))
         {
-            voids.Add(ParseVoid(AsObject(token, $"{label}.voided_openings[]"), label));
+            VerticalCirculationVoid voidOpening = ParseVoid(AsObject(token, $"{label}.voided_openings[]"), label);
+            if (allCanonicalIds.TryGetValue(voidOpening.Id, out string? existingKind))
+            {
+                throw new InvalidDataException(
+                    string.Equals(existingKind, "voided_opening", StringComparison.Ordinal)
+                        ? $"{label}.voided_openings[]: duplicate voided_opening id '{voidOpening.Id}'."
+                        : $"{label}.voided_openings[]: duplicate canonical id '{voidOpening.Id}' (already used by {existingKind}).");
+            }
+
+            allCanonicalIds[voidOpening.Id] = "voided_opening";
+            voids.Add(voidOpening);
         }
 
         return new VerticalCirculationDocument(

@@ -122,6 +122,27 @@ public static class KanizuBootstrapHandoverPreflight
         IEnumerable<(string Id, string Kind, string Action, string Status, string Message, string? UniqueId)>? items,
         Func<string, bool>? elementExistsByUniqueId)
     {
+        ValidateApplyOutcome(
+            handoverKind,
+            failedCount,
+            items,
+            elementExistsByUniqueId,
+            linkedUniqueIdsByItemId: null);
+    }
+
+    /// <summary>
+    /// Validates an individual handover apply response against the P0-2 fail-fast contract AND
+    /// verifies live Revit element existence for EVERY linked Revit UID of every <c>SkipExisting</c>
+    /// item (including multi-host void <c>::host:</c> openings via <paramref name="linkedUniqueIdsByItemId"/>)
+    /// so a deleted secondary opening can never survive as a stale <c>SkipExisting</c> mapping (F11).
+    /// </summary>
+    public static void ValidateApplyOutcome(
+        string handoverKind,
+        int failedCount,
+        IEnumerable<(string Id, string Kind, string Action, string Status, string Message, string? UniqueId)>? items,
+        Func<string, bool>? elementExistsByUniqueId,
+        IReadOnlyDictionary<string, IReadOnlyList<string>>? linkedUniqueIdsByItemId)
+    {
         List<string> errors = new();
 
         if (failedCount > 0)
@@ -145,10 +166,46 @@ public static class KanizuBootstrapHandoverPreflight
                     }
                     else if (elementExistsByUniqueId is not null)
                     {
-                        if (string.IsNullOrWhiteSpace(uniqueId) || !elementExistsByUniqueId(uniqueId!))
+                        List<string> uidsToVerify = new();
+                        if (!string.IsNullOrWhiteSpace(uniqueId))
+                        {
+                            uidsToVerify.Add(uniqueId!.Trim());
+                        }
+
+                        if (linkedUniqueIdsByItemId is not null
+                            && linkedUniqueIdsByItemId.TryGetValue(id, out IReadOnlyList<string>? extraUids)
+                            && extraUids is not null)
+                        {
+                            foreach (string extraUid in extraUids)
+                            {
+                                string trimmed = (extraUid ?? string.Empty).Trim();
+                                if (trimmed.Length == 0)
+                                {
+                                    errors.Add(
+                                        $"{kind} '{id}' reported SkipExisting but a linked Revit opening has a blank UniqueId");
+                                }
+                                else if (!uidsToVerify.Contains(trimmed, StringComparer.Ordinal))
+                                {
+                                    uidsToVerify.Add(trimmed);
+                                }
+                            }
+                        }
+
+                        if (uidsToVerify.Count == 0)
                         {
                             errors.Add(
-                                $"{kind} '{id}' reported SkipExisting but linked Revit element '{(string.IsNullOrWhiteSpace(uniqueId) ? "(none)" : uniqueId)}' does not exist in the document");
+                                $"{kind} '{id}' reported SkipExisting but linked Revit element '(none)' does not exist in the document");
+                        }
+                        else
+                        {
+                            foreach (string uid in uidsToVerify)
+                            {
+                                if (!elementExistsByUniqueId(uid))
+                                {
+                                    errors.Add(
+                                        $"{kind} '{id}' reported SkipExisting but linked Revit element '{uid}' does not exist in the document");
+                                }
+                            }
                         }
                     }
                 }
@@ -291,9 +348,20 @@ public static class KanizuBootstrapHandoverPreflight
             out Dictionary<string, long> manifestLevelByHandoverId,
             errors);
 
+        // F10: Enforce canonical ID uniqueness across ALL shell element kinds (walls, openings, ticket_gates).
+        Dictionary<string, string> allCanonicalIds = new(StringComparer.Ordinal);
         Dictionary<string, StationShellWall> wallsById = new(StringComparer.Ordinal);
         foreach (StationShellWall wall in shell.Walls)
         {
+            if (allCanonicalIds.TryGetValue(wall.Id, out string? existingKind))
+            {
+                errors.Add($"Duplicate canonical id '{wall.Id}' across shell elements ('{existingKind}' and 'wall').");
+            }
+            else
+            {
+                allCanonicalIds[wall.Id] = "wall";
+            }
+
             wallsById[wall.Id] = wall;
             ValidateLevelRef(wall.LevelId, $"wall '{wall.Id}'", handoverLevelIds, manifestLevelByHandoverId, errors);
 
@@ -320,6 +388,15 @@ public static class KanizuBootstrapHandoverPreflight
 
         foreach (StationShellOpening opening in shell.Openings)
         {
+            if (allCanonicalIds.TryGetValue(opening.Id, out string? existingKind))
+            {
+                errors.Add($"Duplicate canonical id '{opening.Id}' across shell elements ('{existingKind}' and 'opening').");
+            }
+            else
+            {
+                allCanonicalIds[opening.Id] = "opening";
+            }
+
             ValidateLevelRef(opening.LevelId, $"opening '{opening.Id}'", handoverLevelIds, manifestLevelByHandoverId, errors);
 
             if (string.IsNullOrWhiteSpace(opening.HostWallId))
@@ -358,6 +435,15 @@ public static class KanizuBootstrapHandoverPreflight
 
         foreach (StationShellTicketGate gate in shell.TicketGates)
         {
+            if (allCanonicalIds.TryGetValue(gate.Id, out string? existingKind))
+            {
+                errors.Add($"Duplicate canonical id '{gate.Id}' across shell elements ('{existingKind}' and 'ticket_gate').");
+            }
+            else
+            {
+                allCanonicalIds[gate.Id] = "ticket_gate";
+            }
+
             ValidateLevelRef(gate.LevelId, $"ticket_gate '{gate.Id}'", handoverLevelIds, manifestLevelByHandoverId, errors);
 
             if (!IsFiniteObb(gate.Obb)
@@ -396,12 +482,22 @@ public static class KanizuBootstrapHandoverPreflight
             out Dictionary<string, long> manifestLevelByHandoverId,
             errors);
 
+        // F10: Enforce canonical ID uniqueness across ALL vertical element kinds (flights, shafts, voided_openings).
+        Dictionary<string, string> allCanonicalIds = new(StringComparer.Ordinal);
         HashSet<string> flightIds = new(StringComparer.Ordinal);
         foreach (VerticalCirculationFlight flight in vert.Flights)
         {
             if (!flightIds.Add(flight.Id))
             {
                 errors.Add($"Duplicate flight id '{flight.Id}'.");
+            }
+            else if (allCanonicalIds.TryGetValue(flight.Id, out string? existingKind))
+            {
+                errors.Add($"Duplicate canonical id '{flight.Id}' across vertical elements ('{existingKind}' and 'flight').");
+            }
+            else
+            {
+                allCanonicalIds[flight.Id] = "flight";
             }
 
             ValidateLevelRef(flight.LowerLevelId, $"flight '{flight.Id}' lower_level_id", handoverLevelIds, manifestLevelByHandoverId, errors);
@@ -446,6 +542,14 @@ public static class KanizuBootstrapHandoverPreflight
             {
                 errors.Add($"Duplicate shaft id '{shaft.Id}'.");
             }
+            else if (allCanonicalIds.TryGetValue(shaft.Id, out string? existingKind))
+            {
+                errors.Add($"Duplicate canonical id '{shaft.Id}' across vertical elements ('{existingKind}' and 'shaft').");
+            }
+            else
+            {
+                allCanonicalIds[shaft.Id] = "shaft";
+            }
 
             if (shaft.StopLevelIds.Count == 0)
             {
@@ -483,6 +587,14 @@ public static class KanizuBootstrapHandoverPreflight
             if (!voidIds.Add(voidOpening.Id))
             {
                 errors.Add($"Duplicate voided_opening id '{voidOpening.Id}'.");
+            }
+            else if (allCanonicalIds.TryGetValue(voidOpening.Id, out string? existingKind))
+            {
+                errors.Add($"Duplicate canonical id '{voidOpening.Id}' across vertical elements ('{existingKind}' and 'voided_opening').");
+            }
+            else
+            {
+                allCanonicalIds[voidOpening.Id] = "voided_opening";
             }
 
             ValidateLevelRef(voidOpening.LevelId, $"voided_opening '{voidOpening.Id}'", handoverLevelIds, manifestLevelByHandoverId, errors);

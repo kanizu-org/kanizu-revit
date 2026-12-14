@@ -398,42 +398,55 @@ public static class StationShellParser
                 heightBasis));
         }
 
+        // F10: Enforce canonical ID uniqueness across ALL element kinds (walls, openings, ticket_gates)
+        // because ShellImportLinkFile indexes all imported elements in a single CanonicalId dictionary.
+        Dictionary<string, string> allCanonicalIds = new(StringComparer.Ordinal);
+
         List<StationShellWall> walls = new();
-        HashSet<string> wallIds = new(StringComparer.Ordinal);
         foreach (JToken token in ReadArray(root, "walls", label))
         {
             StationShellWall wall = ParseWall(AsObject(token, $"{label}.walls[]"), label);
-            if (!wallIds.Add(wall.Id))
+            if (allCanonicalIds.TryGetValue(wall.Id, out string? existingKind))
             {
-                throw new InvalidDataException($"{label}.walls[]: duplicate wall id '{wall.Id}'.");
+                throw new InvalidDataException(
+                    string.Equals(existingKind, "wall", StringComparison.Ordinal)
+                        ? $"{label}.walls[]: duplicate wall id '{wall.Id}'."
+                        : $"{label}.walls[]: duplicate canonical id '{wall.Id}' (already used by {existingKind}).");
             }
 
+            allCanonicalIds[wall.Id] = "wall";
             walls.Add(wall);
         }
 
         List<StationShellOpening> openings = new();
-        HashSet<string> openingIds = new(StringComparer.Ordinal);
         foreach (JToken token in ReadArray(root, "openings", label))
         {
             StationShellOpening opening = ParseOpening(AsObject(token, $"{label}.openings[]"), label);
-            if (!openingIds.Add(opening.Id))
+            if (allCanonicalIds.TryGetValue(opening.Id, out string? existingKind))
             {
-                throw new InvalidDataException($"{label}.openings[]: duplicate opening id '{opening.Id}'.");
+                throw new InvalidDataException(
+                    string.Equals(existingKind, "opening", StringComparison.Ordinal)
+                        ? $"{label}.openings[]: duplicate opening id '{opening.Id}'."
+                        : $"{label}.openings[]: duplicate canonical id '{opening.Id}' (already used by {existingKind}).");
             }
 
+            allCanonicalIds[opening.Id] = "opening";
             openings.Add(opening);
         }
 
         List<StationShellTicketGate> ticketGates = new();
-        HashSet<string> gateIds = new(StringComparer.Ordinal);
         foreach (JToken token in ReadArray(root, "ticket_gates", label))
         {
             StationShellTicketGate gate = ParseTicketGate(AsObject(token, $"{label}.ticket_gates[]"), label);
-            if (!gateIds.Add(gate.Id))
+            if (allCanonicalIds.TryGetValue(gate.Id, out string? existingKind))
             {
-                throw new InvalidDataException($"{label}.ticket_gates[]: duplicate ticket gate id '{gate.Id}'.");
+                throw new InvalidDataException(
+                    string.Equals(existingKind, "ticket_gate", StringComparison.Ordinal)
+                        ? $"{label}.ticket_gates[]: duplicate ticket gate id '{gate.Id}'."
+                        : $"{label}.ticket_gates[]: duplicate canonical id '{gate.Id}' (already used by {existingKind}).");
             }
 
+            allCanonicalIds[gate.Id] = "ticket_gate";
             ticketGates.Add(gate);
         }
 

@@ -131,7 +131,7 @@ public static class VerticalImportPlanner
 
         foreach (VerticalCirculationVoid voidOpening in document.VoidedOpenings)
         {
-            voids.Add(PlanVoid(voidOpening, matchByKanizuId, projector, effectiveOptions, existingById, allWarnings));
+            voids.Add(PlanVoid(voidOpening, matchByKanizuId, projector, effectiveOptions, existingLinkFile, allWarnings));
         }
 
         return new VerticalImportPlan(
@@ -1257,7 +1257,7 @@ public static class VerticalImportPlanner
         Dictionary<string, VerticalImportLevelMatch> matchByKanizuId,
         VerticalImportCoordinateProjector projector,
         VerticalImportPlanOptions options,
-        Dictionary<string, VerticalImportLinkElement> existingById,
+        VerticalImportLinkFile? existingLinkFile,
         List<VerticalImportWarning> globalWarnings)
     {
         List<string> warningKeys = new();
@@ -1323,7 +1323,7 @@ public static class VerticalImportPlanner
         }
         else
         {
-            (action, existingUid) = ResolveIdempotentAction(voidOpening.Id, hash, existingById, options);
+            (action, existingUid) = ResolveVoidIdempotentAction(voidOpening.Id, hash, existingLinkFile, options);
         }
 
         return new StairwellVoidPlan(
@@ -1737,6 +1737,74 @@ public static class VerticalImportPlanner
         }
 
         return (VerticalImportElementAction.Update, existing.ElementUniqueId);
+    }
+
+    /// <summary>
+    /// Resolves idempotent action for a stairwell/shaft slab void cutout across ALL linked openings
+    /// (both the primary entry and every secondary multi-host <c>::host:</c> opening entry) so a
+    /// manually deleted secondary opening can never survive as a stale <c>SkipExisting</c> mapping (F11).
+    /// </summary>
+    private static (VerticalImportElementAction Action, string? ExistingUniqueId) ResolveVoidIdempotentAction(
+        string canonicalId,
+        string contentHash,
+        VerticalImportLinkFile? existingLinkFile,
+        VerticalImportPlanOptions options)
+    {
+        IReadOnlyList<VerticalImportLinkElement> linkedEntries = existingLinkFile is not null
+            ? existingLinkFile.FindEntriesForCanonicalId(canonicalId)
+            : Array.Empty<VerticalImportLinkElement>();
+        if (linkedEntries.Count == 0)
+        {
+            return (VerticalImportElementAction.Create, null);
+        }
+
+        VerticalImportLinkElement? primary = null;
+        bool allLive = true;
+        bool anyLive = false;
+        string? firstLiveUid = null;
+
+        foreach (VerticalImportLinkElement entry in linkedEntries)
+        {
+            bool isPrimary = string.Equals(entry.CanonicalId, canonicalId, StringComparison.Ordinal);
+            if (isPrimary && primary is null)
+            {
+                primary = entry;
+            }
+
+            bool entryLive = !string.IsNullOrWhiteSpace(entry.ElementUniqueId)
+                && (options.ElementExistsByUniqueId is null || options.ElementExistsByUniqueId(entry.ElementUniqueId));
+            if (entryLive)
+            {
+                anyLive = true;
+                firstLiveUid ??= entry.ElementUniqueId;
+            }
+            else
+            {
+                allLive = false;
+            }
+        }
+
+        if (primary is null)
+        {
+            allLive = false;
+        }
+
+        if (!allLive)
+        {
+            // If any linked opening still exists (e.g., primary exists while a secondary ::host: opening was deleted),
+            // schedule Update so Apply removes the surviving partial opening(s) cleanly before re-cutting all host floors.
+            return anyLive
+                ? (VerticalImportElementAction.Update, firstLiveUid)
+                : (VerticalImportElementAction.Create, null);
+        }
+
+        if (!options.UpdateExistingOnChange ||
+            string.Equals(primary!.ContentHash, contentHash, StringComparison.OrdinalIgnoreCase))
+        {
+            return (VerticalImportElementAction.SkipExisting, primary!.ElementUniqueId);
+        }
+
+        return (VerticalImportElementAction.Update, primary!.ElementUniqueId);
     }
 
     private static string NormalizeDirection(VerticalTravelDirection direction)
