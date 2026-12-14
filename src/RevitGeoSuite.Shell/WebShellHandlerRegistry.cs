@@ -55,6 +55,7 @@ internal static class WebShellHandlerRegistry
         bridge.RegisterHandler(new DialogOpenFileHandler());
         bridge.RegisterHandler(new PlateauScanFolderHandler(jobs));
         bridge.RegisterHandler(new PlateauImportTilesHandler(jobs));
+        bridge.RegisterHandler(new PlateauSelectionContextHandler());
         bridge.RegisterHandler(new PlateauGroundImportHandler(jobs));
         bridge.RegisterHandler(new PlateauOnlineCatalogHandler(jobs));
         bridge.RegisterHandler(new PlateauAreaLocationHandler());

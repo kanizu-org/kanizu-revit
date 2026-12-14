@@ -8,7 +8,9 @@
   import markerShadow from 'leaflet/dist/images/marker-shadow.png'
   import { mapCursor } from '$lib/shell/cursor'
   import {
+    contextOutlineStyle,
     marqueeStyle,
+    radiusRingStyle,
     referencePointStyle,
     resolveMapPalette,
     selectableAreaStyle,
@@ -45,6 +47,8 @@
   let featureSelectionLayer: L.GeoJSON | null = null
   let featureSelectionHalo: L.GeoJSON | null = null
   let selectableAreaLayer: L.FeatureGroup | null = null
+  let contextOutlineLayer: L.GeoJSON | null = null
+  let radiusRingLayer: L.Circle | null = null
   let featureSelectionInteractive = false
   let rectangleStart: L.LatLng | null = null
   let rectangleLayer: L.Rectangle | null = null
@@ -375,6 +379,57 @@
         map.fitBounds(bounds, { padding: [40, 40] })
       }
     }
+
+    raiseContextLayers()
+  }
+
+  // The footprint and the radius ring are drawn over the cells so they stay readable, but neither
+  // takes the pointer: every click still reaches the cell under it.
+  function raiseContextLayers() {
+    contextOutlineLayer?.bringToFront()
+    radiusRingLayer?.bringToFront()
+  }
+
+  /** Outlines the model's own footprint. It is context only: no tooltip, no clicks, no fitting. */
+  export function showContextOutline(geoJson: object) {
+    if (!map) return
+
+    clearContextOutline()
+    try {
+      contextOutlineLayer = L.geoJSON(geoJson as Parameters<typeof L.geoJSON>[0], {
+        interactive: false,
+        // An outline has no points to show; Leaflet would draw each one as a marker icon.
+        pointToLayer: (_feature, latlng) => L.circleMarker(latlng, { radius: 0, stroke: false, fill: false, interactive: false }),
+        onEachFeature: (_feature, layer) => {
+          if (!(layer instanceof L.CircleMarker)) paint(layer, contextOutlineStyle)
+        }
+      }).addTo(map)
+    } catch {
+      contextOutlineLayer = null
+      console.error('Context outline could not be drawn')
+    }
+    raiseContextLayers()
+  }
+
+  export function clearContextOutline() {
+    contextOutlineLayer?.remove()
+    contextOutlineLayer = null
+  }
+
+  /** Rings the area a radius action selects within. A preview only: it selects nothing. */
+  export function showRadiusRing(latitude: number, longitude: number, radiusMeters: number) {
+    if (!map) return
+
+    clearRadiusRing()
+    if (!Number.isFinite(latitude) || !Number.isFinite(longitude) || !Number.isFinite(radiusMeters) || radiusMeters <= 0) return
+
+    radiusRingLayer = paint(L.circle([latitude, longitude], { radius: radiusMeters, interactive: false }), radiusRingStyle).addTo(map)
+    raiseContextLayers()
+  }
+
+  export function clearRadiusRing() {
+    radiusRingLayer?.remove()
+    radiusRingLayer = null
   }
 
   export function clearFeatureSelectionOverlay() {

@@ -106,13 +106,14 @@
     if (!readiness || !readiness.canPrepareTemplate || preparing) return
     const docGen = documentGeneration
     const expectedDocumentKey = readiness.documentKey
+    const reviewStamp = readiness.reviewStamp ?? null
     preparing = true
     error = null
     preparedPartial = false
     try {
       await request<GisStandardApplyResponse>(
         'gisStandard.prepareTemplate',
-        expectedDocumentKey ? { documentKey: expectedDocumentKey } : {}
+        expectedDocumentKey ? { documentKey: expectedDocumentKey, reviewStamp } : { reviewStamp }
       )
       if (docGen !== documentGeneration) return
       void refreshReadiness()

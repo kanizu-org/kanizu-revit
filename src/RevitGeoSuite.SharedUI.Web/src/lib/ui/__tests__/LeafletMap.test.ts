@@ -190,4 +190,81 @@ describe('LeafletMap canvas colours', () => {
     const halos = geoJson.mock.results.slice(1).map((result) => result.value as L.GeoJSON)
     expect(halos.filter((layer) => layer.getLayers().length > 0 && (layer as unknown as { _map: unknown })._map)).toHaveLength(1)
   })
+
+  type ContextApi = MapApi & {
+    showContextOutline: (geoJson: object) => void
+    clearContextOutline: () => void
+    showRadiusRing: (latitude: number, longitude: number, radiusMeters: number) => void
+    clearRadiusRing: () => void
+  }
+  const onMap = (layer: L.Layer) => !!(layer as unknown as { _map: unknown })._map
+
+  it('outlines the footprint and rings the radius without taking clicks from the cells', () => {
+    const geoJson = vi.spyOn(L, 'geoJSON')
+    const circle = vi.spyOn(L, 'circle')
+    const mapApi = mountMap() as ContextApi
+
+    mapApi.showContextOutline({ type: 'FeatureCollection', features: [{ type: 'Feature', properties: {}, geometry: square(139.755) }] })
+    mapApi.showRadiusRing(35.68, 139.76, 250)
+
+    const outline = geoJson.mock.results[0].value as L.GeoJSON
+    const [outlinePath] = outline.getLayers() as L.Path[]
+    const ring = circle.mock.results[0].value as L.Circle
+    expect(onMap(outline)).toBe(true)
+    expect(outlinePath.options.interactive).toBe(false)
+    expect(outlinePath.options.fill).toBe(false)
+    expect(outlinePath.getTooltip()).toBeUndefined()
+    expect(ring.getRadius()).toBe(250)
+    expect(ring.options.interactive).toBe(false)
+    expect(ring.options.fill).toBe(false)
+
+    // Cells drawn afterwards stay clickable, and the context is lifted back over them.
+    const outlineFront = vi.spyOn(outline, 'bringToFront')
+    const ringFront = vi.spyOn(ring, 'bringToFront')
+    mapApi.showFeatureSelectionOverlay(JSON.stringify({
+      type: 'FeatureCollection',
+      features: [{ type: 'Feature', properties: { featureId: 'cell' }, geometry: square(139.75) }]
+    }), true, false)
+    const cells = geoJson.mock.results[geoJson.mock.results.length - 1].value as L.GeoJSON
+    expect((cells.getLayers()[0] as L.Path).options.interactive).not.toBe(false)
+    expect(outlineFront).toHaveBeenCalled()
+    expect(ringFront).toHaveBeenCalled()
+
+    mapApi.clearContextOutline()
+    mapApi.clearRadiusRing()
+    expect(onMap(outline)).toBe(false)
+    expect(onMap(ring)).toBe(false)
+  })
+
+  it('replaces the previous outline and ring instead of stacking them', () => {
+    const geoJson = vi.spyOn(L, 'geoJSON')
+    const circle = vi.spyOn(L, 'circle')
+    const mapApi = mountMap() as ContextApi
+
+    mapApi.showContextOutline(square(139.75))
+    mapApi.showContextOutline(square(139.77))
+    mapApi.showRadiusRing(35.68, 139.76, 250)
+    mapApi.showRadiusRing(35.68, 139.76, 1000)
+
+    expect(geoJson.mock.results.map((result) => onMap(result.value as L.Layer))).toEqual([false, true])
+    expect(circle.mock.results.map((result) => onMap(result.value as L.Layer))).toEqual([false, true])
+    expect((circle.mock.results[1].value as L.Circle).getRadius()).toBe(1000)
+  })
+
+  it('leaves the map usable when the footprint is not drawable, and draws no marker for a point in it', () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const marker = vi.spyOn(L, 'marker')
+    const mapApi = mountMap() as ContextApi
+
+    expect(() => mapApi.showContextOutline({ type: 'Nonsense' })).not.toThrow()
+    expect(error).toHaveBeenCalled()
+    expect(() => mapApi.showContextOutline({ type: 'GeometryCollection', geometries: [{ type: 'Point', coordinates: [139.76, 35.68] }, square(139.75)] })).not.toThrow()
+    expect(marker).not.toHaveBeenCalled()
+    expect(() => mapApi.showRadiusRing(Number.NaN, 139.76, 250)).not.toThrow()
+    expect(() => mapApi.showRadiusRing(35.68, 139.76, 0)).not.toThrow()
+    expect(() => mapApi.showFeatureSelectionOverlay(JSON.stringify({
+      type: 'FeatureCollection',
+      features: [{ type: 'Feature', properties: { featureId: 'cell' }, geometry: square(139.75) }]
+    }), true, false)).not.toThrow()
+  })
 })

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { parseUiLocalizer } from '../strings'
-import { responses } from '../fixtures'
+import { MockRpcError, responses } from '../fixtures'
 import uiLocalizerSource from '../../../../../../RevitGeoSuite.SharedUI/Localization/UiLocalizer.cs?raw'
 
 describe('parseUiLocalizer', () => {
@@ -51,5 +51,37 @@ describe('mock fixtures', () => {
     const afterAccept = inspect()
     expect(afterAccept.reviewStamp).not.toBe(first.reviewStamp)
     expect(afterAccept.changes.map((change) => change.label)).toEqual(first.changes.filter((change) => change !== b).map((change) => change.label))
+  })
+  it('binds every Check model repair to the latest check, as the host does', () => {
+    const mock = responses('fresh') as unknown as Record<string, (payload?: unknown) => unknown>
+    const check = () => (mock['gisStandard.inspect']({}) as { reviewStamp: string }).reviewStamp
+    const banner = () => (mock['gisStandard.templateReadiness']({}) as { reviewStamp: string }).reviewStamp
+    const refused = (repair: () => unknown) => {
+      try {
+        repair()
+      } catch (error) {
+        expect(error).toBeInstanceOf(MockRpcError)
+        expect((error as MockRpcError).code).toBe('GIS_STANDARD_REVIEW_STALE')
+        expect((error as MockRpcError).key).toBe('GisStandard.Refused.ReviewStale')
+        return
+      }
+      throw new Error('the repair was not refused')
+    }
+
+    const first = check()
+    expect(banner()).toBe(first)
+    refused(() => mock['gisStandard.setup']({}))
+    refused(() => mock['gisStandard.setup']({ reviewStamp: null }))
+    mock['gisStandard.setup']({ reviewStamp: first })
+
+    // The repair spent the check.
+    refused(() => mock['gisStandard.prepareTemplate']({ documentKey: 'mock:station', reviewStamp: first }))
+    const second = check()
+    expect(second).not.toBe(first)
+    mock['gisStandard.prepareTemplate']({ documentKey: 'mock:station', reviewStamp: second })
+    refused(() => mock['gisStandard.fixFloorTypes']({ accepted: [], reviewStamp: second }))
+    mock['gisStandard.fixFloorTypes']({ accepted: [], reviewStamp: check() })
+    refused(() => mock['gisStandard.resetFloorType']({ floorTypeId: 1, reviewStamp: second }))
+    mock['gisStandard.resetFloorType']({ floorTypeId: 1, reviewStamp: banner() })
   })
 })

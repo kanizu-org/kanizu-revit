@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.UI;
 using Newtonsoft.Json.Linq;
+using RevitGeoSuite.FloorPlanExport.Core.Bootstrap;
 using RevitGeoSuite.FloorPlanExport.Core.GisTools;
 using RevitGeoSuite.FloorPlanExport.Core.Standards;
 using RevitGeoSuite.FloorPlanExport.Export;
@@ -48,9 +49,12 @@ public sealed class GisStandardSetupHandler : IRpcHandler
 {
     public string Method => "gisStandard.setup";
 
-    public Task<object?> HandleAsync(object? payload) =>
-        RevitContext.Instance.InvokeWithDocumentAsync(doc =>
+    public Task<object?> HandleAsync(object? payload)
+    {
+        GisStandardSetupRequest request = (payload as JObject)?.ToObject<GisStandardSetupRequest>() ?? new GisStandardSetupRequest();
+        return GisStandardWork.Refusing(RevitContext.Instance.InvokeWithDocumentAsync(doc =>
         {
+            GisStandardWork.Reviewed(doc, request.ReviewStamp);
             GisStandardWork.RequireEditable(doc);
             GisToolStandard standard = GisToolStandard.LoadEmbedded();
             ModelSnapshot snapshot = ModelSnapshotReader.Read(doc);
@@ -61,7 +65,8 @@ public sealed class GisStandardSetupHandler : IRpcHandler
             IReadOnlyList<string> log = plan.IsEmpty && views.IsEmpty ? Array.Empty<string>() : GisStandardWriter.ApplySetup(doc, standard, plan, views);
             GisStandardNotifier.Instance.Refresh(doc, force: true);
             return (object?)new GisStandardApplyResponse { Log = log.ToArray() };
-        });
+        }));
+    }
 }
 
 /// <summary>Prepare Template: runs Set up model plus creates/updates the standard QA schedules and GIS Export view template in one transaction.</summary>
@@ -74,8 +79,9 @@ public sealed class GisStandardPrepareTemplateHandler : IRpcHandler
         GisStandardPrepareTemplateRequest request = (payload as JObject)?.ToObject<GisStandardPrepareTemplateRequest>()
             ?? new GisStandardPrepareTemplateRequest();
         string expectedDocumentKey = (request.DocumentKey ?? string.Empty).Trim();
-        return RevitContext.Instance.InvokeWithDocumentAsync(doc =>
+        return GisStandardWork.Refusing(RevitContext.Instance.InvokeWithDocumentAsync(doc =>
         {
+            GisStandardWork.Reviewed(doc, request.ReviewStamp);
             GisStandardWork.RequireDocumentKey(doc, expectedDocumentKey);
             GisStandardWork.RequireEditable(doc);
             GisToolStandard standard = GisToolStandard.LoadEmbedded();
@@ -93,7 +99,7 @@ public sealed class GisStandardPrepareTemplateHandler : IRpcHandler
             IReadOnlyList<string> log = TemplateStandardWriter.PrepareTemplate(doc, standard, plan, views, templatePlan);
             GisStandardNotifier.Instance.Refresh(doc, force: true);
             return (object?)new GisStandardApplyResponse { Log = log.ToArray() };
-        });
+        }));
     }
 }
 
@@ -139,8 +145,9 @@ public sealed class GisFixFloorTypesHandler : IRpcHandler
     public Task<object?> HandleAsync(object? payload)
     {
         GisFixFloorTypesRequest request = (payload as JObject)?.ToObject<GisFixFloorTypesRequest>() ?? new GisFixFloorTypesRequest();
-        return RevitContext.Instance.InvokeWithDocumentAsync(doc =>
+        return GisStandardWork.Refusing(RevitContext.Instance.InvokeWithDocumentAsync(doc =>
         {
+            GisStandardWork.Reviewed(doc, request.ReviewStamp);
             GisStandardWork.RequireEditable(doc);
             GisToolStandard standard = GisToolStandard.LoadEmbedded();
             ModelSnapshot snapshot = ModelSnapshotReader.Read(doc);
@@ -159,7 +166,7 @@ public sealed class GisFixFloorTypesHandler : IRpcHandler
                 : GisStandardWriter.ApplyProposals(doc, fix.Proposals, fix.EchoFloorIds);
             GisStandardNotifier.Instance.Refresh(doc, force: true);
             return (object?)new GisStandardApplyResponse { Log = log.ToArray(), Skipped = fix.Skipped.ToArray() };
-        });
+        }));
     }
 }
 
@@ -174,8 +181,9 @@ public sealed class GisResetFloorTypeHandler : IRpcHandler
     public Task<object?> HandleAsync(object? payload)
     {
         GisResetFloorTypeRequest request = (payload as JObject)?.ToObject<GisResetFloorTypeRequest>() ?? new GisResetFloorTypeRequest();
-        return RevitContext.Instance.InvokeWithDocumentAsync(doc =>
+        return GisStandardWork.Refusing(RevitContext.Instance.InvokeWithDocumentAsync(doc =>
         {
+            GisStandardWork.Reviewed(doc, request.ReviewStamp);
             GisStandardWork.RequireEditable(doc);
             ModelSnapshot snapshot = ModelSnapshotReader.Read(doc);
             GisToolStandard standard = GisToolStandard.LoadEmbedded();
@@ -188,7 +196,7 @@ public sealed class GisResetFloorTypeHandler : IRpcHandler
             IReadOnlyList<string> log = GisStandardWriter.ResetFloorType(doc, step);
             GisStandardNotifier.Instance.Refresh(doc, force: true);
             return (object?)new GisStandardApplyResponse { Log = log.ToArray() };
-        });
+        }));
     }
 }
 
@@ -230,6 +238,7 @@ internal static class GisStandardWork
     public static GisStandardInspectResponse Inspect(Document document, string? modeText = null)
     {
         RequireProject(document);
+        string reviewStamp = ReviewStamp(document);
         GisToolStandard standard = GisToolStandard.LoadEmbedded();
         ModelSnapshot snapshot = ModelSnapshotReader.Read(document);
         GisStandardStatus status = GisStandardStateReader.Check(document);
@@ -299,6 +308,7 @@ internal static class GisStandardWork
                 .ToArray(),
             FixBlocker = FloorTypeMatcher.WriteBlocker(snapshot),
             Readiness = readiness,
+            ReviewStamp = reviewStamp,
         };
     }
 
@@ -372,6 +382,7 @@ internal static class GisStandardWork
     public static GisTemplateReadinessResponse ReadTemplateReadiness(Document document)
     {
         RequireProject(document);
+        string reviewStamp = ReviewStamp(document);
         GisToolStandard standard = GisToolStandard.LoadEmbedded();
         ModelSnapshot snapshot = ModelSnapshotReader.Read(document);
         ReadinessCheckSnapshot readinessSnapshot = GisStandardStateReader.ReadReadiness(
@@ -408,7 +419,50 @@ internal static class GisStandardWork
                 Severity = StatusToken(item.Severity),
                 FixableByPrepare = item.FixableByPrepare,
             }).ToArray(),
+            ReviewStamp = reviewStamp,
         };
+    }
+
+    /// <summary>
+    /// The stamp of a check of <paramref name="document"/> as it is now: its live document token and the project
+    /// revision the observer holds for it, which advances on any edit, undo, Save As, close or model switch.
+    /// </summary>
+    public static string ReviewStamp(Document document)
+    {
+        (string documentId, long revision) = LiveReview(document);
+        return GisStandardReview.Stamp(documentId, revision);
+    }
+
+    /// <summary>
+    /// For a repair, on the API thread and before any transaction: refused with
+    /// <see cref="GisStandardReviewStaleException"/> unless <paramref name="reviewStamp"/> is the stamp of
+    /// <paramref name="document"/> as it is now.
+    /// </summary>
+    public static void Reviewed(Document document, string? reviewStamp)
+    {
+        (string documentId, long revision) = LiveReview(document);
+        GisStandardReview.Verify(reviewStamp, documentId, revision);
+    }
+
+    private static (string DocumentId, long Revision) LiveReview(Document document)
+    {
+        string documentId = DocumentIdentity.Create(document);
+        ProjectReviewLedger ledger = ProjectObserver.Instance.Ledger;
+        ledger.Observe(documentId);
+        return (documentId, ledger.Revision);
+    }
+
+    /// <summary>A stale check becomes the <c>GIS_STANDARD_REVIEW_STALE</c> failure, in the UI language.</summary>
+    public static async Task<object?> Refusing(Task<object?> work)
+    {
+        try
+        {
+            return await work.ConfigureAwait(false);
+        }
+        catch (GisStandardReviewStaleException stale)
+        {
+            throw new RpcFailureException(stale.Code, UiLocalizer.Instance.Get("GisStandard.Refused.ReviewStale"), stale);
+        }
     }
 
     public static void RequireDocumentKey(Document document, string expectedDocumentKey)

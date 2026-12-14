@@ -138,6 +138,19 @@ export function shapeHaloStyle(palette: MapPalette, state: ShapeState): PathOpti
   }
 }
 
+/** The model's own footprint: idle linework colour, solid and unfilled, and never a pointer target. */
+export function contextOutlineStyle(palette: MapPalette): PathOptions {
+  return {
+    color: palette.line,
+    weight: SELECTED_WIDTH,
+    opacity: 1,
+    dashArray: undefined,
+    fill: false,
+    interactive: false
+  }
+}
+
+/** The ring a radius action would select within: the marquee stroke without its wash. */
 /** The Shift+drag rectangle. */
 export function marqueeStyle(palette: MapPalette): PathOptions {
   return {
@@ -147,4 +160,9 @@ export function marqueeStyle(palette: MapPalette): PathOptions {
     fillColor: palette.accent,
     fillOpacity: palette.wash
   }
+}
+
+/** The ring a radius action would select within: the marquee stroke without its wash. */
+export function radiusRingStyle(palette: MapPalette): PathOptions {
+  return { ...marqueeStyle(palette), fill: false, interactive: false }
 }

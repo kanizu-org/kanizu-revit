@@ -1,13 +1,22 @@
 <!-- Part of ImportRoute.svelte. -->
 <script lang="ts">
-  import type { OnlineBasemapCategory, SourceType } from './types'
+  import type { OnlineBasemapCategory, RadiusOutcome, SelectionContextStatus, SourceType } from './types'
   import { t } from '$lib/i18n'
-  import { Button, Checkbox, Field, Input, SummaryStrip } from '$lib/kit'
+  import { Button, Checkbox, Field, Input } from '$lib/kit'
+  import type { RadiusMeters } from '$lib/plateau/radius'
+  import { formatFileSize, resolveSolidsChoice, type FeatureType, type SelectionContext, type SolidGeometry } from '$lib/plateau/selection'
+  import AreaControl from './AreaControl.svelte'
   import RemovableChip from './RemovableChip.svelte'
+  import SelectionReview from './SelectionReview.svelte'
+  import SolidsOptions from './SolidsOptions.svelte'
 
   interface Props {
     activeOnlineAreas: any
-    estimatedTime: any
+    /** What the host said about the confirmed project, once it has. */
+    context: SelectionContext | null
+    contextStatus: SelectionContextStatus
+    fmt: (template: string, ...args: (string | number)[]) => string
+    folderPath: string
     geometryMode: 'solids' | 'dxf' | 'ground'
     groundGeoidOffsetMeters: number | null
     groundRadiusMeters: number
@@ -15,17 +24,26 @@
     ionToken: string
     onlineBasemapCategories: Set<OnlineBasemapCategory>
     onlineBasemapCategoryOptions: { id: OnlineBasemapCategory; label: string; description: string }[]
+    /** The confirmed project's title; empty while no project is confirmed. */
+    projectTitle: string
+    radiusMeters: RadiusMeters
+    radiusOutcome: RadiusOutcome | null
     removeOnlineArea: (...args: any[]) => any
     runImport: (...args: any[]) => any
-    selectedCount: any
-    selectedSize: any
+    selectGeometry: (geometry: SolidGeometry) => void
+    selectWithinRadius: () => void
     selectedTiles: Set<string>
+    solidGeometry: SolidGeometry | null
     source: SourceType
+    /** True while the project is confirmed again before an import is sent. */
+    submitting: boolean
     tiles: any[]
+    toggleFeatureType: (code: FeatureType) => void
     toggleOnlineBasemapCategory: (...args: any[]) => any
+    uncheckedFeatureTypes: Set<FeatureType>
   }
 
-  let { activeOnlineAreas, estimatedTime, geometryMode = $bindable(), groundGeoidOffsetMeters = $bindable(), groundRadiusMeters = $bindable(), groundSpacingMeters = $bindable(), ionToken = $bindable(), onlineBasemapCategories, onlineBasemapCategoryOptions, removeOnlineArea, runImport, selectedCount, selectedSize, selectedTiles, source, tiles, toggleOnlineBasemapCategory }: Props = $props()
+  let { activeOnlineAreas, context, contextStatus, fmt, folderPath, geometryMode = $bindable(), groundGeoidOffsetMeters = $bindable(), groundRadiusMeters = $bindable(), groundSpacingMeters = $bindable(), ionToken = $bindable(), onlineBasemapCategories, onlineBasemapCategoryOptions, projectTitle, radiusMeters = $bindable(), radiusOutcome, removeOnlineArea, runImport, selectGeometry, selectWithinRadius, selectedTiles, solidGeometry, source, submitting, tiles, toggleFeatureType, toggleOnlineBasemapCategory, uncheckedFeatureTypes }: Props = $props()
 
   const modes = $derived([
     {
@@ -51,43 +69,56 @@
     }
   ])
 
-  const summary = $derived([
-    {
-      label: source === 'online' ? $t('Import.Online.SelectedGrids', 'Selected Grids') : $t('Import.SelectedTiles.Title', 'Selected Tiles'),
-      value: `${selectedCount} / ${tiles.length}`,
-      mono: true
-    },
-    ...(source === 'online' ? [] : [{ label: $t('Import.Size', 'Size'), value: `${(selectedSize / 1024 / 1024).toFixed(1)} MB`, mono: true }]),
-    ...(source !== 'online' && estimatedTime > 0 ? [{ label: $t('Import.Time', 'Time'), value: `~${estimatedTime} min`, mono: true }] : [])
-  ])
+  // The solids controls belong to a local solids import only; every other output keeps its own request.
+  const solidsChoice = $derived(resolveSolidsChoice(source === 'local' && geometryMode === 'solids' ? context : null, uncheckedFeatureTypes, solidGeometry))
+  const onlineGround = $derived(source === 'online' && geometryMode === 'ground')
+  const noCategory = $derived(solidsChoice.featureTypes?.length === 0)
 </script>
 
 <div class="flex flex-col gap-3">
-  <SummaryStrip items={summary} />
+  <dl class="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-3 gap-y-1 text-small">
+    <dt class="text-muted-foreground">{$t('Import.Selection.Context.Project', 'Project')}</dt>
+    <dd class="truncate font-medium text-foreground" title={projectTitle}>
+      {projectTitle || $t('Import.Selection.Context.ProjectUnknown', 'Not confirmed')}
+    </dd>
+    {#if source === 'local' && folderPath}
+      <dt class="text-muted-foreground">{$t('Import.Selection.Context.Folder', 'Folder')}</dt>
+      <dd class="truncate font-mono text-foreground" title={folderPath}>{folderPath}</dd>
+    {/if}
+    {#if source === 'online' && !onlineGround && activeOnlineAreas.length > 0}
+      <dt class="text-muted-foreground">{$t('Import.Selection.Context.Areas', 'Areas')}</dt>
+      <dd class="flex min-w-0 flex-wrap gap-1">
+        {#each activeOnlineAreas as area (area.code)}
+          <RemovableChip label={area.displayLabel} removeLabel={$t('Common.Remove', 'Remove')} onremove={() => removeOnlineArea(area.code)} />
+        {/each}
+      </dd>
+    {/if}
+  </dl>
 
-  {#if source === 'online' && activeOnlineAreas.length > 0}
-    <div class="flex flex-wrap gap-1">
-      {#each activeOnlineAreas as area (area.code)}
-        <RemovableChip label={area.displayLabel} removeLabel={$t('Common.Remove', 'Remove')} onremove={() => removeOnlineArea(area.code)} />
-      {/each}
-    </div>
-  {/if}
+  {#if !onlineGround}
+    <AreaControl hasCentre={!!context?.centre} {fmt} outcome={radiusOutcome} bind:radiusMeters {selectWithinRadius} {source} status={contextStatus} />
 
-  {#if selectedTiles.size === 0}
-    <p class="text-small text-muted-foreground">
-      {source === 'online' ? $t('Import.Online.NoGridsSelected', 'No grids selected') : $t('Import.SelectedTiles.Empty', 'No tiles selected')}
-    </p>
-  {:else}
-    <div class="max-h-48 overflow-y-auto rounded-card border border-border bg-card">
-      {#each tiles.filter((tile) => selectedTiles.has(tile.id)) as tile (tile.id)}
-        <div class="flex items-baseline justify-between gap-2 border-b border-border px-3 py-1 last:border-b-0">
-          <span class="font-mono text-small text-foreground">{tile.id}</span>
-          <span class="truncate text-right font-mono text-caption tabular-nums text-muted-foreground">
-            {[tile.lod ? `LOD${tile.lod}` : '', tile.featureCount ? `${tile.featureCount} ${$t('Import.SelectedTiles.Features', 'features')}` : '', tile.fileSize ? `${(tile.fileSize / 1024 / 1024).toFixed(1)} MB` : '', source === 'online' ? (tile.areaLabels ?? []).join(', ') : ''].filter(Boolean).join(' · ')}
-          </span>
+    <section aria-labelledby="import-selected-title" class="flex flex-col gap-1.5">
+      <h2 id="import-selected-title" class="text-small font-medium text-foreground">
+        {source === 'online' ? $t('Import.Online.SelectedGrids', 'Selected Grids') : $t('Import.SelectedTiles.Title', 'Selected Tiles')}
+      </h2>
+      {#if selectedTiles.size === 0}
+        <p class="text-small text-muted-foreground">
+          {source === 'online' ? $t('Import.Online.NoGridsSelected', 'No grids selected') : $t('Import.SelectedTiles.Empty', 'No tiles selected')}
+        </p>
+      {:else}
+        <div class="max-h-48 overflow-y-auto rounded-card border border-border bg-card">
+          {#each tiles.filter((tile) => selectedTiles.has(tile.id)) as tile (tile.id)}
+            <div class="flex items-baseline justify-between gap-2 border-b border-border px-3 py-1 last:border-b-0">
+              <span class="font-mono text-small text-foreground">{tile.id}</span>
+              <span class="truncate text-right font-mono text-caption tabular-nums text-muted-foreground">
+                {[tile.lod ? `LOD${tile.lod}` : '', tile.featureCount ? `${tile.featureCount} ${$t('Import.SelectedTiles.Features', 'features')}` : '', tile.fileSize > 0 ? formatFileSize(tile.fileSize) : '', source === 'online' ? (tile.areaLabels ?? []).join(', ') : ''].filter(Boolean).join(' · ')}
+              </span>
+            </div>
+          {/each}
         </div>
-      {/each}
-    </div>
+      {/if}
+    </section>
   {/if}
 
   <div role="radiogroup" aria-labelledby="import-mode-label" class="flex flex-col gap-1">
@@ -111,6 +142,10 @@
       </button>
     {/each}
   </div>
+
+  {#if context && (solidsChoice.featureTypes || solidsChoice.geometry)}
+    <SolidsOptions choice={solidsChoice} featureTypes={context.featureTypes} solidGeometries={context.solidGeometries} {selectGeometry} {toggleFeatureType} />
+  {/if}
 
   {#if geometryMode === 'ground'}
     <div class="flex flex-col gap-2">
@@ -154,13 +189,18 @@
     </div>
   {/if}
 
+  {#if !onlineGround}
+    <SelectionReview {fmt} {selectedTiles} {source} {tiles} />
+  {/if}
+
   <Button
     variant="primary"
     size="lg"
     class="w-full"
     icon="download"
+    busy={submitting}
     onclick={runImport}
-    disabled={(selectedTiles.size === 0 && !(source === 'online' && geometryMode === 'ground')) || (source === 'online' && geometryMode === 'dxf' && onlineBasemapCategories.size === 0)}
+    disabled={(selectedTiles.size === 0 && !onlineGround) || (source === 'online' && geometryMode === 'dxf' && onlineBasemapCategories.size === 0) || noCategory}
   >
     {#if geometryMode === 'ground'}
       {$t('Import.Button.ImportGround', 'Import Ground')}

@@ -9,7 +9,8 @@
     goBack: () => void
     importCancel: (() => void) | null
     importProgress: any
-    importedCount: any
+    /** How many elements Revit reported, or null when it reported none. Never the number of selected grids. */
+    importedCount: number | null
     importing: boolean
     resetImport: () => void
     retryImport: () => void
@@ -30,6 +31,8 @@
   <Result title={$t('Import.Complete.Title', 'Import Complete')}>
     {#if importProgress.mode === 'ground'}
       {fmt($t('Import.Complete.Ground', '{0} DEM points imported as a topography surface'), importProgress.pointCount ?? 0)}
+    {:else if importedCount === null}
+      {$t('Import.Complete.NoCount', 'Revit did not report how many elements were created.')}
     {:else if importProgress.mode === 'dxf'}
       {fmt($t('Import.Complete.DxfBasemap', '{0} outlines imported as a 2D DXF basemap'), importedCount)}
     {:else}

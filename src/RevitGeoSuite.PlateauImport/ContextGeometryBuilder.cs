@@ -101,7 +101,9 @@ public sealed class ContextGeometryBuilder
         DemSampler? reliefSampler = null;
         if (geometryImportMode == PlateauGeometryImportMode.LightweightMassOnRelief)
         {
-            reliefSampler = TryBuildReliefSampler(resolvedFeatures, selectedTypes, selectedTiles, tilesByFeatureType, transformStrategies, referenceContext, warnings);
+            // The sampler reads every scanned DEM, whether or not Relief is also an output theme.
+            HashSet<PlateauFeatureType> reliefOnly = new HashSet<PlateauFeatureType> { PlateauFeatureType.Relief };
+            reliefSampler = TryBuildReliefSampler(resolvedFeatures, reliefOnly, selectedTiles, tilesByFeatureType, transformStrategies, referenceContext, warnings);
         }
 
         foreach (ResolvedContextFeature resolvedFeature in resolvedFeatures)

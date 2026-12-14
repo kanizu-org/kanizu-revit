@@ -5,6 +5,8 @@
   Set up model binds the shared parameters and adds the GIS_ materials and standard floor types;
   Fix floor types gives non-standard floor types the category of the standard type they match.
   Both preview first, plan again in Revit when applied, and run in one transaction each.
+  Every repair echoes the review stamp of the check it was chosen in; Revit refuses it before any
+  edit when another model is active or this one changed, and the page then waits for Check again.
 -->
 <script lang="ts">
   import { onMount, type Snippet } from 'svelte'
@@ -35,6 +37,7 @@
   import ReadinessChecklist from './ReadinessChecklist.svelte'
 
   type Tab = 'standard' | 'parameters' | 'drift' | 'network'
+  const REVIEW_STALE = 'GIS_STANDARD_REVIEW_STALE'
   // #/gis-standard/drift opens on the GDB edits tab: the export page links there.
   let tab = $state<Tab>(window.location.hash.endsWith('/gis-standard/drift') ? 'drift' : 'standard')
   let tabFooter = $state<Snippet | null>(null)
@@ -156,16 +159,18 @@
 
   async function apply(kind: 'setup' | 'prepareTemplate' | 'fix') {
     const docGen = documentGeneration
+    const reviewStamp = model?.reviewStamp ?? null
     applying = kind
     error = null
     applied = null
+    let refused = false
     try {
       const response: GisStandardApplyResponse =
         kind === 'setup'
-          ? await request('gisStandard.setup', {})
+          ? await request('gisStandard.setup', { reviewStamp })
           : kind === 'prepareTemplate'
-            ? await request('gisStandard.prepareTemplate', model?.documentKey ? { documentKey: model.documentKey } : {})
-            : await request('gisStandard.fixFloorTypes', { accepted: accepted.map((proposal) => ({ floorTypeId: proposal.floorTypeId, standardTypeName: proposal.standardTypeName })) })
+            ? await request('gisStandard.prepareTemplate', model?.documentKey ? { documentKey: model.documentKey, reviewStamp } : { reviewStamp })
+            : await request('gisStandard.fixFloorTypes', { accepted: accepted.map((proposal) => ({ floorTypeId: proposal.floorTypeId, standardTypeName: proposal.standardTypeName })), reviewStamp })
       if (docGen !== documentGeneration) return
       applied = {
         title:
@@ -180,13 +185,25 @@
       void refreshReadiness()
     } catch (err: any) {
       if (docGen !== documentGeneration) return
-      error = err.message || $t('GisStandard.Error.Apply', 'Revit did not apply the change. The model is unchanged.')
+      refused = err?.code === REVIEW_STALE
+      error = refused ? staleMessage(err) : err.message || $t('GisStandard.Error.Apply', 'Revit did not apply the change. The model is unchanged.')
     } finally {
       applying = null
     }
-    if (docGen === documentGeneration) {
+    if (docGen === documentGeneration && !refused) {
       await inspect()
     }
+  }
+
+  /** Nothing was written: the preview stays as it was shown, and only Check again reads the model. */
+  function staleMessage(err: { message?: string }) {
+    return (
+      err.message ||
+      $t(
+        'GisStandard.Refused.ReviewStale',
+        'The model changed after it was checked, or another model is active now. Nothing was changed. Press Check again, review the preview, then apply it again.'
+      )
+    )
   }
 
   async function validateRfaFolder() {
@@ -221,11 +238,13 @@
   // The audit's one-click repair: writes the standard type's values back onto a floor type with a standard name.
   async function resetFloorType(floorTypeId: number) {
     const docGen = documentGeneration
+    const reviewStamp = model?.reviewStamp ?? null
     applying = 'reset'
     error = null
     applied = null
+    let refused = false
     try {
-      const response = await request('gisStandard.resetFloorType', { floorTypeId })
+      const response = await request('gisStandard.resetFloorType', { floorTypeId, reviewStamp })
       if (docGen !== documentGeneration) return
       applied = {
         title: response.log.length
@@ -237,11 +256,12 @@
       void refreshReadiness()
     } catch (err: any) {
       if (docGen !== documentGeneration) return
-      error = err.message || $t('GisStandard.Error.Apply', 'Revit did not apply the change. The model is unchanged.')
+      refused = err?.code === REVIEW_STALE
+      error = refused ? staleMessage(err) : err.message || $t('GisStandard.Error.Apply', 'Revit did not apply the change. The model is unchanged.')
     } finally {
       applying = null
     }
-    if (docGen === documentGeneration) {
+    if (docGen === documentGeneration && !refused) {
       await inspect()
     }
   }

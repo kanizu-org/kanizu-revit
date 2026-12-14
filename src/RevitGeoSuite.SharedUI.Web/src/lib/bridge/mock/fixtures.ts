@@ -21,6 +21,18 @@ import type {
 
 export type MockScenario = 'existing' | 'fresh'
 
+const GIS_STANDARD_REVIEW_STALE = 'GIS_STANDARD_REVIEW_STALE'
+
+/** A refusal the mock bridge sends as the host does: the code, and the UiLocalizer text of the key in the page language. */
+export class MockRpcError extends Error {
+  constructor(
+    public code: string,
+    public key: string
+  ) {
+    super(key)
+  }
+}
+
 const point = (name: string, sharedEastWestFeet = 0, sharedNorthSouthFeet = 0): GeoreferenceBasePointSnapshot => ({
   name,
   xFeet: -18438.6,
@@ -319,6 +331,13 @@ function gisStandard(scenario: MockScenario) {
   let templatePrepared = false
   let fixed = false
   let platformReset = false
+  // Revit's project revision: every repair advances it, so a check's stamp is good for one repair at most.
+  let revision = 0
+  const reviewStamp = () => `mock-standard-${revision}`
+  const reviewed = (payload: { reviewStamp?: string | null } | undefined) => {
+    if (payload?.reviewStamp !== reviewStamp()) throw new MockRpcError(GIS_STANDARD_REVIEW_STALE, 'GisStandard.Refused.ReviewStale')
+    revision += 1
+  }
   const inspect = (payload?: { mode?: string }): GisStandardInspectResponse => {
     const mode = payload?.mode === 'template' ? 'template' : 'project'
     const groups = [
@@ -391,6 +410,7 @@ function gisStandard(scenario: MockScenario) {
       modelVersion: setUp ? '2' : '',
       exportSummary: setUp ? 'On the current Kanizu GIS standard (version 2).' : 'Not set up with the Kanizu GIS standard.',
       exportBlockers: [],
+      reviewStamp: reviewStamp(),
       findings: [
         ...(setUp && !platformReset
           ? [
@@ -491,17 +511,20 @@ function gisStandard(scenario: MockScenario) {
       hasGisAreaScheme: true,
       missingGisAreaScheme: false,
       prepareStepCount: ready ? 0 : 4,
-      missingItems
+      missingItems,
+      reviewStamp: reviewStamp()
     }
   }
   return {
     'gisStandard.inspect': inspect,
     'gisStandard.templateReadiness': templateReadiness,
-    'gisStandard.setup': () => {
+    'gisStandard.setup': (payload?: { reviewStamp?: string | null }) => {
+      reviewed(payload)
       setUp = true
       return { log: ['Bound gis_category', 'Bound gis_restriction', 'Material GIS_店舗 #F7C6A3', 'Created floor type j 店舗_床 from j 床', 'gis_standard_version = 2'], skipped: [] }
     },
-    'gisStandard.prepareTemplate': () => {
+    'gisStandard.prepareTemplate': (payload?: { reviewStamp?: string | null }) => {
+      reviewed(payload)
       setUp = true
       templatePrepared = true
       return {
@@ -529,7 +552,8 @@ function gisStandard(scenario: MockScenario) {
         { familyName: 'StationDoor : Sliding_1800', category: 'OST_Doors', status: 'pass', detail: 'Door type carries gis_door and gis_access_con parameters.', filePath: 'C:\\Families\\StationDoor.rfa' }
       ]
     }),
-    'gisStandard.fixFloorTypes': (payload: { accepted?: { floorTypeId: number; standardTypeName: string }[] }) => {
+    'gisStandard.fixFloorTypes': (payload: { accepted?: { floorTypeId: number; standardTypeName: string }[]; reviewStamp?: string | null }) => {
+      reviewed(payload)
       fixed = true
       const names: Record<number, string> = {
         201: '1F ラチ内 床: gis_category walkway, gis_restriction rachi_nai',
@@ -543,7 +567,8 @@ function gisStandard(scenario: MockScenario) {
         skipped: []
       }
     },
-    'gisStandard.resetFloorType': () => {
+    'gisStandard.resetFloorType': (payload?: { reviewStamp?: string | null }) => {
+      reviewed(payload)
       platformReset = true
       return { log: ['Reset floor type j ホーム_床: gis_category walkway to platform'], skipped: [] }
     },
@@ -742,6 +767,18 @@ export function responses(scenario: MockScenario): Record<string, unknown | ((pa
     }),
     'georeference.apply': { success: true, message: 'Georeference applied to TokyoStation_Concourse.rvt.' },
     'plateau.areaLocation': (p: { areaCode?: string }) => ({ areaCode: p?.areaCode ?? '', latitude: 35.6938, longitude: 139.7034, zoom: 12 }),
+    // A made-up project beside the two mock tiles, so the radius and the footprint can be tried.
+    'plateau.selectionContext': (p: { documentId?: string }) => ({
+      documentId: p?.documentId ?? '',
+      latitude: 35.6895,
+      longitude: 139.6995,
+      footprintGeoJson: JSON.stringify({
+        type: 'Polygon',
+        coordinates: [[[139.6989, 35.6892], [139.7001, 35.6892], [139.7001, 35.6898], [139.6989, 35.6898], [139.6989, 35.6892]]]
+      }),
+      featureTypes: ['Building', 'Bridge', 'Road', 'Sidewalk', 'Vegetation', 'LandUse'],
+      geometryModes: ['LightweightExtrusion', 'DetailedDirectShape', 'LightweightMassOnRelief']
+    }),
     'mesh.getOverlay': mesh,
     'readiness.getStatus': () => readiness(scenario),
     'floorplan.getInitialState': floorPlanState,

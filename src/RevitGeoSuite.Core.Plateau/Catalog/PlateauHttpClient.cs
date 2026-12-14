@@ -5,6 +5,7 @@ using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Threading;
 using System.Threading.Tasks;
+using RevitGeoSuite.Core.Plateau.Tiles3D;
 
 namespace RevitGeoSuite.Core.Plateau.Catalog;
 
@@ -39,7 +40,11 @@ public sealed class PlateauHttpClient : IPlateauHttpClient, IDisposable
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
         using HttpResponseMessage response = await httpClient.SendAsync(request, HttpCompletionOption.ResponseContentRead, cancellationToken).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
+#if NETFRAMEWORK
         return await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+#else
+        return await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+#endif
     }
 
     public Task<byte[]> GetBytesAsync(Uri url, CancellationToken cancellationToken)
@@ -53,7 +58,11 @@ public sealed class PlateauHttpClient : IPlateauHttpClient, IDisposable
         using HttpRequestMessage request = new HttpRequestMessage(HttpMethod.Get, url);
         using HttpResponseMessage response = await httpClient.SendAsync(request, HttpCompletionOption.ResponseContentRead, cancellationToken).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
+#if NETFRAMEWORK
         return await response.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
+#else
+        return await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
+#endif
     }
 
     public Task DownloadAsync(Uri url, Stream destination, IProgress<double>? progress, CancellationToken cancellationToken)
@@ -155,11 +164,14 @@ public sealed class PlateauHttpClient : IPlateauHttpClient, IDisposable
     private static HttpClient CreateSharedClient()
     {
 #if NETFRAMEWORK
-        // .NET Framework may default to TLS 1.0; .NET leaves the protocol to the OS and ignores ServicePointManager.
+        // .NET Framework may default to TLS 1.0 and caps per-host connections at 2; .NET leaves
+        // protocol negotiation to the OS and uses SocketsHttpHandler without the 2-connection cap.
         ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12 | SecurityProtocolType.Tls11;
 #endif
         HttpClientHandler handler = new HttpClientHandler
         {
+            // Limit this client without changing connection policy for other Revit add-ins.
+            MaxConnectionsPerServer = PlateauTilesetDownloader.MaxConcurrentLeafReads,
             AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate
         };
         HttpClient client = new HttpClient(handler)
