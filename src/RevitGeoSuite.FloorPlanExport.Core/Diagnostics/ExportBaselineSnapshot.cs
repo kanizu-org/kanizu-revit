@@ -43,6 +43,12 @@ public sealed class ExportBaselineArtifactSnapshot
 
     public string PackagingMode { get; set; } = string.Empty;
 
+    /// <summary>
+    /// SHA-256 of the artifact as the baseline recorded it, shapefile sidecars included; null in
+    /// baselines saved before digests were recorded. See <see cref="ExportArtifactReuse"/>.
+    /// </summary>
+    public string? ContentSha256 { get; set; }
+
     public List<long> ContributingViewIds { get; set; } = new();
 
     public List<string> LayerNames { get; set; } = new();

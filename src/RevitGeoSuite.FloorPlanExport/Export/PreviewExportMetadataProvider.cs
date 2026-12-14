@@ -90,13 +90,7 @@ public sealed class PreviewExportMetadataProvider : IExportMetadataProvider
             throw new ArgumentException("Parameter name is required.", nameof(parameterName));
         }
 
-        Parameter? parameter = element.LookupParameter(parameterName);
-        if (parameter == null || parameter.StorageType != StorageType.String)
-        {
-            return null;
-        }
-
-        string? value = parameter.AsString();
-        return string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+        // The same read as the export, so the preview shows the ids the export will write.
+        return SharedParameterManager.ReadStringParameter(element, parameterName);
     }
 }

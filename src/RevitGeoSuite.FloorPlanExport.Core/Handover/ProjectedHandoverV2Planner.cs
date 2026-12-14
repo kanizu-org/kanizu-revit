@@ -516,8 +516,8 @@ public static class ProjectedHandoverV2Planner
     }
 
     /// <summary>
-    /// Transform the bootstrap coordinate plan will establish: projected EPSG plus a vertical datum whose
-    /// internal zero sits at the anchor elevation. Planning reads only these two parts of the transform.
+    /// Transform the bootstrap coordinate plan will establish: projected EPSG plus the vertical datum step 2
+    /// leaves at the survey point. Planning reads only these two parts of the transform.
     /// </summary>
     public static ProjectedHandoverTransform PredictTransform(BootstrapCoordinateSetupPlan coordinatePlan)
     {
@@ -531,7 +531,8 @@ public static class ProjectedHandoverV2Planner
             ProjectEpsg = coordinatePlan.ProjectEpsg,
             AnchorEastingMeters = coordinatePlan.EastingMeters,
             AnchorNorthingMeters = coordinatePlan.NorthingMeters,
-            AnchorElevationMeters = coordinatePlan.ElevationTpMeters,
+            AnchorElevationMeters = coordinatePlan.SurveyPointSharedElevationMeters,
+            AnchorZFeet = coordinatePlan.SurveyPointInternalElevationMeters * ProjectedHandoverTransform.MetersToFeet,
         });
     }
 

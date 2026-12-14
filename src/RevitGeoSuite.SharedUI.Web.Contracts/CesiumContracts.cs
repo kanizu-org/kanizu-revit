@@ -103,6 +103,9 @@ public sealed class CesiumPushRequest
 {
     /// <summary>Existing export folder (a 3D Tiles bundle or GIS output) to send as a package.</summary>
     public string Folder { get; set; } = string.Empty;
+
+    /// <summary>Present for the follow-up push of a floor-plan export.</summary>
+    public string? ExportJobId { get; set; }
 }
 
 [TsExport]

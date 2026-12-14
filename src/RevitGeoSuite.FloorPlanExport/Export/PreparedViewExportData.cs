@@ -23,6 +23,10 @@ public sealed class PreparedViewExportData
     {
         View = view ?? throw new ArgumentNullException(nameof(view));
         Level = level ?? throw new ArgumentNullException(nameof(level));
+        ViewId = view.Id.Value;
+        ViewName = view.Name ?? string.Empty;
+        LevelElementId = level.Id.Value;
+        LevelName = level.Name ?? string.Empty;
         LevelId = levelId ?? throw new ArgumentNullException(nameof(levelId));
         LevelOrdinal = levelOrdinal;
         UnitLayer = unitLayer;
@@ -37,6 +41,18 @@ public sealed class PreparedViewExportData
     public ViewPlan View { get; }
 
     public Level Level { get; }
+
+    /// <summary>Detached view element id snapshotted on the Revit UI thread for safe off-thread export steps.</summary>
+    public long ViewId { get; }
+
+    /// <summary>Detached view name snapshotted on the Revit UI thread for safe off-thread export steps.</summary>
+    public string ViewName { get; }
+
+    /// <summary>Detached level element id snapshotted on the Revit UI thread for safe off-thread export steps.</summary>
+    public long LevelElementId { get; }
+
+    /// <summary>Detached level name snapshotted on the Revit UI thread for safe off-thread export steps.</summary>
+    public string LevelName { get; }
 
     public string LevelId { get; }
 

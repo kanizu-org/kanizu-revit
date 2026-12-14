@@ -210,7 +210,8 @@ public sealed class SharedParameterManager
     /// makes them, so the lowest element id among those sharing an id is the original: it keeps the
     /// id Kanizu knows, and every later copy, such as a placed group's member, gets its own. A grouped
     /// copy whose id holds one value per group type is left alone: a new value would reach every
-    /// instance of the group, the original's too. Each note says what the model holds afterwards.
+    /// instance of the group, the original's too. So is a copy whose id is held by several legacy
+    /// parameters, or by a read-only one. Each note says what the model holds afterwards.
     /// </summary>
     public void ReissueCopiedIds(IReadOnlyCollection<Element> elements, ICollection<string> warnings)
     {
@@ -218,13 +219,11 @@ public sealed class SharedParameterManager
         List<AuditIdValue> values = elements.Select(element => new AuditIdValue(element.Id.Value, GetOptionalStringParameter(element, ImdfIdParameterName) ?? string.Empty)).ToList();
         foreach (CopiedId copied in CopiedIds.Find(values))
         {
-            (IReadOnlyList<long> reissue, IReadOnlyList<long> kept) = CopiedIds.Split(copied, copy => HoldsOneValuePerGroupType(byId[copy]));
-            if (kept.Count > 0)
+            Dictionary<long, string?> keptBecause = copied.Copies.ToDictionary(copy => copy, copy => WhyIdIsKept(byId[copy]));
+            (IReadOnlyList<long> reissue, IReadOnlyList<long> kept) = CopiedIds.Split(copied, copy => keptBecause[copy] != null);
+            foreach (IGrouping<string, long> because in kept.GroupBy(copy => keptBecause[copy]!, StringComparer.Ordinal))
             {
-                string why = _alignedPerGroup.Count > 0
-                    ? string.Join(" ", _alignedPerGroup)
-                    : "their id holds one value per group type, so a new id would reach every copy of the group";
-                warnings.Add(CopiedIds.StillSharedLine(copied, kept, why));
+                warnings.Add(CopiedIds.StillSharedLine(copied, because.ToList(), because.Key));
             }
 
             foreach (long copy in reissue)
@@ -251,10 +250,29 @@ public sealed class SharedParameterManager
         }
     }
 
-    // The id parameter this element carries, not the first definition by that name.
-    private static bool HoldsOneValuePerGroupType(Element element) =>
-        element.GroupId != ElementId.InvalidElementId &&
-        !(element.LookupParameter(ImdfIdParameterName)?.Definition is InternalDefinition { VariesAcrossGroups: true });
+    // Asked of the parameter a new id would be written into, not the first definition by that name.
+    private string? WhyIdIsKept(Element element)
+    {
+        (IdentityParameterValue value, Parameter? holder) = FindIdentityParameter(element, ImdfIdParameterName);
+        if (holder == null)
+        {
+            return null;
+        }
+
+        if (element.GroupId != ElementId.InvalidElementId && !(holder.Definition is InternalDefinition { VariesAcrossGroups: true }))
+        {
+            return _alignedPerGroup.Count > 0
+                ? string.Join(" ", _alignedPerGroup)
+                : "their id holds one value per group type, so a new id would reach every copy of the group";
+        }
+
+        if (value.RewriteProblem != null)
+        {
+            return value.RewriteProblem;
+        }
+
+        return holder.IsReadOnly ? $"the '{ImdfIdParameterName}' parameter that holds it is read-only" : null;
+    }
 
     private bool HoldsId(Element element, string id) =>
         string.Equals(GetOptionalStringParameter(element, ImdfIdParameterName), id, StringComparison.OrdinalIgnoreCase);
@@ -284,6 +302,20 @@ public sealed class SharedParameterManager
             throw new ArgumentException("Parameter name is required.", nameof(parameterName));
         }
 
+        return ReadStringParameter(element, parameterName);
+    }
+
+    /// <summary>
+    /// A string parameter's trimmed value, or null. The identity parameters (<c>id</c>,
+    /// <c>level_id</c>) are read by <see cref="ReadIdentity"/>; any other is read by name, as before.
+    /// </summary>
+    public static string? ReadStringParameter(Element element, string parameterName)
+    {
+        if (IsIdentityParameter(parameterName))
+        {
+            return ReadIdentity(element, parameterName).Value;
+        }
+
         Parameter? parameter = element.LookupParameter(parameterName);
         if (parameter == null || parameter.StorageType != StorageType.String)
         {
@@ -292,6 +324,58 @@ public sealed class SharedParameterManager
 
         string? value = parameter.AsString();
         return string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+    }
+
+    /// <summary>The level's saved <c>level_id</c>, read as <see cref="ReadIdentity"/> does, or null.</summary>
+    public static string? ReadLevelId(Element level) => ReadIdentity(level, ImdfLevelIdParameterName).Value;
+
+    /// <summary>
+    /// The id an identity parameter holds: the parameter bound with the standard GUID first, then
+    /// another of the same name only when no other one disagrees (<see cref="IdentityParameterValue"/>).
+    /// </summary>
+    public static IdentityParameterValue ReadIdentity(Element element, string parameterName) =>
+        FindIdentityParameter(element, parameterName).Value;
+
+    private static bool IsIdentityParameter(string parameterName) =>
+        string.Equals(parameterName, ImdfIdParameterName, StringComparison.Ordinal) ||
+        string.Equals(parameterName, ImdfLevelIdParameterName, StringComparison.Ordinal);
+
+    /// <summary>
+    /// The identity read, with the parameter that holds the id, or the one a new id is written into
+    /// when there is none.
+    /// </summary>
+    private static (IdentityParameterValue Value, Parameter? Parameter) FindIdentityParameter(Element element, string parameterName)
+    {
+        Guid? standardGuid = GisSharedParameters.TryGet(parameterName, out GisParameterDefinition definition)
+            ? definition.Guid
+            : null;
+        Parameter? standard = standardGuid.HasValue ? element.get_Parameter(standardGuid.Value) : null;
+        if (standard != null && standard.StorageType != StorageType.String)
+        {
+            standard = null;
+        }
+
+        List<Parameter> others = (element.GetParameters(parameterName) ?? new List<Parameter>())
+            .Where(parameter => parameter.StorageType == StorageType.String &&
+                                !(standardGuid.HasValue && parameter.IsShared && parameter.GUID == standardGuid.Value))
+            .ToList();
+        IdentityParameterValue value = IdentityParameterValue.Choose(
+            parameterName,
+            standard != null,
+            standard?.AsString(),
+            others.Select(parameter => parameter.AsString()).ToList());
+        Parameter? holder = value.Source switch
+        {
+            IdentityValueSource.Standard => standard,
+            IdentityValueSource.Legacy => others.First(parameter => string.Equals(parameter.AsString()?.Trim(), value.Value, StringComparison.Ordinal)),
+            _ => value.WriteTarget switch
+            {
+                IdentityWriteTarget.Standard => standard,
+                IdentityWriteTarget.Legacy => others[0],
+                _ => null,
+            },
+        };
+        return (value, holder);
     }
 
     public string RegenerateElementId(Element element, ICollection<string> warnings)
@@ -307,7 +391,7 @@ public sealed class SharedParameterManager
         }
 
         string newValue = Guid.NewGuid().ToString();
-        return TrySetStringParameter(element, ImdfIdParameterName, newValue, warnings)
+        return TrySetIdentityParameter(element, ImdfIdParameterName, newValue, warnings)
             ? newValue
             : string.Empty;
     }
@@ -329,20 +413,21 @@ public sealed class SharedParameterManager
             return false;
         }
 
-        Parameter? parameter = element.LookupParameter(ImdfLevelIdParameterName);
-        if (parameter == null || parameter.StorageType != StorageType.String)
-        {
-            warnings.Add($"Element {element.Id.Value} is missing string parameter '{ImdfLevelIdParameterName}', so the level id could not be written.");
-            return false;
-        }
-
-        string? currentValue = parameter.AsString();
-        if (!string.IsNullOrWhiteSpace(currentValue))
+        (IdentityParameterValue current, Parameter? parameter) = FindIdentityParameter(element, ImdfLevelIdParameterName);
+        if (current.Value != null)
         {
             return false;
         }
 
-        return TrySetStringParameter(element, ImdfLevelIdParameterName, levelId, warnings);
+        if (parameter == null)
+        {
+            warnings.Add(current.Source == IdentityValueSource.Ambiguous
+                ? $"Element {element.Id.Value}: {current.Problem}, so the level id was not written."
+                : $"Element {element.Id.Value} is missing string parameter '{ImdfLevelIdParameterName}', so the level id could not be written.");
+            return false;
+        }
+
+        return TrySetParameter(element, parameter, ImdfLevelIdParameterName, levelId, warnings);
     }
 
     public bool WriteOrdinal(Element element, int ordinal, ICollection<string> warnings)
@@ -664,19 +749,20 @@ public sealed class SharedParameterManager
             throw new ArgumentNullException(nameof(warnings));
         }
 
-        Parameter? parameter = element.LookupParameter(parameterName);
-        if (parameter == null || parameter.StorageType != StorageType.String)
+        // Only the identity parameters come here; an id that exists is returned, never replaced.
+        (IdentityParameterValue current, Parameter? parameter) = FindIdentityParameter(element, parameterName);
+        if (current.Value != null)
         {
-            string generated = CreateDeterministicFallbackId(element, parameterName);
-            warnings.Add(
-                $"Element {element.Id.Value} is missing string parameter '{parameterName}'. Generated deterministic non-persisted ID '{generated}'.");
-            return generated;
+            return current.Value;
         }
 
-        string? currentValue = parameter.AsString();
-        if (!string.IsNullOrWhiteSpace(currentValue))
+        if (parameter == null)
         {
-            return currentValue.Trim();
+            string generated = CreateDeterministicFallbackId(element, parameterName);
+            warnings.Add(current.Source == IdentityValueSource.Ambiguous
+                ? $"Element {element.Id.Value}: {current.Problem}. Generated deterministic non-persisted ID '{generated}'."
+                : $"Element {element.Id.Value} is missing string parameter '{parameterName}'. Generated deterministic non-persisted ID '{generated}'.");
+            return generated;
         }
 
         if (parameter.IsReadOnly)
@@ -721,6 +807,25 @@ public sealed class SharedParameterManager
             elementToken);
     }
 
+    /// <summary>Writes into the parameter that holds the element's id, as <see cref="FindIdentityParameter"/> finds it.</summary>
+    private static bool TrySetIdentityParameter(
+        Element element,
+        string parameterName,
+        string value,
+        ICollection<string> warnings)
+    {
+        (IdentityParameterValue current, Parameter? parameter) = FindIdentityParameter(element, parameterName);
+        if (parameter == null)
+        {
+            warnings.Add(current.Source == IdentityValueSource.Ambiguous
+                ? $"Element {element.Id.Value}: {current.Problem}, so the value was not updated."
+                : $"Element {element.Id.Value} is missing string parameter '{parameterName}', so the value could not be updated.");
+            return false;
+        }
+
+        return TrySetParameter(element, parameter, parameterName, value, warnings);
+    }
+
     private static bool TrySetStringParameter(
         Element element,
         string parameterName,
@@ -734,6 +839,16 @@ public sealed class SharedParameterManager
             return false;
         }
 
+        return TrySetParameter(element, parameter, parameterName, value, warnings);
+    }
+
+    private static bool TrySetParameter(
+        Element element,
+        Parameter parameter,
+        string parameterName,
+        string value,
+        ICollection<string> warnings)
+    {
         if (parameter.IsReadOnly)
         {
             warnings.Add($"Element {element.Id.Value} parameter '{parameterName}' is read-only, so the value could not be updated.");

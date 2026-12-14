@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.UI;
 using RevitGeoSuite.FloorPlanExport.Core;
@@ -108,12 +109,22 @@ public sealed class ExportWorkflowCoordinator
         string? baselineKeyOverride = null,
         bool persistBaseline = true,
         bool recordViewsInGisModel = false,
-        bool requireCompleteLinkCoverage = false)
+        bool requireCompleteLinkCoverage = false,
+        bool requireProvenOutputCrs = false,
+        bool requirePersistedLevelIds = false)
     {
         List<string> rulesWarnings = new();
         GisRulesSource rules = ResolveRulesForExport(rulesWarnings);
         GisRulesStamp rulesStamp;
         (request, rulesStamp) = ApplyStationProfile(request, rules, rulesWarnings);
+
+        // A package Kanizu takes as authoritative states its GIS CRS, so it is refused before anything
+        // is written when that CRS is not known. The mode is read after the station profile applied.
+        string? outputCrsProblem = coordinateInfo.SourceCrs.AuthoritativeOutputProblem(request.CoordinateMode);
+        if (requireProvenOutputCrs && outputCrsProblem != null)
+        {
+            throw new InvalidOperationException(outputCrsProblem);
+        }
 
         FloorGeoPackageExporter exporter = new(_document);
         ExportValidationSnapshotBuilder snapshotBuilder = new();
@@ -158,14 +169,18 @@ public sealed class ExportWorkflowCoordinator
             request.Keep3DTempViewsForDebug,
             request.UnitCategories,
             rules,
-            requireCompleteLinkCoverage);
+            requireCompleteLinkCoverage,
+            requirePersistedLevelIds: requirePersistedLevelIds,
+            cancellationToken: cancellationToken);
         session.OutputFormat = request.OutputFormat;
         session.OutputNamePrefix = request.OutputNamePrefix;
+
+        cancellationToken.ThrowIfCancellationRequested();
 
         // Validation feeds diagnostics only. The wizard surfaces readiness inline at Preview,
         // so there are no blocking readiness/validation dialogs in this core path.
         ExportValidationResult validationResult = validationService.Validate(snapshotBuilder.Build(session));
-        FloorGeoPackageExportResult result = CompleteExport(session, validationResult, request, progressCallback, cancellationToken, persistBaseline);
+        FloorGeoPackageExportResult result = CompleteExport(session, validationResult, request, progressCallback, cancellationToken, persistBaseline, onOutputWritten: null, new ExportCommitPoint());
 
         // The model's gis-model.json on the share remembers what this export used. Only the
         // station export (headless) records its views, so a one-off dialog export of a single
@@ -175,12 +190,177 @@ public sealed class ExportWorkflowCoordinator
         GisModelSettings.RecordExport(
             _document,
             recordViewsInGisModel ? request.SelectedViews : Array.Empty<ViewPlan>(),
-            request.CoordinateMode == CoordinateExportMode.ConvertToTargetCrs ? request.TargetEpsg : coordinateInfo.ResolvedSourceEpsg,
+            // The CRS the files were written in, and only when it is known: never a target a
+            // shared-coordinates export did not convert to.
+            outputCrsProblem == null ? result.OutputEpsg : (int?)null,
             request.LinkExportOptions,
             gisModelWarnings);
         result.AddWarnings(gisModelWarnings);
         result.AddWarnings(rulesWarnings);
         result.GisRules = rulesStamp;
+        return result;
+    }
+
+    /// <summary>
+    /// Runs the export workflow asynchronously by splitting Revit API work into safe-boundary
+    /// callbacks via <paramref name="revitInvoker"/> (yielding between views and transactions)
+    /// and running detached validation, GeoPackage/Shapefile writing, diagnostics, packaging,
+    /// and baseline updates off-thread. Never calls Revit APIs off-thread and never pumps
+    /// messages inside a transaction.
+    /// </summary>
+    public async Task<FloorGeoPackageExportResult> RunExportAsync(
+        ExportDialogResult request,
+        ModelCoordinateInfo coordinateInfo,
+        IRevitThreadInvoker revitInvoker,
+        Action<ExportProgressUpdate>? progressCallback = null,
+        CancellationToken cancellationToken = default,
+        Action<string>? onPartialOutputWritten = null,
+        Action? onCommitted = null,
+        string? baselineKeyOverride = null,
+        bool persistBaseline = true,
+        bool recordViewsInGisModel = false,
+        bool requireCompleteLinkCoverage = false)
+    {
+        if (request is null)
+        {
+            throw new ArgumentNullException(nameof(request));
+        }
+
+        if (coordinateInfo is null)
+        {
+            throw new ArgumentNullException(nameof(coordinateInfo));
+        }
+
+        if (revitInvoker is null)
+        {
+            throw new ArgumentNullException(nameof(revitInvoker));
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+
+        List<string> rulesWarnings = new();
+        (ExportDialogResult effectiveRequest, GisRulesSource rules, GisRulesStamp rulesStamp) = await revitInvoker
+            .InvokeAsync(() =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                GisRulesSource resolvedRules = ResolveRulesForExport(rulesWarnings);
+                (ExportDialogResult appliedRequest, GisRulesStamp stamp) = ApplyStationProfile(request, resolvedRules, rulesWarnings);
+                return (appliedRequest, resolvedRules, stamp);
+            }, cancellationToken)
+            .ConfigureAwait(false);
+
+        FloorGeoPackageExporter exporter = new(_document);
+        (PreparedExportSession session, ExportValidationRequest validationRequest) = await exporter
+            .PrepareExportAsync(
+                revitInvoker,
+                effectiveRequest.OutputDirectory,
+                effectiveRequest.TargetEpsg,
+                effectiveRequest.SelectedViews,
+                effectiveRequest.FeatureTypes,
+                effectiveRequest.GeometryRepairOptions,
+                new ExportPackageOptions
+                {
+                    Enabled = effectiveRequest.GeneratePackageOutput,
+                    IncludeLegendFile = effectiveRequest.IncludePackageLegend,
+                    PackagingMode = effectiveRequest.PackagingMode,
+                    ValidateAfterWrite = effectiveRequest.ValidateAfterWrite,
+                    GenerateQgisArtifacts = effectiveRequest.GenerateQgisArtifacts,
+                    PostExportActions = effectiveRequest.PostExportActions.Clone(),
+                },
+                effectiveRequest.SelectedProfileName,
+                string.IsNullOrWhiteSpace(baselineKeyOverride)
+                    ? BuildBaselineKey(_projectKey, effectiveRequest.SelectedProfileName)
+                    : baselineKeyOverride!.Trim(),
+                effectiveRequest.IncrementalExportMode,
+                effectiveRequest.CoordinateMode,
+                coordinateInfo.ResolvedSourceEpsg,
+                coordinateInfo.SiteCoordinateSystemId,
+                coordinateInfo.SiteCoordinateSystemDefinition,
+                effectiveRequest.UnitSource,
+                effectiveRequest.UnitGeometrySource,
+                effectiveRequest.UnitAttributeSource,
+                effectiveRequest.RoomCategoryParameterName,
+                effectiveRequest.LinkExportOptions,
+                effectiveRequest.ActiveSchemaProfile,
+                effectiveRequest.ActiveValidationPolicyProfile,
+                effectiveRequest.SimplifyStairUnits,
+                effectiveRequest.SimplifyEscalatorUnits,
+                effectiveRequest.Use3DSectionBoxExport,
+                effectiveRequest.SectionBoxAboveFloorMeters,
+                effectiveRequest.SectionBoxBelowFloorMeters,
+                effectiveRequest.Keep3DTempViewsForDebug,
+                effectiveRequest.UnitCategories,
+                rules,
+                requireCompleteLinkCoverage,
+                emitVerticalCirculationSidecar: true,
+                progressCallback: progressCallback,
+                cancellationToken: cancellationToken)
+            .ConfigureAwait(false);
+
+        session.OutputFormat = effectiveRequest.OutputFormat;
+        session.OutputNamePrefix = effectiveRequest.OutputNamePrefix;
+
+        cancellationToken.ThrowIfCancellationRequested();
+
+        // Pure detached work: validation, GeoPackage/Shapefile writing, diagnostics, package build,
+        // and baseline update run off Revit's UI thread with zero Revit API calls. Saving the
+        // baseline commits the export; a cancel after that cannot undo it.
+        ExportCommitPoint commit = new(onCommitted);
+        FloorGeoPackageExportResult result = await Task.Run(() =>
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            ExportValidationService validationService = new();
+            ExportValidationResult validationResult = validationService.Validate(validationRequest);
+            return CompleteExport(
+                session,
+                validationResult,
+                effectiveRequest,
+                progressCallback,
+                cancellationToken,
+                persistBaseline,
+                onPartialOutputWritten,
+                commit);
+        }, cancellationToken).ConfigureAwait(false);
+
+        commit.ThrowIfCancelledBeforeCommit(result, cancellationToken);
+
+        // Final short Revit UI callback to record the completed export in gis-model.json.
+        // All export files are already written; if the active document switched or closed while
+        // off-thread writing completed, record a warning rather than failing the completed export.
+        List<string> gisModelWarnings = new();
+        try
+        {
+            List<string> recordedWarnings = await revitInvoker
+                .InvokeAsync(() =>
+                {
+                    List<string> warnings = new();
+                    GisModelSettings.RecordExport(
+                        _document,
+                        recordViewsInGisModel ? effectiveRequest.SelectedViews : Array.Empty<ViewPlan>(),
+                        coordinateInfo.SourceCrs.AuthoritativeOutputProblem(effectiveRequest.CoordinateMode) == null
+                            ? result.OutputEpsg : (int?)null,
+                        effectiveRequest.LinkExportOptions,
+                        warnings);
+                    return warnings;
+                }, CancellationToken.None)
+                .ConfigureAwait(false);
+            gisModelWarnings.AddRange(recordedWarnings);
+        }
+        catch (ExportModelChangedException)
+        {
+            gisModelWarnings.Add(
+                "Export files were written from the model as the export read it. The model changed after that, " +
+                "so gis-model.json was not updated. Export again to record the current model.");
+        }
+        catch (Exception ex)
+        {
+            gisModelWarnings.Add($"Export files were written, but gis-model.json metadata could not be updated: {ex.Message}");
+        }
+
+        result.AddWarnings(gisModelWarnings);
+        result.AddWarnings(rulesWarnings);
+        result.GisRules = rulesStamp;
+
         return result;
     }
 
@@ -232,7 +412,9 @@ public sealed class ExportWorkflowCoordinator
         ExportDialogResult request,
         Action<ExportProgressUpdate>? progressCallback,
         CancellationToken cancellationToken,
-        bool persistBaseline)
+        bool persistBaseline,
+        Action<string>? onOutputWritten,
+        ExportCommitPoint commit)
     {
         FloorGeoPackageExporter exporter = new(_document);
         FloorGeoPackageExportResult result;
@@ -241,7 +423,8 @@ public sealed class ExportWorkflowCoordinator
         result = exporter.WritePreparedExport(
             session,
             progressCallback: progressCallback,
-            cancellationToken: cancellationToken);
+            cancellationToken: cancellationToken,
+            onOutputWritten: onOutputWritten);
 
         phaseStopwatch.Stop();
         result.AddPhaseTiming("Artifact writing", phaseStopwatch.Elapsed);
@@ -259,6 +442,7 @@ public sealed class ExportWorkflowCoordinator
 
         if (request.GenerateDiagnosticsReport)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             try
             {
                 phaseStopwatch.Restart();
@@ -267,6 +451,7 @@ public sealed class ExportWorkflowCoordinator
                 phaseStopwatch.Stop();
                 result.AddPhaseTiming("Diagnostics report", phaseStopwatch.Elapsed);
                 result.SetDiagnosticsReportPath(diagnosticsPath);
+                onOutputWritten?.Invoke(request.OutputDirectory);
             }
             catch (Exception diagnosticsException)
             {
@@ -278,9 +463,15 @@ public sealed class ExportWorkflowCoordinator
             }
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
         ExportPackageService packageService = new();
         phaseStopwatch.Restart();
-        ExportPackageResult packageResult = packageService.BuildPackage(session, diagnosticsReport, result);
+        ExportPackageResult packageResult = packageService.BuildPackage(
+            session,
+            diagnosticsReport,
+            result,
+            cancellationToken,
+            onOutputWritten);
         phaseStopwatch.Stop();
         result.AddPhaseTiming("Package build", phaseStopwatch.Elapsed);
         result.SetPackagePaths(packageResult.PackageDirectory, packageResult.ManifestPath);
@@ -288,6 +479,7 @@ public sealed class ExportWorkflowCoordinator
         result.SetQgisArtifactPaths(packageResult.QgisArtifactPaths);
         result.SetPackageValidationResult(packageResult.ValidationResult);
 
+        cancellationToken.ThrowIfCancellationRequested();
         phaseStopwatch.Restart();
         ExportBaselineStore baselineStore = new();
         ExportBaselineLoadResult baseline = baselineStore.Load(session.BaselineKey);
@@ -306,23 +498,16 @@ public sealed class ExportWorkflowCoordinator
             result.ExecutionSummary?.MissingBaselineArtifactCount ?? 0,
             result.ExecutionSummary?.FullRewriteReason));
 
-        bool canReplaceBaseline = result.PendingBaselineSnapshot != null &&
-                                  (packageResult.ValidationResult == null || !packageResult.ValidationResult.HasErrors);
-        if (canReplaceBaseline)
-        {
-            if (persistBaseline)
-            {
-                baselineStore.Save(session.BaselineKey, diagnosticsReport, packageResult.Manifest, result.PendingBaselineSnapshot!);
-            }
-            else
-            {
-                result.SetPendingBaselineUpdate(diagnosticsReport, packageResult.Manifest);
-            }
-        }
-        else if (packageResult.ValidationResult?.HasErrors == true)
-        {
-            result.AddWarning("Package validation errors prevented the export baseline from being replaced.");
-        }
+        ExportBaselineCommit.Run(
+            baselineStore,
+            session.BaselineKey,
+            diagnosticsReport,
+            packageResult.Manifest,
+            packageResult.ValidationResult,
+            result,
+            persistBaseline,
+            commit,
+            cancellationToken);
 
         phaseStopwatch.Stop();
         result.AddPhaseTiming("Baseline update", phaseStopwatch.Elapsed);

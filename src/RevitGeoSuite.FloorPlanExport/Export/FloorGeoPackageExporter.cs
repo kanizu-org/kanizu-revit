@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
 using Autodesk.Revit.DB;
 using RevitGeoSuite.FloorPlanExport.Core.GisTools;
 using RevitGeoSuite.FloorPlanExport.GisTools;
@@ -23,6 +24,23 @@ using RevitGeoSuite.Verticals.Handover;
 using ProjNet.CoordinateSystems;
 
 namespace RevitGeoSuite.FloorPlanExport.Export;
+
+/// <summary>
+/// Marshals individual safe-boundary Revit API callbacks onto Revit's UI thread while allowing
+/// callers to yield between callbacks without nested message pumps.
+/// </summary>
+public interface IRevitThreadInvoker
+{
+    /// <summary>Runs <paramref name="action"/> while the export's document is still the active one.</summary>
+    Task<T> InvokeAsync<T>(Func<T> action, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Runs <paramref name="cleanup"/> on the Revit API thread against the export's own document,
+    /// whichever document is active now. Completes without running it when that document has
+    /// closed, since anything the export created in it closed with it.
+    /// </summary>
+    Task InvokeCleanupAsync(Action cleanup);
+}
 
 public sealed class FloorGeoPackageExporter
 {
@@ -124,7 +142,9 @@ public sealed class FloorGeoPackageExporter
         IReadOnlyList<string>? unitCategories = null,
         GisRulesSource? rulesSource = null,
         bool requireCompleteLinkCoverage = false,
-        bool emitVerticalCirculationSidecar = true)
+        bool emitVerticalCirculationSidecar = true,
+        CancellationToken cancellationToken = default,
+        bool requirePersistedLevelIds = false)
     {
         if (string.IsNullOrWhiteSpace(outputDirectory))
         {
@@ -140,6 +160,8 @@ public sealed class FloorGeoPackageExporter
         {
             throw new ArgumentException("At least one feature type must be selected.", nameof(featureTypes));
         }
+
+        cancellationToken.ThrowIfCancellationRequested();
 
         ShowcaseExportGuard.ThrowIfAuthoringExportBlocked(
             GisStandardStateReader.ReadModelRoleText(_document),
@@ -161,6 +183,7 @@ public sealed class FloorGeoPackageExporter
             LinkCoverage.ThrowIfIncomplete(contextProvider.FindLinkCoverageProblems(linkExportOptions));
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
         Directory.CreateDirectory(outputDirectory);
 
         List<string> setupWarnings = new();
@@ -193,6 +216,8 @@ public sealed class FloorGeoPackageExporter
         SchemaProfile effectiveSchemaProfile = fieldList.ApplyTo(activeSchemaProfile);
         ValidationPolicyProfile effectiveValidationPolicyProfile = activeValidationPolicyProfile?.Clone() ?? ValidationPolicyProfile.CreateRecommendedProfile();
 
+        cancellationToken.ThrowIfCancellationRequested();
+
         using Temp3DViewScope? threeDViewScope = use3DSectionBoxExport
             ? new Temp3DViewScope(_document, exportViews, sectionBoxAboveFloorMeters, sectionBoxBelowFloorMeters, keep3DTempViewsForDebug)
             : null;
@@ -218,16 +243,34 @@ public sealed class FloorGeoPackageExporter
             effectiveLinkExportOptions,
             threeDViewScope,
             linkReadFailures,
-            verticalFallbackThreeDViewScope: verticalFallbackScope);
+            verticalFallbackThreeDViewScope: verticalFallbackScope,
+            cancellationToken: cancellationToken);
         if (requireCompleteLinkCoverage)
         {
             LinkCoverage.ThrowIfIncomplete(linkReadFailures);
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
         EnsureSharedParameters(parameterManager, setupWarnings, fieldList.ExtraParameters());
+        cancellationToken.ThrowIfCancellationRequested();
         EnsureStableIds(parameterManager, contexts, setupWarnings);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (requirePersistedLevelIds)
+        {
+            // Read back after the ids were saved: a level whose id could not be saved would get one
+            // made up for this export, which Kanizu would take for a new floor.
+            LevelIdentity.ThrowIfAny(contexts
+                .Select(context => context.Level)
+                .Distinct(new LevelIdComparer())
+                .Select(level => LevelIdentity.Problem(
+                    level.Name ?? string.Empty,
+                    level.Id.Value,
+                    SharedParameterManager.ReadIdentity(level, SharedParameterManager.ImdfLevelIdParameterName))));
+        }
+
         // Before any extractor reads the model key, and only here: the preview never writes the model.
         RevitModelKeyResolver.EnsureHostModelId(_document, setupWarnings);
+        cancellationToken.ThrowIfCancellationRequested();
 
         PersistentExportMetadataProvider metadataProvider = new(parameterManager);
         FloorExportDataPreparer preparer = new(_document, zoneCatalog, contextProvider);
@@ -255,8 +298,10 @@ public sealed class FloorGeoPackageExporter
                 EmitVerticalCirculationSidecar = emitVerticalCirculationSidecar,
                 UnitCategories = unitCategories,
                 ViewContexts = contexts,
-            });
+            },
+            cancellationToken);
 
+        cancellationToken.ThrowIfCancellationRequested();
         WriteUnitMetadataBackToModel(parameterManager, prepared, setupWarnings);
 
         List<string> allWarnings = new(setupWarnings.Count + prepared.Warnings.Count);
@@ -316,6 +361,380 @@ public sealed class FloorGeoPackageExporter
     }
 
     /// <summary>
+    /// Prepares an export session by splitting Revit work into safe per-view and per-transaction
+    /// callbacks on the Revit UI thread via <paramref name="revitInvoker"/>, yielding between
+    /// callbacks so UI cancellation and window close remain deliverable. Never calls Revit APIs
+    /// off-thread and never pumps messages inside a transaction.
+    /// </summary>
+    internal async Task<(PreparedExportSession Session, ExportValidationRequest ValidationRequest)> PrepareExportAsync(
+        IRevitThreadInvoker revitInvoker,
+        string outputDirectory,
+        int targetEpsg,
+        IReadOnlyList<ViewPlan> selectedViews,
+        ExportFeatureType featureTypes,
+        GeometryRepairOptions? geometryRepairOptions,
+        ExportPackageOptions? packageOptions,
+        string? profileName,
+        string? baselineKey,
+        IncrementalExportMode incrementalExportMode,
+        CoordinateExportMode coordinateMode,
+        int? sourceEpsg,
+        string? sourceCoordinateSystemId,
+        string? sourceCoordinateSystemDefinition,
+        UnitSource unitSource,
+        UnitGeometrySource unitGeometrySource,
+        UnitAttributeSource unitAttributeSource,
+        string roomCategoryParameterName,
+        LinkExportOptions? linkExportOptions,
+        SchemaProfile? activeSchemaProfile,
+        ValidationPolicyProfile? activeValidationPolicyProfile,
+        bool simplifyStairUnits,
+        bool simplifyEscalatorUnits,
+        bool use3DSectionBoxExport,
+        double sectionBoxAboveFloorMeters,
+        double sectionBoxBelowFloorMeters,
+        bool keep3DTempViewsForDebug,
+        IReadOnlyList<string>? unitCategories,
+        GisRulesSource? rulesSource,
+        bool requireCompleteLinkCoverage,
+        bool emitVerticalCirculationSidecar,
+        Action<ExportProgressUpdate>? progressCallback,
+        CancellationToken cancellationToken)
+    {
+        if (revitInvoker is null)
+        {
+            throw new ArgumentNullException(nameof(revitInvoker));
+        }
+
+        if (string.IsNullOrWhiteSpace(outputDirectory))
+        {
+            throw new ArgumentException("Output directory is required.", nameof(outputDirectory));
+        }
+
+        if (selectedViews is null)
+        {
+            throw new ArgumentNullException(nameof(selectedViews));
+        }
+
+        if (featureTypes == ExportFeatureType.None)
+        {
+            throw new ArgumentException("At least one feature type must be selected.", nameof(featureTypes));
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+
+        List<string> setupWarnings = new();
+        List<LinkCoverageProblem> linkReadFailures = new();
+        Temp3DViewScope? threeDViewScope = null;
+        Temp3DViewScope? verticalFallbackScope = null;
+
+        try
+        {
+            // Callback 1: preflight checks, rules/settings read, optional Temp3DViewScope creation, and vertical index setup.
+            var setup = await revitInvoker.InvokeAsync(() =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                ShowcaseExportGuard.ThrowIfAuthoringExportBlocked(
+                    GisStandardStateReader.ReadModelRoleText(_document),
+                    "2D GeoPackage");
+
+                List<ViewPlan> exportViews = selectedViews
+                    .Where(view => view != null && view.GenLevel != null)
+                    .GroupBy(view => view.Id.Value)
+                    .Select(group => group.First())
+                    .ToList();
+                if (exportViews.Count == 0)
+                {
+                    throw new InvalidOperationException("No valid plan views were selected for export.");
+                }
+
+                ViewExportContextProvider contextProvider = new(_document);
+                if (requireCompleteLinkCoverage)
+                {
+                    LinkCoverage.ThrowIfIncomplete(contextProvider.FindLinkCoverageProblems(linkExportOptions));
+                }
+
+                GisStandardStatus standardStatus = GisStandardStateReader.Check(_document);
+                if (standardStatus.BlocksExport)
+                {
+                    throw new InvalidOperationException(
+                        "The export is blocked by the Kanizu GIS standards check. " +
+                        string.Join(" ", standardStatus.Issues.Where(issue => issue.BlocksExport).Select(issue => issue.Message)));
+                }
+
+                setupWarnings.AddRange(GisStandardWarnings(standardStatus));
+                setupWarnings.AddRange(GisAudit.ExportRecord(ModelSnapshotReader.AuditErrors(_document)));
+                SharedParameterManager parameterManager = new(_document);
+                ZoneCatalog zoneCatalog = ZoneCatalog.CreateDefault();
+                string projectKey = DocumentProjectKeyBuilder.Create(_document);
+                LoadResult<ProjectMappingRules> rulesLoad = (rulesSource ?? GisRulesSourceFactory.For(_document)).Load();
+                setupWarnings.AddRange(rulesLoad.Warnings);
+                ProjectMappingRules mappingRules = rulesLoad.Value;
+                GisModelSettings gisModelSettings = GisModelSettings.Load(_document, setupWarnings);
+                GisFieldList fieldList = gisModelSettings.LoadFieldList(setupWarnings);
+                GeometryRepairOptions effectiveGeometryRepairOptions =
+                    (geometryRepairOptions ?? new GeometryRepairOptions()).GetEffectiveOptions();
+                ExportPackageOptions effectivePackageOptions = packageOptions ?? new ExportPackageOptions();
+                LinkExportOptions effectiveLinkExportOptions = linkExportOptions?.Clone() ?? new LinkExportOptions();
+                SchemaProfile effectiveSchemaProfile = fieldList.ApplyTo(activeSchemaProfile);
+                ValidationPolicyProfile effectiveValidationPolicyProfile =
+                    activeValidationPolicyProfile?.Clone() ?? ValidationPolicyProfile.CreateRecommendedProfile();
+
+                cancellationToken.ThrowIfCancellationRequested();
+
+                threeDViewScope = use3DSectionBoxExport
+                    ? new Temp3DViewScope(_document, exportViews, sectionBoxAboveFloorMeters, sectionBoxBelowFloorMeters, keep3DTempViewsForDebug)
+                    : null;
+                threeDViewScope?.EnsureCreated();
+
+                verticalFallbackScope = !use3DSectionBoxExport
+                    ? new Temp3DViewScope(_document, exportViews, sectionBoxAboveFloorMeters, sectionBoxBelowFloorMeters, keepViewsForInspection: false)
+                    : null;
+
+                ViewExportContextProvider.ViewExportContextBatchBuilder contextBatch = contextProvider.BeginBuildContexts(
+                    exportViews,
+                    zoneCatalog,
+                    mappingRules.FamilyCategoryOverrides,
+                    mappingRules.AcceptedOpeningFamilies,
+                    effectiveLinkExportOptions,
+                    threeDViewScope,
+                    linkReadFailures,
+                    verticalFallbackThreeDViewScope: verticalFallbackScope,
+                    cancellationToken: cancellationToken);
+
+                return (
+                    ExportViews: exportViews,
+                    ContextProvider: contextProvider,
+                    ParameterManager: parameterManager,
+                    ZoneCatalog: zoneCatalog,
+                    ProjectKey: projectKey,
+                    MappingRules: mappingRules,
+                    GisModelSettings: gisModelSettings,
+                    FieldList: fieldList,
+                    GeometryRepairOptions: effectiveGeometryRepairOptions,
+                    PackageOptions: effectivePackageOptions,
+                    LinkExportOptions: effectiveLinkExportOptions,
+                    SchemaProfile: effectiveSchemaProfile,
+                    ValidationPolicyProfile: effectiveValidationPolicyProfile,
+                    ContextBatch: contextBatch);
+            }, cancellationToken).ConfigureAwait(false);
+
+            int totalPrepSteps = Math.Max(1, setup.ExportViews.Count * 2 + 2);
+            int completedPrepSteps = 0;
+
+            // Callbacks 2..N+1: build one view context per Revit UI callback, yielding between views.
+            while (setup.ContextBatch.HasMoreViews)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                string? viewName = setup.ContextBatch.CurrentViewName;
+                progressCallback?.Invoke(new ExportProgressUpdate(
+                    completedPrepSteps,
+                    totalPrepSteps,
+                    string.IsNullOrWhiteSpace(viewName)
+                        ? $"Collecting view {setup.ContextBatch.CompletedCount + 1}/{setup.ContextBatch.TotalCount}..."
+                        : $"Collecting {viewName} ({setup.ContextBatch.CompletedCount + 1}/{setup.ContextBatch.TotalCount})..."));
+
+                await revitInvoker.InvokeAsync(() =>
+                {
+                    setup.ContextBatch.BuildNext(cancellationToken);
+                    return true;
+                }, cancellationToken).ConfigureAwait(false);
+
+                completedPrepSteps++;
+            }
+
+            IReadOnlyList<ViewExportContext> contexts = setup.ContextBatch.Contexts;
+            if (requireCompleteLinkCoverage)
+            {
+                LinkCoverage.ThrowIfIncomplete(linkReadFailures);
+            }
+
+            // Atomic transaction callbacks (each starts & commits in one Revit callback, yielding between them).
+            cancellationToken.ThrowIfCancellationRequested();
+            progressCallback?.Invoke(new ExportProgressUpdate(completedPrepSteps, totalPrepSteps, "Ensuring GIS parameters and IDs..."));
+            await revitInvoker.InvokeAsync(() =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                EnsureSharedParameters(setup.ParameterManager, setupWarnings, setup.FieldList.ExtraParameters());
+                return true;
+            }, cancellationToken).ConfigureAwait(false);
+
+            cancellationToken.ThrowIfCancellationRequested();
+            await revitInvoker.InvokeAsync(() =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                EnsureStableIds(setup.ParameterManager, contexts, setupWarnings);
+                return true;
+            }, cancellationToken).ConfigureAwait(false);
+
+            cancellationToken.ThrowIfCancellationRequested();
+            FloorExportDataPreparer.FloorExportViewBatchPreparer viewBatch = await revitInvoker.InvokeAsync(() =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                RevitModelKeyResolver.EnsureHostModelId(_document, setupWarnings);
+
+                PersistentExportMetadataProvider metadataProvider = new(setup.ParameterManager);
+                FloorExportDataPreparer preparer = new(_document, setup.ZoneCatalog, setup.ContextProvider);
+                return preparer.BeginPrepareViews(
+                    setup.ExportViews,
+                    featureTypes,
+                    metadataProvider,
+                    new FloorExportPreparationOptions
+                    {
+                        FloorCategoryOverrides = setup.MappingRules.FloorCategoryOverrides,
+                        RoomCategoryOverrides = setup.MappingRules.RoomCategoryOverrides,
+                        FamilyCategoryOverrides = setup.MappingRules.FamilyCategoryOverrides,
+                        AcceptedOpeningFamilies = setup.MappingRules.AcceptedOpeningFamilies,
+                        GeometryRepairOptions = setup.GeometryRepairOptions,
+                        UnitSource = unitSource,
+                        UnitGeometrySource = unitGeometrySource,
+                        UnitAttributeSource = unitAttributeSource,
+                        RoomCategoryParameterName = roomCategoryParameterName,
+                        LinkExportOptions = setup.LinkExportOptions,
+                        ActiveSchemaProfile = setup.SchemaProfile,
+                        ActiveValidationPolicyProfile = setup.ValidationPolicyProfile,
+                        SimplifyStairUnits = simplifyStairUnits,
+                        SimplifyEscalatorUnits = simplifyEscalatorUnits,
+                        StairDrawingSettings = setup.GisModelSettings.StairDrawingSettings,
+                        EmitVerticalCirculationSidecar = emitVerticalCirculationSidecar,
+                        UnitCategories = unitCategories,
+                        ViewContexts = contexts,
+                    },
+                    cancellationToken);
+            }, cancellationToken).ConfigureAwait(false);
+
+            completedPrepSteps++;
+
+            // Callbacks for per-view geometry extraction, yielding between views.
+            while (viewBatch.HasMoreViews)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                string? viewName = viewBatch.CurrentViewName;
+                progressCallback?.Invoke(new ExportProgressUpdate(
+                    completedPrepSteps,
+                    totalPrepSteps,
+                    string.IsNullOrWhiteSpace(viewName)
+                        ? $"Preparing view {viewBatch.CompletedCount + 1}/{viewBatch.TotalCount}..."
+                        : $"Preparing {viewName} ({viewBatch.CompletedCount + 1}/{viewBatch.TotalCount})..."));
+
+                await revitInvoker.InvokeAsync(() =>
+                {
+                    viewBatch.PrepareNextView(cancellationToken);
+                    return true;
+                }, cancellationToken).ConfigureAwait(false);
+
+                completedPrepSteps++;
+            }
+
+            // Final Revit preparation callback: finish handover shafts, write unit metadata back,
+            // snapshot detached session & validation request, and clean up temp 3D views.
+            cancellationToken.ThrowIfCancellationRequested();
+            progressCallback?.Invoke(new ExportProgressUpdate(completedPrepSteps, totalPrepSteps, "Finalizing model metadata..."));
+            (PreparedExportSession session, ExportValidationRequest validationRequest) = await revitInvoker.InvokeAsync(() =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                FloorExportPreparationResult prepared = viewBatch.Finish(cancellationToken);
+                WriteUnitMetadataBackToModel(setup.ParameterManager, prepared, setupWarnings);
+
+                List<string> allWarnings = new(setupWarnings.Count + prepared.Warnings.Count);
+                allWarnings.AddRange(setupWarnings);
+                if (threeDViewScope != null && threeDViewScope.Warnings.Count > 0)
+                {
+                    allWarnings.AddRange(threeDViewScope.Warnings);
+                }
+
+                if (verticalFallbackScope != null && verticalFallbackScope.Warnings.Count > 0)
+                {
+                    allWarnings.AddRange(verticalFallbackScope.Warnings);
+                }
+
+                allWarnings.AddRange(prepared.Warnings);
+                FloorExportPreparationResult resultWithSetupWarnings = new(
+                    prepared.Views,
+                    allWarnings,
+                    prepared.HandoverStairs,
+                    prepared.HandoverEscalators,
+                    prepared.HandoverShafts);
+
+                string sourceModelName = GetSourceModelName(_document);
+                string hostModelKey = RevitModelKeyResolver.Resolve(_document);
+                string stableSourceModelId = RevitKey.IsDocumentModelKey(hostModelKey) ? string.Empty : hostModelKey;
+
+                PreparedExportSession preparedSession = new(
+                    outputDirectory,
+                    targetEpsg,
+                    featureTypes,
+                    setup.ExportViews,
+                    contexts,
+                    resultWithSetupWarnings,
+                    incrementalExportMode,
+                    setup.MappingRules.FloorCategoryOverrides,
+                    setup.MappingRules.RoomCategoryOverrides,
+                    setup.MappingRules.FamilyCategoryOverrides,
+                    setup.MappingRules.AcceptedOpeningFamilies,
+                    setup.GeometryRepairOptions,
+                    setup.PackageOptions,
+                    profileName,
+                    string.IsNullOrWhiteSpace(baselineKey) ? setup.ProjectKey : baselineKey!,
+                    setup.ProjectKey,
+                    sourceModelName,
+                    coordinateMode,
+                    sourceEpsg,
+                    sourceCoordinateSystemId,
+                    sourceCoordinateSystemDefinition,
+                    unitSource,
+                    unitGeometrySource,
+                    unitAttributeSource,
+                    roomCategoryParameterName,
+                    setup.LinkExportOptions,
+                    setup.SchemaProfile,
+                    setup.ValidationPolicyProfile,
+                    BuildIncludedLinks(contexts),
+                    sourceModelId: stableSourceModelId,
+                    emitVerticalCirculationSidecar: emitVerticalCirculationSidecar)
+                {
+                    PendingFieldList = setup.FieldList,
+                };
+
+                ExportValidationRequest validationSnapshot = new ExportValidationSnapshotBuilder().Build(preparedSession);
+
+                DisposeTempScopesOnRevitThread(ref threeDViewScope, ref verticalFallbackScope);
+                return (preparedSession, validationSnapshot);
+            }, cancellationToken).ConfigureAwait(false);
+
+            return (session, validationRequest);
+        }
+        catch (Exception stopReason) when (threeDViewScope != null || verticalFallbackScope != null)
+        {
+            // The final callback did not get to remove the temporary 3D views. The user may have
+            // switched to another model since, so remove them from this export's own model.
+            Exception final = await ExportTempViewCleanup.AfterStopAsync(
+                revitInvoker,
+                () => DisposeTempScopesOnRevitThread(ref threeDViewScope, ref verticalFallbackScope),
+                stopReason).ConfigureAwait(false);
+            if (ReferenceEquals(final, stopReason))
+            {
+                throw;
+            }
+
+            throw final;
+        }
+    }
+
+    private static void DisposeTempScopesOnRevitThread(
+        ref Temp3DViewScope? threeDViewScope,
+        ref Temp3DViewScope? verticalFallbackScope)
+    {
+        Temp3DViewScope? explicitScope = threeDViewScope;
+        threeDViewScope = null;
+        explicitScope?.Dispose();
+
+        Temp3DViewScope? fallback = verticalFallbackScope;
+        verticalFallbackScope = null;
+        fallback?.Dispose();
+    }
+
+    /// <summary>
     /// The standards check's state line and issues, for a GIS model or one the check blocks. The
     /// preview shows a blocking issue so the reason is visible before the export stops on it.
     /// </summary>
@@ -343,18 +762,22 @@ public sealed class FloorGeoPackageExporter
     public FloorGeoPackageExportResult WritePreparedExport(
         PreparedExportSession session,
         Action<ExportProgressUpdate>? progressCallback = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Action<string>? onOutputWritten = null)
     {
         if (session is null)
         {
             throw new ArgumentNullException(nameof(session));
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
+
         FloorGeoPackageExportResult result = new();
+        result.SetOutputCrs(session.OutputEpsg, session.CoordinateMode);
         result.AddWarnings(session.Prepared.Warnings);
         if (session.CoordinateMode == CoordinateExportMode.SharedCoordinates && session.SourceEpsg == null)
         {
-            result.AddWarning("The model shared CRS could not be resolved to a numeric EPSG code. Output geometry remains in shared coordinates and uses the selected EPSG metadata value.");
+            result.AddWarning("Neither Revit's site coordinate system nor a saved project CRS names the EPSG code of the shared coordinates. Output geometry remains in shared coordinates and is labelled with the selected EPSG code, which may not be its CRS.");
         }
 
         CoordinateSystem? sourceCoordinateSystem = null;
@@ -379,33 +802,24 @@ public sealed class FloorGeoPackageExporter
             }
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
+        Directory.CreateDirectory(session.OutputDirectory);
+        if (session.PendingFieldList != null)
+        {
+            List<string> fieldListWarnings = new();
+            WriteFieldList(session.OutputDirectory, session.PendingFieldList, fieldListWarnings);
+            result.AddWarnings(fieldListWarnings);
+            if (File.Exists(Path.Combine(session.OutputDirectory, ExportedFieldListFileName)))
+            {
+                onOutputWritten?.Invoke(session.OutputDirectory);
+            }
+        }
+
         ExportBaselineLoadResult baseline = new ExportBaselineStore().Load(session.BaselineKey);
         Dictionary<long, ViewChangeDecision> viewDecisions = BuildViewChangeDecisions(session, baseline.Snapshot);
         List<ArtifactPlan> artifactPlans = BuildArtifactPlans(session);
         ExportExecutionSummary executionSummary = BuildExecutionSummary(session, baseline.Snapshot, viewDecisions);
-        int missingBaselineArtifactCount = 0;
-
-        foreach (ArtifactPlan plan in artifactPlans)
-        {
-            bool hasChangedView = plan.ContributingViewIds.Any(viewId => viewDecisions.TryGetValue(viewId, out ViewChangeDecision? decision) && decision.HasChanges);
-            string? reusableArtifactPath = FindReusableArtifactPath(baseline.Snapshot, plan);
-            bool canReuse = session.IncrementalExportMode == IncrementalExportMode.ChangedViewsOnly &&
-                            executionSummary.FullRewriteReason == null &&
-                            !hasChangedView &&
-                            reusableArtifactPath != null;
-            if (!canReuse &&
-                session.IncrementalExportMode == IncrementalExportMode.ChangedViewsOnly &&
-                executionSummary.FullRewriteReason == null &&
-                !hasChangedView)
-            {
-                missingBaselineArtifactCount++;
-            }
-
-            plan.ShouldWrite = !canReuse;
-            plan.ReuseSourcePath = canReuse ? reusableArtifactPath : null;
-        }
-
-        executionSummary.MissingBaselineArtifactCount = missingBaselineArtifactCount;
+        PlanArtifactReuse(session, baseline.Snapshot, viewDecisions, artifactPlans, executionSummary, cancellationToken);
         result.SetExecutionSummary(executionSummary);
 
         int totalSteps = Math.Max(1, artifactPlans.Count(plan => plan.ShouldWrite));
@@ -424,6 +838,7 @@ public sealed class FloorGeoPackageExporter
             if (!plan.ShouldWrite)
             {
                 ExportArtifactReuse.CopyReusableArtifact(plan.ReuseSourcePath!, plan.OutputFilePath);
+                onOutputWritten?.Invoke(session.OutputDirectory);
                 result.AddArtifactResult(plan.ToResult(ArtifactDisposition.ReusedFromBaseline));
                 continue;
             }
@@ -433,6 +848,7 @@ public sealed class FloorGeoPackageExporter
             ExportLayer[] layers = plan.Layers
                 .Select(layerPlan =>
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
                     ExportLayer prepared = PrepareLayerForWrite(layerPlan.Layer, shouldTransform, sourceCoordinateSystem, targetCoordinateSystem);
                     return isLegacyShapefile ? LegacyShapefileLayerConverter.Convert(prepared) : prepared;
                 })
@@ -447,10 +863,13 @@ public sealed class FloorGeoPackageExporter
                 gpkgWriter!.Write(plan.OutputFilePath, session.OutputEpsg, layers, cancellationToken);
             }
 
+            onOutputWritten?.Invoke(session.OutputDirectory);
             result.AddArtifactResult(plan.ToResult(ArtifactDisposition.Written));
             completedSteps++;
             progressCallback?.Invoke(new ExportProgressUpdate(completedSteps, totalSteps, $"Exported {plan.ArtifactName}"));
         }
+
+        cancellationToken.ThrowIfCancellationRequested();
 
         string sidecarPath = Path.Combine(
             session.OutputDirectory,
@@ -464,6 +883,10 @@ public sealed class FloorGeoPackageExporter
                 sourceCoordinateSystem,
                 targetCoordinateSystem,
                 result);
+            if (!string.IsNullOrWhiteSpace(result.VerticalCirculationSidecarPath))
+            {
+                onOutputWritten?.Invoke(session.OutputDirectory);
+            }
         }
         else
         {
@@ -561,25 +984,7 @@ public sealed class FloorGeoPackageExporter
         Dictionary<long, ViewChangeDecision> viewDecisions = BuildViewChangeDecisions(session, baseline.Snapshot);
         List<ArtifactPlan> artifactPlans = BuildArtifactPlans(session);
         ExportExecutionSummary executionSummary = BuildExecutionSummary(session, baseline.Snapshot, viewDecisions);
-        int missingBaselineArtifactCount = 0;
-
-        foreach (ArtifactPlan plan in artifactPlans)
-        {
-            bool hasChangedView = plan.ContributingViewIds.Any(viewId => viewDecisions.TryGetValue(viewId, out ViewChangeDecision? decision) && decision.HasChanges);
-            bool canReuse = session.IncrementalExportMode == IncrementalExportMode.ChangedViewsOnly &&
-                            executionSummary.FullRewriteReason == null &&
-                            !hasChangedView &&
-                            CanReuseArtifact(baseline.Snapshot, plan);
-            if (!canReuse &&
-                session.IncrementalExportMode == IncrementalExportMode.ChangedViewsOnly &&
-                executionSummary.FullRewriteReason == null &&
-                !hasChangedView)
-            {
-                missingBaselineArtifactCount++;
-            }
-        }
-
-        executionSummary.MissingBaselineArtifactCount = missingBaselineArtifactCount;
+        PlanArtifactReuse(session, baseline.Snapshot, viewDecisions, artifactPlans, executionSummary, CancellationToken.None);
         return executionSummary;
     }
 
@@ -661,7 +1066,7 @@ public sealed class FloorGeoPackageExporter
             {
                 hasChanges = true;
             }
-            else if (!baselineViews.TryGetValue(viewData.View.Id.Value, out ExportBaselineViewSnapshot? baselineView))
+            else if (!baselineViews.TryGetValue(viewData.ViewId, out ExportBaselineViewSnapshot? baselineView))
             {
                 hasChanges = true;
                 reason = "The view did not exist in the previous baseline.";
@@ -671,7 +1076,7 @@ public sealed class FloorGeoPackageExporter
                 hasChanges = !string.Equals(baselineView.ContentFingerprint, fingerprint, StringComparison.Ordinal);
             }
 
-            decisions[viewData.View.Id.Value] = new ViewChangeDecision(viewData, fingerprint, hasChanges, reason);
+            decisions[viewData.ViewId] = new ViewChangeDecision(viewData, fingerprint, hasChanges, reason);
         }
 
         return decisions;
@@ -764,10 +1169,10 @@ public sealed class FloorGeoPackageExporter
         // per-level file takes the name of its level's first view.
         string FormatViewFloorSegment(PreparedViewExportData viewData) => isLegacyShapefile
             ? SanitizeFileName(LegacyShapefileLayerConverter.ResolveFloorToken(
-                viewData.View?.Name,
-                viewData.Level?.Name,
+                viewData.ViewName,
+                viewData.LevelName,
                 TryReadLevelOrdinal(viewData)))
-            : SanitizeFileName(viewData.View.Name);
+            : SanitizeFileName(viewData.ViewName);
         HashSet<string> usedFileStems = new(StringComparer.OrdinalIgnoreCase);
         List<ArtifactPlan> plans = new();
 
@@ -779,7 +1184,7 @@ public sealed class FloorGeoPackageExporter
                     string fileStem = BuildUniqueFileStem(
                         safeModelName,
                         FormatViewFloorSegment(viewData),
-                        viewData.View.Id.Value,
+                        viewData.ViewId,
                         usedFileStems);
                     foreach ((string layerName, ExportLayer layer) in GetLayerEntries(session.FeatureTypes, viewData))
                     {
@@ -791,7 +1196,7 @@ public sealed class FloorGeoPackageExporter
                         string outputLayerName = FormatLayerName(layerName);
                         string outputFilePath = Path.Combine(session.OutputDirectory, $"{fileStem}_{outputLayerName}{ext}");
                         plans.Add(new ArtifactPlan(
-                            $"view:{viewData.View.Id.Value}|layer:{outputLayerName}",
+                            $"view:{viewData.ViewId}|layer:{outputLayerName}",
                             Path.GetFileName(outputFilePath),
                             outputFilePath,
                             session.PackageOptions.PackagingMode,
@@ -816,7 +1221,7 @@ public sealed class FloorGeoPackageExporter
                     string fileStem = BuildUniqueFileStem(
                         safeModelName,
                         FormatViewFloorSegment(viewData),
-                        viewData.View.Id.Value,
+                        viewData.ViewId,
                         usedFileStems);
                     if (isShapefile)
                     {
@@ -825,7 +1230,7 @@ public sealed class FloorGeoPackageExporter
                             string outputLayerName = FormatLayerName(layer.LayerName);
                             string outputFilePath = Path.Combine(session.OutputDirectory, $"{fileStem}_{outputLayerName}{ext}");
                             plans.Add(new ArtifactPlan(
-                                $"view:{viewData.View.Id.Value}|layer:{outputLayerName}",
+                                $"view:{viewData.ViewId}|layer:{outputLayerName}",
                                 Path.GetFileName(outputFilePath),
                                 outputFilePath,
                                 session.PackageOptions.PackagingMode,
@@ -837,7 +1242,7 @@ public sealed class FloorGeoPackageExporter
                     {
                         string outputFilePath = Path.Combine(session.OutputDirectory, $"{fileStem}{ext}");
                         plans.Add(new ArtifactPlan(
-                            $"view:{viewData.View.Id.Value}",
+                            $"view:{viewData.ViewId}",
                             Path.GetFileName(outputFilePath),
                             outputFilePath,
                             session.PackageOptions.PackagingMode,
@@ -849,7 +1254,7 @@ public sealed class FloorGeoPackageExporter
                 break;
 
             case PackagingMode.PerLevelGeoPackage:
-                foreach (IGrouping<long, PreparedViewExportData> group in session.Prepared.Views.GroupBy(view => view.Level.Id.Value))
+                foreach (IGrouping<long, PreparedViewExportData> group in session.Prepared.Views.GroupBy(view => view.LevelElementId))
                 {
                     List<PreparedViewExportData> viewGroup = group.ToList();
                     if (viewGroup.Count == 0)
@@ -867,7 +1272,7 @@ public sealed class FloorGeoPackageExporter
                     string stem = BuildUniqueFileStem(
                         safeModelName,
                         FormatViewFloorSegment(representative),
-                        representative.Level.Id.Value,
+                        representative.LevelElementId,
                         usedFileStems);
                     if (isShapefile)
                     {
@@ -876,7 +1281,7 @@ public sealed class FloorGeoPackageExporter
                             string outputLayerName = FormatLayerName(layer.LayerName);
                             string outputFilePath = Path.Combine(session.OutputDirectory, $"{stem}_{outputLayerName}{ext}");
                             plans.Add(new ArtifactPlan(
-                                $"level:{representative.Level.Id.Value}|layer:{outputLayerName}",
+                                $"level:{representative.LevelElementId}|layer:{outputLayerName}",
                                 Path.GetFileName(outputFilePath),
                                 outputFilePath,
                                 session.PackageOptions.PackagingMode,
@@ -888,7 +1293,7 @@ public sealed class FloorGeoPackageExporter
                     {
                         string outputFilePath = Path.Combine(session.OutputDirectory, $"{stem}{ext}");
                         plans.Add(new ArtifactPlan(
-                            $"level:{representative.Level.Id.Value}",
+                            $"level:{representative.LevelElementId}",
                             Path.GetFileName(outputFilePath),
                             outputFilePath,
                             session.PackageOptions.PackagingMode,
@@ -1063,17 +1468,31 @@ public sealed class FloorGeoPackageExporter
         };
     }
 
-    private static bool CanReuseArtifact(ExportBaselineSnapshot? baselineSnapshot, ArtifactPlan plan)
+    private static void PlanArtifactReuse(
+        PreparedExportSession session,
+        ExportBaselineSnapshot? baseline,
+        IReadOnlyDictionary<long, ViewChangeDecision> viewDecisions,
+        List<ArtifactPlan> plans,
+        ExportExecutionSummary summary,
+        CancellationToken cancellationToken)
     {
-        return FindReusableArtifactPath(baselineSnapshot, plan) != null;
-    }
-
-    private static string? FindReusableArtifactPath(ExportBaselineSnapshot? baselineSnapshot, ArtifactPlan plan)
-    {
-        return ExportArtifactReuse.FindReusableArtifactPath(
-            baselineSnapshot,
-            plan.ArtifactKey,
-            plan.PackagingMode.ToString());
+        bool incremental = session.IncrementalExportMode == IncrementalExportMode.ChangedViewsOnly &&
+                           summary.FullRewriteReason == null;
+        foreach (ArtifactPlan plan in plans)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            bool eligible = incremental && !plan.ContributingViewIds.Any(id =>
+                viewDecisions.TryGetValue(id, out ViewChangeDecision? decision) && decision.HasChanges);
+            plan.ReuseSourcePath = eligible
+                ? ExportArtifactReuse.FindReusableArtifactPath(
+                    baseline, plan.ArtifactKey, plan.PackagingMode.ToString(), cancellationToken)
+                : null;
+            plan.ShouldWrite = plan.ReuseSourcePath == null;
+            if (eligible && plan.ShouldWrite)
+            {
+                summary.MissingBaselineArtifactCount++;
+            }
+        }
     }
 
     private static ExportBaselineSnapshot BuildBaselineSnapshot(
@@ -1100,11 +1519,11 @@ public sealed class FloorGeoPackageExporter
             Views = viewDecisions.Values
                 .Select(decision => new ExportBaselineViewSnapshot
                 {
-                    ViewId = decision.ViewData.View.Id.Value,
-                    ViewName = decision.ViewData.View.Name,
-                    LevelName = decision.ViewData.Level.Name,
+                    ViewId = decision.ViewData.ViewId,
+                    ViewName = decision.ViewData.ViewName,
+                    LevelName = decision.ViewData.LevelName,
                     ContentFingerprint = decision.ContentFingerprint,
-                    ArtifactKeys = artifactKeysByViewId.TryGetValue(decision.ViewData.View.Id.Value, out List<string>? artifactKeys)
+                    ArtifactKeys = artifactKeysByViewId.TryGetValue(decision.ViewData.ViewId, out List<string>? artifactKeys)
                         ? artifactKeys
                         : new List<string>(),
                 })
@@ -1595,11 +2014,11 @@ public sealed class FloorGeoPackageExporter
 
         public string? ReuseSourcePath { get; set; }
 
-        public IReadOnlyList<long> ContributingViewIds => Views.Select(view => view.View.Id.Value).Distinct().OrderBy(id => id).ToList();
+        public IReadOnlyList<long> ContributingViewIds => Views.Select(view => view.ViewId).Distinct().OrderBy(id => id).ToList();
 
-        public IReadOnlyList<string> ContributingViewNames => Views.Select(view => view.View.Name).Distinct(StringComparer.Ordinal).OrderBy(name => name, StringComparer.OrdinalIgnoreCase).ToList();
+        public IReadOnlyList<string> ContributingViewNames => Views.Select(view => view.ViewName).Distinct(StringComparer.Ordinal).OrderBy(name => name, StringComparer.OrdinalIgnoreCase).ToList();
 
-        public IReadOnlyList<string> ContributingLevelNames => Views.Select(view => view.Level.Name).Distinct(StringComparer.Ordinal).OrderBy(name => name, StringComparer.OrdinalIgnoreCase).ToList();
+        public IReadOnlyList<string> ContributingLevelNames => Views.Select(view => view.LevelName).Distinct(StringComparer.Ordinal).OrderBy(name => name, StringComparer.OrdinalIgnoreCase).ToList();
 
         public IReadOnlyList<string> LayerNames => Layers.Select(layer => layer.LayerName).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(name => name, StringComparer.OrdinalIgnoreCase).ToList();
 

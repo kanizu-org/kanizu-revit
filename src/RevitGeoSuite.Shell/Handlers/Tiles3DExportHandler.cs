@@ -6,8 +6,10 @@ using Autodesk.Revit.DB;
 using Newtonsoft.Json.Linq;
 using RevitGeoSuite.CesiumHandoff;
 using RevitGeoSuite.Core.Coordinates;
+using RevitGeoSuite.Core.ProjectMetadata;
 using RevitGeoSuite.FloorPlanExport.Core.Standards;
 using RevitGeoSuite.FloorPlanExport.Export;
+using RevitGeoSuite.RevitInterop.GeoPlacement;
 using RevitGeoSuite.SharedUI.Shell;
 using RevitGeoSuite.SharedUI.Web.Contracts;
 using RevitGeoSuite.Tiles3DExport;
@@ -43,6 +45,17 @@ internal static class Tiles3DExportSupport
         var coordinator = new Tiles3DExportCoordinator(coordinateTransformer: transformer);
         Tiles3DExportScopeSelection scope = ResolveScope(document, requestedScope, selectedViewUniqueId);
         return (coordinator, reference, scope);
+    }
+
+    /// <summary>
+    /// The project's height status for a package published from <paramref name="reference"/>. A T.P. answer counts
+    /// only when the frame it was given for puts the reference's anchor at the height the package publishes.
+    /// </summary>
+    public static HeightDatumStatus HeightDatumFor(Document document, Tiles3DExportReferenceContext reference)
+    {
+        HeightDatumStatus status = HeightDatumFrameReader.Evaluate(document, out HeightDatumPlacement? placement);
+        return HeightDatumExport.ForPublishedAnchor(
+            status, placement, reference.ProjectCrs.EpsgCode, reference.AnchorZFeet, reference.AnchorElevationMeters);
     }
 
     public static (bool PreciseCrs, double? GeoidOffset, string Scope, string[] SelectedLinkUniqueIds, string? SelectedViewUniqueId, Tiles3DLevelOfDetail LevelOfDetail, Tiles3DMaterialPalette MaterialPalette) ReadOptions(JObject? payload)

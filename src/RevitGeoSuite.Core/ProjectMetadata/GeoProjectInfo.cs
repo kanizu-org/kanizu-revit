@@ -83,4 +83,13 @@ public sealed class GeoProjectInfo
     /// </summary>
     [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
     public string? StationName { get; set; }
+
+    /// <summary>
+    /// The user's answer to the height question and the frame it was given for. Written only by
+    /// <c>project.confirmHeightDatum</c>; absent means unanswered, and a malformed value reads as absent.
+    /// Deliberately not carried forward by <see cref="GeoProjectInfoExtensions.CarryForwardIdentity(GeoProjectInfo, GeoProjectInfo?)"/>.
+    /// </summary>
+    [JsonProperty(NullValueHandling = NullValueHandling.Ignore)]
+    [JsonConverter(typeof(LenientObjectConverter<HeightDatumVerification>))]
+    public HeightDatumVerification? HeightDatumVerification { get; set; }
 }

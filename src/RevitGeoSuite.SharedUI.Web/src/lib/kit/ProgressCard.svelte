@@ -11,6 +11,7 @@
     detail,
     oncancel,
     cancelLabel = 'Cancel',
+    cancelDisabled = false,
     class: klass = ''
   }: {
     title: string
@@ -22,6 +23,7 @@
     detail?: string
     oncancel?: (() => void) | null
     cancelLabel?: string
+    cancelDisabled?: boolean
     class?: string
   } = $props()
 </script>
@@ -31,7 +33,7 @@
   <Progress value={percent == null ? null : percent / 100} label={message} {detail} />
   {#if oncancel}
     <div class="flex justify-end">
-      <Button variant="ghost" size="sm" onclick={() => oncancel?.()}>{cancelLabel}</Button>
+      <Button variant="ghost" size="sm" disabled={cancelDisabled} onclick={() => oncancel?.()}>{cancelLabel}</Button>
     </div>
   {/if}
 </section>

@@ -141,6 +141,24 @@ describe('i18n store', () => {
     expect(get(t)('Georef.Wizard.CurrentSetup')).toBe('現在の設定')
   })
 
+  it('uses the call-site fallback until the host provides a translation', async () => {
+    const { t } = await import('../index')
+    const initialRequest = postedMessages[0] as RpcEnvelope
+
+    expect(get(t)('Nav.Sync', 'Kanizu Sync')).toBe('Kanizu Sync')
+
+    simulateResponse({ kind: 'res', id: initialRequest.id, method: 'localization.getAll', payload: { language: 'japanese', strings: {} } })
+    await flushPromises()
+    expect(get(t)('Nav.Sync', 'Kanizu Sync')).toBe('Kanizu Sync')
+    expect(get(t)('Not.A.Key', 'Fallback')).toBe('Fallback')
+
+    simulateResponse({ kind: 'evt', method: 'localization.changed', payload: { language: 'japanese', strings: { 'Nav.Sync': 'ホストの文言' } } })
+    expect(get(t)('Nav.Sync', 'Kanizu Sync')).toBe('ホストの文言')
+
+    simulateResponse({ kind: 'evt', method: 'localization.changed', payload: { language: 'english', strings: {} } })
+    expect(get(t)('Nav.Sync', 'Kanizu Sync')).toBe('Kanizu Sync')
+  })
+
   it('falls back to getAll when setLanguage returns no strings', async () => {
     const { i18n, t } = await import('../index')
 

@@ -2,7 +2,7 @@
   import { t } from '$lib/i18n'
   import { Icon } from '$lib/kit'
   import { narrow } from './layout'
-  import { NAV, entryFor, format } from './nav'
+  import { NAV, entryFor, format, type NavEntry } from './nav'
   import { marksFor, problems, readiness } from './readiness'
   import { workflow } from './workflow'
   import SettingsDialog from './SettingsDialog.svelte'
@@ -18,13 +18,14 @@
   // pine dot once Georeference is clean, and a hollow ring on tools that wait for it.
   type Mark = { kind: 'errors' | 'warnings' | 'clean' | 'waiting'; count: number; label: string }
 
-  function markFor(route: string): Mark | null {
+  function markFor(entry: NavEntry): Mark | null {
     if (!$readiness.loaded || $readiness.status === 'unknown') return null
+    const route = entry.route
     const { errors, warnings } = marksFor($problems, route)
     if (errors > 0) return { kind: 'errors', count: errors, label: format($t('Nav.Mark.Errors', '{0} error(s) to fix here'), errors) }
     if (warnings > 0) return { kind: 'warnings', count: warnings, label: format($t('Nav.Mark.Warnings', '{0} warning(s) to check here'), warnings) }
     if (route === '/georeference') return { kind: 'clean', count: 0, label: $t('Nav.Mark.Clean', 'No problems') }
-    if ($readiness.status === 'blocked') return { kind: 'waiting', count: 0, label: $t('Nav.Mark.Waiting', 'Set up Georeference first') }
+    if ($readiness.status === 'blocked' && !entry.ungated) return { kind: 'waiting', count: 0, label: $t('Nav.Mark.Waiting', 'Set up Georeference first') }
     return null
   }
 
@@ -46,7 +47,7 @@
         {#each group.entries as entry (entry.route)}
           {@const isActive = active?.route === entry.route}
           {@const label = $t(entry.labelKey, entry.fallback)}
-          {@const mark = markFor(entry.route)}
+          {@const mark = markFor(entry)}
           <button
             type="button"
             aria-current={isActive ? 'page' : undefined}

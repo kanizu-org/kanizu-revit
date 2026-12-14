@@ -85,6 +85,7 @@ public sealed class DeferredBaselinePublicationTests : IDisposable
             },
         };
 
+        ExportArtifactReuse.RecordArtifactDigests(snapshot);
         string? reuseSource = ExportArtifactReuse.FindReusableArtifactPath(
             snapshot, "building", "PerBuildingGeoPackage");
         ExportArtifactReuse.CopyReusableArtifact(reuseSource!, stagedPath);

@@ -43,11 +43,12 @@ public static class CopiedIds
 
     /// <summary>
     /// The copies that can take a new id. A copy whose id holds one value per group type cannot: a new
-    /// value would reach every instance of its group, the original's copy too.
+    /// value would reach every instance of its group, the original's copy too. Nor can one whose id
+    /// a new value could not replace cleanly, such as one held by several legacy parameters.
     /// </summary>
-    public static (IReadOnlyList<long> Reissue, IReadOnlyList<long> Kept) Split(CopiedId copied, Func<long, bool> holdsOneValuePerGroupType)
+    public static (IReadOnlyList<long> Reissue, IReadOnlyList<long> Kept) Split(CopiedId copied, Func<long, bool> keepsId)
     {
-        List<long> kept = copied.Copies.Where(holdsOneValuePerGroupType).ToList();
+        List<long> kept = copied.Copies.Where(keepsId).ToList();
         return (copied.Copies.Except(kept).ToList(), kept);
     }
 

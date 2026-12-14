@@ -6,10 +6,13 @@
   import { format } from '$lib/shell'
   import { Banner, Button, ProgressCard, Result, SummaryStrip } from '$lib/kit'
 
+  export let cancelExport: () => void
   export let cesiumPushStatus: string
   export let closeWindow: () => void
   export let elapsedSeconds: number
   export let exportError: string
+  export let exportPartialOutput: boolean
+  export let exportPartialOutputDirectory: string
   export let exportResult: ExportResultInitialStateResponse | null
   export let exportStatus: ExportStatus
   export let formatDuration: (seconds: number) => string
@@ -29,9 +32,12 @@
   {#if exportStatus === 'running'}
     <ProgressCard
       title={$t('Execution.ProgressTitle', 'Export Progress')}
-      message={progress.statusText}
+      message={progress.isCancelling ? $t('Execution.Cancelling', 'Cancelling export...') : progress.statusText}
       {percent}
       detail={`${progress.completedSteps} / ${progress.totalSteps} · ${timing}`}
+      oncancel={cancelExport}
+      cancelDisabled={progress.isCancelling}
+      cancelLabel={progress.isCancelling ? $t('Execution.Cancelling', 'Cancelling export...') : $t('Common.Cancel', 'Cancel')}
     />
   {:else if exportStatus === 'done' && exportResult}
     <Result title={exportResult.title || $t('Execution.ResultTitle', 'Export Results')}>
@@ -77,11 +83,33 @@
         {/snippet}
       </Banner>
     {/if}
-  {:else}
-    <!-- Failed: say why and offer the same export again. -->
-    <Result tone="danger" title={$t('Execution.ExportFailed', 'Export failed')}>
-      {exportError || $t('Export.Error.Stopped', 'The export stopped before it finished.')}
+  {:else if exportStatus === 'cancelled'}
+    <Result tone="warning" title={$t('Execution.ExportCancelled', 'Export cancelled')}>
+      <p>{exportError || $t('Export.Error.Stopped', 'The export stopped before it finished.')}</p>
+      {#if exportPartialOutput && exportPartialOutputDirectory}
+        <p class="mt-1 text-small text-muted-foreground">{$t('Execution.PartialOutputInspect', 'Inspect partial output at:')}</p>
+        <p class="mt-0.5 break-all font-mono text-small">{exportPartialOutputDirectory}</p>
+      {/if}
       {#snippet actions()}
+        {#if exportPartialOutput && exportPartialOutputDirectory}
+          <Button icon="folder-open" onclick={openOutputFolder}>{$t('Execution.OpenFolder', 'Open folder')}</Button>
+        {/if}
+        <Button icon="arrow-left" onclick={() => (step = 'preview')}>{$t('Common.Back', 'Back')}</Button>
+        <Button variant="primary" icon="refresh-cw" onclick={startExport}>{$t('Common.Retry', 'Retry')}</Button>
+      {/snippet}
+    </Result>
+  {:else}
+    <!-- Failed: say why, show any partial output, and offer the same export again. -->
+    <Result tone="danger" title={$t('Execution.ExportFailed', 'Export failed')}>
+      <p>{exportError || $t('Export.Error.Stopped', 'The export stopped before it finished.')}</p>
+      {#if exportPartialOutput && exportPartialOutputDirectory}
+        <p class="mt-1 text-small text-muted-foreground">{$t('Execution.PartialOutputInspect', 'Inspect partial output at:')}</p>
+        <p class="mt-0.5 break-all font-mono text-small">{exportPartialOutputDirectory}</p>
+      {/if}
+      {#snippet actions()}
+        {#if exportPartialOutput && exportPartialOutputDirectory}
+          <Button icon="folder-open" onclick={openOutputFolder}>{$t('Execution.OpenFolder', 'Open folder')}</Button>
+        {/if}
         <Button icon="arrow-left" onclick={() => (step = 'preview')}>{$t('Common.Back', 'Back')}</Button>
         <Button variant="primary" icon="refresh-cw" onclick={startExport}>{$t('Common.Retry', 'Retry')}</Button>
       {/snippet}

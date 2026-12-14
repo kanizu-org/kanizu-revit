@@ -26,6 +26,9 @@ public sealed class StationSendStateResponse
     /// </summary>
     public string DocumentKey { get; set; } = string.Empty;
 
+    /// <summary>Opaque identity of the open model and the station link displayed before Send.</summary>
+    public string? LinkStamp { get; set; }
+
     /// <summary>
     /// <c>missing</c> (no such folder), <c>new</c> (no Kanizu versions in it yet: the first send
     /// asks first) or <c>station</c>. Empty without a folder.
@@ -45,12 +48,15 @@ public sealed class StationSendRunRequest
     /// <summary>
     /// The station folder. The model records it when the send starts, because the export reads the
     /// model's gis-model.json from it; a send that fails before its version is published puts back
-    /// the folder the model had. A first send that fails keeps it: the record cannot be emptied.
+    /// the folder the model had. A failed first send clears the folder it recorded.
     /// </summary>
     public string StationFolder { get; set; } = string.Empty;
 
     /// <summary>The document key from <c>station.send.getState</c>.</summary>
     public string DocumentKey { get; set; } = string.Empty;
+
+    /// <summary>Opaque identity of the open model and the station link displayed before Send.</summary>
+    public string? LinkStamp { get; set; }
 
     /// <summary>The user agreed to make a folder without Kanizu versions the station folder.</summary>
     public bool ConfirmNewFolder { get; set; }

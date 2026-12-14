@@ -1,13 +1,16 @@
 <!-- Part of ExportRoute.svelte: one-click 3D Tiles + floor-plan package for Cesium. Same fields as before. -->
 <script lang="ts">
   import type { CesiumExportRunResponse, CesiumExportStateResponse } from '$lib/bridge/contracts.generated'
+  import { untrack } from 'svelte'
   import { t } from '$lib/i18n'
   import { Banner, Button, Checkbox, Dialog, Field, Input, ProgressCard, Select } from '$lib/kit'
+  import type { Tone } from '$lib/kit/tone'
+  import { exportHeightDatum, reviewHeightDatum } from '$lib/project/heightDatum'
+  import { projectSnapshot, refreshProjectSnapshot } from '$lib/project/snapshot'
 
   interface Props {
     open: boolean
     cesiumError: string | null
-    cesiumHeightDatum: string
     cesiumKeepVersions: boolean
     cesiumLod: string
     cesiumOutputFolder: string
@@ -21,23 +24,73 @@
     cesiumViewerUrl: string
     closeCesiumExport: () => void
     pickCesiumOutputFolder: () => void
-    runCesiumExport: () => void
+    runCesiumExport: (heightDatum: 'TP' | 'unknown') => void
   }
 
-  const datumChoices = $derived([
-    {
-      value: 'TP',
-      label: $t('Export.Cesium.HeightDatum.Yes', 'Yes, it was set from T.P.'),
-      consequence: $t('Export.Cesium.HeightDatum.TpConsequence', "Kanizu applies the heights of this model's levels to the floors paired with them, and may use a height to suggest a level's floor. If the elevation was not set from T.P., every floor height in Kanizu will be wrong.")
-    },
-    {
-      value: 'notTp',
-      label: $t('Export.Cesium.HeightDatum.NotTp', 'No, or I have not checked'),
-      consequence: $t('Export.Cesium.HeightDatum.NotTpConsequence', "Kanizu shows the heights but never applies them, and does not use them to find a level's floor. Floor heights stay as set in Kanizu.")
-    }
-  ])
+  let { open = $bindable(), cesiumError, cesiumKeepVersions = $bindable(), cesiumLod = $bindable(), cesiumOutputFolder = $bindable(), cesiumPreciseCrs = $bindable(), cesiumProfile = $bindable(), cesiumProgress, cesiumPush = $bindable(), cesiumResult, cesiumRunning, cesiumState, cesiumViewerUrl = $bindable(), closeCesiumExport, pickCesiumOutputFolder, runCesiumExport }: Props = $props()
 
-  let { open = $bindable(), cesiumError, cesiumHeightDatum = $bindable(), cesiumKeepVersions = $bindable(), cesiumLod = $bindable(), cesiumOutputFolder = $bindable(), cesiumPreciseCrs = $bindable(), cesiumProfile = $bindable(), cesiumProgress, cesiumPush = $bindable(), cesiumResult, cesiumRunning, cesiumState, cesiumViewerUrl = $bindable(), closeCesiumExport, pickCesiumOutputFolder, runCesiumExport }: Props = $props()
+  // The height question is answered on Project. This dialog only shows that answer and sends what
+  // follows from it: 'TP' for a yes that is verified for the current placement, 'unknown' for
+  // everything else. It keeps no choice of its own, and Revit checks the project again on export.
+  const heightReview = $derived(reviewHeightDatum($projectSnapshot))
+  const heightDatum = $derived(exportHeightDatum($projectSnapshot))
+  const heights = $derived.by((): { tone: Tone; title: string; text: string; link: string } => {
+    const unknown = $t('Project.HeightDatum.Export.Unknown', 'Heights are sent as unknown')
+    const never = $t('Project.HeightDatum.Export.NeverApplied', 'Kanizu shows the heights but never applies them.')
+    const answer = $t('Project.HeightDatum.Export.Answer', 'Answer on Project')
+    const view = $t('Project.HeightDatum.Export.Open', 'Open Project')
+    switch (heightReview.kind) {
+      case 'answered':
+        return heightReview.answer === 'TP'
+          ? {
+              tone: 'success',
+              title: $t('Project.HeightDatum.Export.Tp', 'Heights are sent as T.P.'),
+              text: $t('Project.HeightDatum.Export.Tp.Detail', 'Confirmed on Project for this model\'s current placement. Kanizu applies the level heights to the floors paired with them.'),
+              link: view
+            }
+          : {
+              tone: 'info',
+              title: unknown,
+              text: `${$t('Project.HeightDatum.Export.NotTp', 'Project says the survey point elevation was not set from T.P., or was not checked.')} ${never}`,
+              link: view
+            }
+      case 'stale':
+        return {
+          tone: 'warning',
+          title: unknown,
+          text: `${$t('Project.HeightDatum.Export.Stale', 'The answer on Project was given for an earlier placement and no longer applies.')} ${never}`,
+          link: answer
+        }
+      case 'unanswered':
+        return {
+          tone: 'warning',
+          title: unknown,
+          text: `${$t('Project.HeightDatum.Export.Unanswered', 'The T.P. question is not answered on Project yet.')} ${never}`,
+          link: answer
+        }
+      default:
+        return {
+          tone: 'warning',
+          title: unknown,
+          text: `${$t('Project.HeightDatum.Export.NoFrame', 'Revit cannot check this model\'s placement, so T.P. cannot be confirmed.')} ${never}`,
+          link: view
+        }
+    }
+  })
+
+  // Read the project again whenever the dialog opens, so it shows the answer as it stands now.
+  $effect(() => {
+    if (open) untrack(() => void refreshProjectSnapshot())
+  })
+
+  function exportNow() {
+    runCesiumExport(heightDatum)
+  }
+
+  function openProject() {
+    closeCesiumExport()
+    window.location.hash = '/project'
+  }
 </script>
 
 <Dialog
@@ -87,38 +140,12 @@
       <Checkbox class="pb-1.5" bind:checked={cesiumPreciseCrs} disabled={cesiumRunning} label={$t('Export.Cesium.PreciseCrs', 'Precise CRS')} />
     </div>
 
-    <!-- A required choice: the wrong answer shifts every floor height in Kanizu. Nothing is picked
-         until the model has been answered once; the model remembers the answer. Native radios, so
-         arrow keys, focus and the group's name come from the browser. -->
-    <fieldset class="flex flex-col gap-1.5" disabled={cesiumRunning}>
-      <legend class="mb-1.5 text-small font-medium text-foreground">
-        {$t('Export.Cesium.HeightDatum.Question', 'Was the survey point elevation set from T.P. (Tokyo Peil)?')}
-      </legend>
-      {#each datumChoices as choice (choice.value)}
-        {@const selected = cesiumHeightDatum === choice.value}
-        <label
-          class="flex cursor-pointer items-start gap-2 rounded-control border px-3 py-2 transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-55 {selected ? 'border-primary/40 bg-accent' : 'border-input bg-card hover:bg-accent'}"
-        >
-          <input
-            type="radio"
-            name="cesium-height-datum"
-            required
-            value={choice.value}
-            bind:group={cesiumHeightDatum}
-            aria-labelledby="cesium-datum-{choice.value}-label"
-            aria-describedby="cesium-datum-{choice.value}"
-            class="mt-1 h-3.5 w-3.5 shrink-0 cursor-[inherit] accent-primary"
-          />
-          <span class="min-w-0">
-            <span id="cesium-datum-{choice.value}-label" class="block text-body font-medium {selected ? 'text-primary-text' : 'text-foreground'}">{choice.label}</span>
-            <span id="cesium-datum-{choice.value}" class="block text-small text-muted-foreground">{choice.consequence}</span>
-          </span>
-        </label>
-      {/each}
-      {#if !cesiumHeightDatum}
-        <p id="cesium-datum-required" class="text-small text-warning-text">{$t('Export.Cesium.HeightDatum.Required', 'Answer this before you export.')}</p>
-      {/if}
-    </fieldset>
+    <Banner tone={heights.tone} title={heights.title}>
+      <p data-testid="cesium-height-datum" data-height-datum={heightDatum}>{heights.text}</p>
+      {#snippet actions()}
+        <Button size="sm" iconAfter="arrow-right" onclick={openProject} disabled={cesiumRunning}>{heights.link}</Button>
+      {/snippet}
+    </Banner>
 
     <Field label={$t('Export.Cesium.ViewerUrl', 'Cesium viewer URL')} id="cesiumViewerUrlInput">
       <Input id="cesiumViewerUrlInput" mono bind:value={cesiumViewerUrl} disabled={cesiumRunning} placeholder="http://localhost:3001" />
@@ -167,6 +194,6 @@
 
   {#snippet footer()}
     <Button onclick={closeCesiumExport} disabled={cesiumRunning}>{$t('Common.Close', 'Close')}</Button>
-    <Button variant="primary" icon="download" onclick={runCesiumExport} disabled={cesiumRunning || !cesiumState || cesiumState.firstRun || !cesiumHeightDatum} aria-describedby={cesiumHeightDatum ? undefined : 'cesium-datum-required'}>{$t('Export.Cesium.Run', 'Export')}</Button>
+    <Button variant="primary" icon="download" onclick={exportNow} disabled={cesiumRunning || !cesiumState || cesiumState.firstRun}>{$t('Export.Cesium.Run', 'Export')}</Button>
   {/snippet}
 </Dialog>

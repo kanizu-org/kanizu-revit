@@ -41,7 +41,7 @@ import SettingsDialog from '../SettingsDialog.svelte'
 import { parseUiLocalizer } from '$lib/bridge/mock/strings'
 import { i18n } from '$lib/i18n'
 import { focusRequest, readiness } from '../readiness'
-import { ALL_ENTRIES, entryFor, format } from '../nav'
+import { ALL_ENTRIES, canonicalRoute, entryFor, format } from '../nav'
 import { stepNumber, workflow } from '../workflow'
 
 describe('nav', () => {
@@ -50,6 +50,15 @@ describe('nav', () => {
     expect(entryFor('/export/geopackage')?.route).toBe('/export/geopackage')
     expect(entryFor('/export/tiles3d')?.route).toBe('/export')
     expect(entryFor('/nowhere')).toBeUndefined()
+  })
+
+  it('opens the old Send addresses in Kanizu Sync and lists Send nowhere else', () => {
+    expect(canonicalRoute('/send')).toBe('/sync/send')
+    expect(canonicalRoute('/send/now')).toBe('/sync/send')
+    expect(canonicalRoute('/export')).toBe('/export')
+    expect(entryFor(canonicalRoute('/send/now'))?.route).toBe('/sync')
+    expect(entryFor('/project')?.labelKey).toBe('Nav.Project')
+    expect(ALL_ENTRIES.some((entry) => entry.route.startsWith('/send'))).toBe(false)
     expect(new Set(ALL_ENTRIES.map((e) => e.route)).size).toBe(ALL_ENTRIES.length)
   })
 

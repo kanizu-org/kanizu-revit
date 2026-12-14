@@ -44,7 +44,7 @@ public partial class WebShellWindow : Window
         };
 
         rpcBridge = new WebRpcBridge(allHandlers);
-        jobManager = new JobManager(rpcBridge.SendEvent);
+        jobManager = new JobManager(rpcBridge.SendEvent, options.JobSummaryStore);
         rpcBridge.RegisterHandler(new JobCancelHandler(jobManager));
         
         options.RegisterHandlers?.Invoke(rpcBridge, jobManager);

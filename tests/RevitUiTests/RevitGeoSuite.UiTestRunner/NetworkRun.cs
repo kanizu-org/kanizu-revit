@@ -347,8 +347,8 @@ internal sealed partial class GisStandardRun
                 scope = "whole",
                 lod = "coarse",
                 preciseCrs = true,
-                // The export refuses an unanswered survey point question. Keep the copy's answer; a
-                // copy never answered says "not from T.P.", since the run cannot vouch for its datum.
+                // Revit publishes TP only for a T.P. answer confirmed on Project, whatever this says.
+                // Keep the copy's answer; a copy never answered says "not from T.P.".
                 heightDatum = heightDatum ?? (state?["lastHeightDatum"]?.GetValue<string>() is "TP" or "notTp" ? state["lastHeightDatum"]!.GetValue<string>() : "notTp"),
                 keepVersions = true,
                 selectedLinkUniqueIds = Array.Empty<string>(),

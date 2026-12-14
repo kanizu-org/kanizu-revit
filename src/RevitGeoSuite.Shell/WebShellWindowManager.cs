@@ -29,12 +29,25 @@ public sealed class WebShellWindowManager
             return currentWindow;
         }
 
-        currentOptions = options;
+        WebShellOptions effectiveOptions = options.JobSummaryStore != null
+            ? options
+            : new WebShellOptions
+            {
+                InitialRoute = options.InitialRoute,
+                TitleKey = options.TitleKey,
+                OwnerHandle = options.OwnerHandle,
+                Handlers = options.Handlers,
+                JobSummaryStore = HostJobLifetime.Instance.SummaryStore,
+                RegisterHandlers = options.RegisterHandlers,
+            };
+
+        currentOptions = effectiveOptions;
         lastNotifiedDocumentId = null;
         lastNotifiedDocumentTitle = null;
         lastAnnouncedProjectId = null;
         lastAnnouncedRevision = null;
-        currentWindow = new WebShellWindow(options);
+        currentWindow = new WebShellWindow(effectiveOptions);
+        HostJobLifetime.Instance.RegisterWindowJobs(currentWindow.Jobs);
         currentWindow.Closed += OnWindowClosed;
         return currentWindow;
     }
@@ -99,17 +112,50 @@ public sealed class WebShellWindowManager
         });
     }
 
+    public void Shutdown()
+    {
+        WebShellWindow? window = currentWindow;
+        if (window == null)
+        {
+            return;
+        }
+
+        try
+        {
+            window.Closed -= OnWindowClosed;
+            HostJobLifetime.Instance.EndWindowSessions(window.Jobs);
+            if (!window.IsClosed)
+            {
+                window.Close();
+            }
+        }
+        catch
+        {
+            // Best-effort cleanup during Revit shutdown.
+        }
+        finally
+        {
+            currentWindow = null;
+            currentOptions = null;
+            lastNotifiedDocumentId = null;
+            lastNotifiedDocumentTitle = null;
+        }
+    }
+
     private void OnWindowClosed(object? sender, EventArgs e)
     {
         ProjectObserver.Instance.NoteWindowClosed();
-        if (currentWindow != null)
+        WebShellWindow? closingWindow = currentWindow;
+        if (closingWindow != null)
         {
-            currentWindow.Closed -= OnWindowClosed;
+            closingWindow.Closed -= OnWindowClosed;
+            HostJobLifetime.Instance.EndWindowSessions(closingWindow.Jobs);
         }
         currentWindow = null;
-        lastNotifiedDocumentId = null;
-        lastNotifiedDocumentTitle = null;
+        currentOptions = null;
         lastAnnouncedProjectId = null;
         lastAnnouncedRevision = null;
+        lastNotifiedDocumentId = null;
+        lastNotifiedDocumentTitle = null;
     }
 }

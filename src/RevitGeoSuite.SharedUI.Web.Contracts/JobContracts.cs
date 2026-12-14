@@ -41,6 +41,9 @@ public sealed class JobFailed
 public sealed class JobCancelRequest
 {
     public string JobId { get; set; } = string.Empty;
+
+    /// <summary>Optional live document identity token to scope cancellation to a specific document.</summary>
+    public string? DocumentId { get; set; }
 }
 
 /// <summary>Response of the <c>job.cancel</c> request.</summary>
@@ -48,4 +51,28 @@ public sealed class JobCancelRequest
 public sealed class JobCancelResponse
 {
     public bool Cancelled { get; set; }
+}
+
+/// <summary>Detached terminal summary of a host job, safe to retain across shell reopens.</summary>
+[TsExport]
+public sealed class HostJobSummaryPayload
+{
+    public string JobId { get; set; } = string.Empty;
+
+    public string JobType { get; set; } = string.Empty;
+
+    public string DocumentId { get; set; } = string.Empty;
+
+    /// <summary>Canonical outcome: <c>succeeded</c>, <c>cancelled</c>, or <c>failed</c>.</summary>
+    public string Outcome { get; set; } = string.Empty;
+
+    public string CompletedAtUtc { get; set; } = string.Empty;
+
+    public int WarningCount { get; set; }
+
+    public string? OutputPath { get; set; }
+
+    public bool HasPartialOutput { get; set; }
+
+    public string? Message { get; set; }
 }

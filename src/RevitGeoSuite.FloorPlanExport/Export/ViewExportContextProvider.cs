@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.DB.Architecture;
 using RevitGeoSuite.FloorPlanExport.Core.Geometry;
@@ -31,7 +32,38 @@ public sealed class ViewExportContextProvider
         LinkExportOptions? linkExportOptions = null,
         Temp3DViewScope? threeDViewScope = null,
         ICollection<LinkCoverageProblem>? linkReadFailures = null,
-        Temp3DViewScope? verticalFallbackThreeDViewScope = null)
+        Temp3DViewScope? verticalFallbackThreeDViewScope = null,
+        CancellationToken cancellationToken = default)
+    {
+        ViewExportContextBatchBuilder batch = BeginBuildContexts(
+            selectedViews,
+            zoneCatalog,
+            familyCategoryOverrides,
+            acceptedOpeningFamilies,
+            linkExportOptions,
+            threeDViewScope,
+            linkReadFailures,
+            verticalFallbackThreeDViewScope,
+            cancellationToken);
+        while (batch.HasMoreViews)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            batch.BuildNext(cancellationToken);
+        }
+
+        return batch.Contexts;
+    }
+
+    internal ViewExportContextBatchBuilder BeginBuildContexts(
+        IReadOnlyList<ViewPlan> selectedViews,
+        ZoneCatalog zoneCatalog,
+        IReadOnlyDictionary<string, string>? familyCategoryOverrides = null,
+        IReadOnlyList<string>? acceptedOpeningFamilies = null,
+        LinkExportOptions? linkExportOptions = null,
+        Temp3DViewScope? threeDViewScope = null,
+        ICollection<LinkCoverageProblem>? linkReadFailures = null,
+        Temp3DViewScope? verticalFallbackThreeDViewScope = null,
+        CancellationToken cancellationToken = default)
     {
         if (selectedViews is null)
         {
@@ -42,6 +74,8 @@ public sealed class ViewExportContextProvider
         {
             throw new ArgumentNullException(nameof(zoneCatalog));
         }
+
+        cancellationToken.ThrowIfCancellationRequested();
 
         bool includeLinks = linkExportOptions?.IncludeLinkedModels == true &&
                             (linkExportOptions.SelectedLinkInstanceIds?.Count ?? 0) > 0;
@@ -64,6 +98,7 @@ public sealed class ViewExportContextProvider
         {
             foreach (RevitLinkInstance linkInstance in loadedLinkInstances)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 if (!selectedLinkIds.Contains(linkInstance.Id.Value))
                 {
                     continue;
@@ -79,70 +114,141 @@ public sealed class ViewExportContextProvider
             }
         }
 
-        List<ViewExportContext> contexts = new(selectedViews.Count);
-        foreach (ViewPlan? candidate in selectedViews)
+        return new ViewExportContextBatchBuilder(
+            selectedViews,
+            candidate => BuildSingleContext(
+                candidate,
+                zoneCatalog,
+                overrides,
+                acceptedOpeningFamilies,
+                linkExportOptions,
+                threeDViewScope,
+                linkReadFailures,
+                verticalFallbackThreeDViewScope,
+                loadedLinkInstances,
+                selectedLinkIds,
+                hostStandardVersion,
+                hostVerticalIndex,
+                linkedVerticalIndices));
+    }
+
+    private ViewExportContext? BuildSingleContext(
+        ViewPlan? candidate,
+        ZoneCatalog zoneCatalog,
+        IReadOnlyDictionary<string, string> overrides,
+        IReadOnlyList<string>? acceptedOpeningFamilies,
+        LinkExportOptions? linkExportOptions,
+        Temp3DViewScope? threeDViewScope,
+        ICollection<LinkCoverageProblem>? linkReadFailures,
+        Temp3DViewScope? verticalFallbackThreeDViewScope,
+        IReadOnlyList<RevitLinkInstance> loadedLinkInstances,
+        HashSet<long> selectedLinkIds,
+        int? hostStandardVersion,
+        DocumentVerticalIndex hostVerticalIndex,
+        Dictionary<long, DocumentVerticalIndex> linkedVerticalIndices)
+    {
+        if (candidate == null)
         {
-            if (candidate == null)
-            {
-                continue;
-            }
-
-            ViewPlan view = candidate;
-            Level? level = view.GenLevel;
-            if (level == null)
-            {
-                continue;
-            }
-
-            ClipRegion2D? clipRegion = TryGetViewClipRegion(view);
-            View3D? explicitGeometryView = threeDViewScope?.TryGetCreatedView(view);
-            if (clipRegion == null && explicitGeometryView != null)
-            {
-                clipRegion = TryGetSectionBoxClipRegion(explicitGeometryView);
-            }
-
-            ViewVisibilityFilterState viewVisibility = ViewVisibilityFilterState.Create(_document, view);
-            ViewPlan capturedView = view;
-            Temp3DViewScope? fallbackScope = verticalFallbackThreeDViewScope ?? threeDViewScope;
-            Func<View3D?>? verticalFallbackFactory = explicitGeometryView == null && fallbackScope != null
-                ? () => fallbackScope.GetOrCreateView(capturedView)
-                : null;
-
-            List<FamilyInstance> openingInstances =
-                CollectOpeningInstancesInView(view.Id, acceptedOpeningFamilies, clipRegion, hostStandardVersion);
-            contexts.Add(
-                new ViewExportContext(
-                    view,
-                    level,
-                    CollectFloorsInView(view.Id, clipRegion),
-                    CollectHostOpeningsForLevel(view, level, clipRegion, hostVerticalIndex, viewVisibility),
-                    CollectRoomsInView(view.Id, clipRegion),
-                    CollectStairsForLevel(view, level, clipRegion, hostVerticalIndex, viewVisibility),
-                    CollectFamilyUnitsForLevel(view, level, zoneCatalog, overrides, clipRegion, hostVerticalIndex, viewVisibility),
-                    openingInstances,
-                    CollectUnsupportedOpeningInstancesInView(view.Id, acceptedOpeningFamilies, clipRegion, hostStandardVersion),
-                    CollectDetailCurvesInView(view.Id, clipRegion),
-                    CollectLinkedSourcesInView(
-                        view,
-                        level,
-                        zoneCatalog,
-                        overrides,
-                        acceptedOpeningFamilies,
-                        linkExportOptions,
-                        loadedLinkInstances,
-                        selectedLinkIds,
-                        linkedVerticalIndices,
-                        viewVisibility,
-                        clipRegion,
-                        linkReadFailures),
-                    geometryView: explicitGeometryView,
-                    columns: CollectColumnsInView(view.Id, zoneCatalog, overrides, clipRegion),
-                    nonParametricStairs: CollectNonParametricStairsForLevel(view, level, clipRegion, hostVerticalIndex, viewVisibility),
-                    verticalFallbackGeometryViewFactory: verticalFallbackFactory,
-                    wallCuts: CollectKanizuWallCutsForLevel(level, clipRegion, hostVerticalIndex, viewVisibility)));
+            return null;
         }
 
-        return contexts;
+        ViewPlan view = candidate;
+        Level? level = view.GenLevel;
+        if (level == null)
+        {
+            return null;
+        }
+
+        ClipRegion2D? clipRegion = TryGetViewClipRegion(view);
+        View3D? explicitGeometryView = threeDViewScope?.TryGetCreatedView(view);
+        if (clipRegion == null && explicitGeometryView != null)
+        {
+            clipRegion = TryGetSectionBoxClipRegion(explicitGeometryView);
+        }
+
+        ViewVisibilityFilterState viewVisibility = ViewVisibilityFilterState.Create(_document, view);
+        ViewPlan capturedView = view;
+        Temp3DViewScope? fallbackScope = verticalFallbackThreeDViewScope ?? threeDViewScope;
+        Func<View3D?>? verticalFallbackFactory = explicitGeometryView == null && fallbackScope != null
+            ? () => fallbackScope.GetOrCreateView(capturedView)
+            : null;
+
+        List<FamilyInstance> openingInstances =
+            CollectOpeningInstancesInView(view.Id, acceptedOpeningFamilies, clipRegion, hostStandardVersion);
+        return new ViewExportContext(
+            view,
+            level,
+            CollectFloorsInView(view.Id, clipRegion),
+            CollectHostOpeningsForLevel(view, level, clipRegion, hostVerticalIndex, viewVisibility),
+            CollectRoomsInView(view.Id, clipRegion),
+            CollectStairsForLevel(view, level, clipRegion, hostVerticalIndex, viewVisibility),
+            CollectFamilyUnitsForLevel(view, level, zoneCatalog, overrides, clipRegion, hostVerticalIndex, viewVisibility),
+            openingInstances,
+            CollectUnsupportedOpeningInstancesInView(view.Id, acceptedOpeningFamilies, clipRegion, hostStandardVersion),
+            CollectDetailCurvesInView(view.Id, clipRegion),
+            CollectLinkedSourcesInView(
+                view,
+                level,
+                zoneCatalog,
+                overrides,
+                acceptedOpeningFamilies,
+                linkExportOptions,
+                loadedLinkInstances,
+                selectedLinkIds,
+                linkedVerticalIndices,
+                viewVisibility,
+                clipRegion,
+                linkReadFailures),
+            geometryView: explicitGeometryView,
+            columns: CollectColumnsInView(view.Id, zoneCatalog, overrides, clipRegion),
+            nonParametricStairs: CollectNonParametricStairsForLevel(view, level, clipRegion, hostVerticalIndex, viewVisibility),
+            verticalFallbackGeometryViewFactory: verticalFallbackFactory,
+            wallCuts: CollectKanizuWallCutsForLevel(level, clipRegion, hostVerticalIndex, viewVisibility));
+    }
+
+    internal sealed class ViewExportContextBatchBuilder
+    {
+        private readonly IReadOnlyList<ViewPlan> _selectedViews;
+        private readonly string[] _viewNames;
+        private readonly Func<ViewPlan?, ViewExportContext?> _buildOne;
+        private readonly List<ViewExportContext> _contexts;
+        private int _nextIndex;
+
+        public ViewExportContextBatchBuilder(
+            IReadOnlyList<ViewPlan> selectedViews,
+            Func<ViewPlan?, ViewExportContext?> buildOne)
+        {
+            _selectedViews = selectedViews;
+            _viewNames = selectedViews.Select(view => view?.Name ?? string.Empty).ToArray();
+            _buildOne = buildOne;
+            _contexts = new List<ViewExportContext>(selectedViews.Count);
+        }
+
+        public int TotalCount => _selectedViews.Count;
+
+        public int CompletedCount => _nextIndex;
+
+        public bool HasMoreViews => _nextIndex < _selectedViews.Count;
+
+        public IReadOnlyList<ViewExportContext> Contexts => _contexts;
+
+        public string? CurrentViewName => HasMoreViews ? _viewNames[_nextIndex] : null;
+
+        public void BuildNext(CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!HasMoreViews)
+            {
+                return;
+            }
+
+            ViewPlan? candidate = _selectedViews[_nextIndex++];
+            ViewExportContext? context = _buildOne(candidate);
+            if (context != null)
+            {
+                _contexts.Add(context);
+            }
+        }
     }
 
     public IReadOnlyList<RevitLinkInstance> GetLoadedLinkInstances()

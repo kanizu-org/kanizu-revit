@@ -9,14 +9,17 @@ using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using RevitGeoSuite.CesiumHandoff;
 using RevitGeoSuite.Core.Coordinates;
+using RevitGeoSuite.Core.ProjectMetadata;
 using RevitGeoSuite.FloorPlanExport.Commands;
 using RevitGeoSuite.FloorPlanExport.Core;
+using RevitGeoSuite.FloorPlanExport.Core.GisTools;
 using RevitGeoSuite.FloorPlanExport.Core.Models;
 using RevitGeoSuite.FloorPlanExport.Core.Standards;
 using RevitGeoSuite.FloorPlanExport.Export;
 using RevitGeoSuite.FloorPlanExport.UI;
 using RevitGeoSuite.Georeference;
 using RevitGeoSuite.RevitInterop;
+using RevitGeoSuite.RevitInterop.GeoPlacement;
 using RevitGeoSuite.RevitInterop.Storage;
 using RevitGeoSuite.SharedUI.Localization;
 using RevitGeoSuite.SharedUI.Shell;
@@ -109,10 +112,13 @@ internal static class CesiumExportSupport
             ProjectKey = projectKey,
             BuildingName = DocumentProjectKeyBuilder.CreateDisplayName(document),
             SourceModel = Path.GetFileName(document.PathName ?? string.Empty),
-            CoordinateMode = settings.CoordinateMode == CoordinateExportMode.ConvertToTargetCrs
+            // What the export wrote, not the profile's target: a shared-coordinates export writes the
+            // model's shared CRS, and a station profile may change both. Every GeoPackage layer must
+            // say the same, or the package is refused before anything is published.
+            CoordinateMode = result.CoordinateMode == CoordinateExportMode.ConvertToTargetCrs
                 ? "ConvertToTargetCrs"
                 : "SharedCoordinates",
-            GisEpsg = settings.TargetEpsg,
+            GisEpsg = GisPackageCrs.Verify(gisDirectory, result.OutputEpsg),
             ArtifactPaths = result.ArtifactResults.Select(artifact => artifact.OutputFilePath).ToList(),
             LevelMap = CesiumExportSupport.BuildLevelMap(document),
             ExportResult = result,
@@ -143,7 +149,7 @@ internal static class CesiumExportSupport
                 continue;
             }
 
-            string? gisLevelId = level.LookupParameter(SharedParameterManager.ImdfLevelIdParameterName)?.AsString();
+            string? gisLevelId = SharedParameterManager.ReadLevelId(level);
             if (string.IsNullOrWhiteSpace(gisLevelId))
             {
                 continue;
@@ -185,12 +191,17 @@ public sealed class CesiumExportStateHandler : IRpcHandler
                 ViewerUrl = viewerSettings.ViewerUrl,
                 HasToken = !string.IsNullOrEmpty(viewerSettings.Token),
                 FirstRun = profiles.Count == 0,
-                LastHeightDatum = CesiumHeightDatums.Answer(tilesState?.LastHeightDatum),
+                LastHeightDatum = CurrentAnswer(HeightDatumFrameReader.Evaluate(document)),
                 LastKeepVersions = tilesState?.LastKeepVersions ?? false,
                 DocumentKey = projectKey,
             };
         });
     }
+
+    // The project's answer while it still applies to the current frame. A stale or missing one reads as
+    // unknown, so an older dialog asks again; whatever it then sends cannot promote the export.
+    private static string CurrentAnswer(HeightDatumStatus status) =>
+        status.Answer is not null && !status.Stale ? status.Answer : CesiumHeightDatums.Unknown;
 }
 
 /// <summary>
@@ -224,57 +235,80 @@ public sealed class CesiumExportRunHandler : IRpcHandler
             throw new InvalidOperationException("Floor plan profile is required.");
         }
 
-        // The survey point question has no default: a wrong "T.P." shifts every floor height in
-        // Kanizu, so an export without an answer is refused, whoever calls it.
-        if (CesiumHeightDatums.Answer(request.HeightDatum) == CesiumHeightDatums.Unknown)
-        {
-            return Task.FromResult<object?>(new { error = UiLocalizer.Instance.Get("Export.Cesium.HeightDatum.Required") });
-        }
-
         string expectedDocumentKey = request.DocumentKey?.Trim() ?? string.Empty;
 
-        string jobId = jobs.Start(async (ct, progress) =>
-        {
-            var builder = new CesiumPackageLayoutBuilder();
-            if (!request.KeepVersions)
+        string jobId = jobs.Start(
+            new JobStartOptions
             {
-                // P1-4: Fail fast before running expensive exports if the destination has unowned tiles/ or gis/.
-                builder.ValidatePublishDestination(request.OutputFolder);
-            }
-
-            CesiumPackageLayout stagingLayout = request.KeepVersions
-                ? CesiumStationFolder.CreateStagingLayout(request.OutputFolder)
-                : builder.CreateStagingLayout(request.OutputFolder);
-            CesiumPackageLayout layout = stagingLayout;
-            try
+                JobType = "cesium.export",
+                SummarizeResult = result => result is CesiumExportRunResponse resp
+                    ? new JobResultSummaryInfo
+                    {
+                        WarningCount = resp.Warnings?.Length ?? 0,
+                        OutputPath = resp.PackageRoot,
+                    }
+                    : new JobResultSummaryInfo(),
+            },
+            async jobContext =>
             {
-                var warnings = new List<string>();
-                Document? bound = null;
-
-                progress.Report(new JobProgress { Phase = "tiles", Percent = 5, Message = "Exporting 3D Tiles…" });
-            ct.ThrowIfCancellationRequested();
-
-            Tiles3DStepResult tiles = await RevitContext.Instance
-                .InvokeWithDocumentAsync(document =>
+                CancellationToken ct = jobContext.CancellationToken;
+                IProgress<JobProgress> progress = jobContext.Progress;
+                var builder = new CesiumPackageLayoutBuilder();
+                if (!request.KeepVersions)
                 {
-                    RequireDocument(document, expectedDocumentKey, bound);
-                    bound = document;
-                    return RunTilesExport(document, request, layout, warnings);
-                })
-                .ConfigureAwait(false);
+                    // P1-4: Fail fast before running expensive exports if the destination has unowned tiles/ or gis/.
+                    builder.ValidatePublishDestination(request.OutputFolder);
+                }
 
-            progress.Report(new JobProgress { Phase = "gis", Percent = 45, Message = "Exporting floor plans…" });
-            ct.ThrowIfCancellationRequested();
-
-            GisStepResult gis = await RevitContext.Instance
-                .InvokeWithDocumentAsync(document =>
+                CesiumPackageLayout stagingLayout = request.KeepVersions
+                    ? CesiumStationFolder.CreateStagingLayout(request.OutputFolder)
+                    : builder.CreateStagingLayout(request.OutputFolder);
+                CesiumPackageLayout layout = stagingLayout;
+                try
                 {
-                    RequireDocument(document, expectedDocumentKey, bound);
-                    return RunGisExport(document, request, layout, warnings, ct);
-                })
-                .ConfigureAwait(false);
+                    var warnings = new List<string>();
+                    Document? bound = null;
+
+                    progress.Report(new JobProgress { Phase = "tiles", Percent = 5, Message = "Exporting 3D Tiles…" });
+                    ct.ThrowIfCancellationRequested();
+
+                    Tiles3DStepResult tiles = await RevitContext.Instance
+                        .InvokeWithDocumentAsync(document =>
+                        {
+                            RequireDocument(document, expectedDocumentKey, bound);
+                            bound = document;
+                            jobContext.BindDocument(DocumentIdentity.Create(document));
+                            return RunTilesExport(document, request, layout, warnings);
+                        }, ct)
+                        .ConfigureAwait(false);
+
+                    progress.Report(new JobProgress { Phase = "gis", Percent = 45, Message = "Exporting floor plans…" });
+                    ct.ThrowIfCancellationRequested();
+
+                    GisStepResult gis = await RevitContext.Instance
+                        .InvokeWithDocumentAsync(document =>
+                        {
+                            RequireDocument(document, expectedDocumentKey, bound);
+                            return RunGisExport(document, request, layout, warnings, ct);
+                        }, ct)
+                        .ConfigureAwait(false);
 
             progress.Report(new JobProgress { Phase = "manifest", Percent = 85, Message = "Writing package manifest…" });
+
+                // The height answer comes from the project, never from the request: T.P. only when the answer was
+                // a confirmed T.P. for the same frame at preparation and at this last check before publishing.
+                HeightDatumStatus atPublish = await RevitContext.Instance
+                    .InvokeWithDocumentAsync(document =>
+                    {
+                        RequireDocument(document, expectedDocumentKey, bound);
+                        return HeightDatumFrameReader.Evaluate(document);
+                    }, ct)
+                    .ConfigureAwait(false);
+                string heightDatum = HeightDatumExport.Resolve(tiles.HeightDatum, atPublish, request.HeightDatum);
+                if (HeightDatumExport.ClaimNotPublished(heightDatum, atPublish, request.HeightDatum))
+                {
+                    warnings.Add(UiLocalizer.Instance.Get("HeightDatum.Warning.NotVerified"));
+                }
 
                 CesiumPackageManifest manifest = builder.WriteManifest(layout, new CesiumPackageBuildInputs
                 {
@@ -291,7 +325,7 @@ public sealed class CesiumExportRunHandler : IRpcHandler
                 AnchorElevationMeters = tiles.AnchorElevationMeters,
                 GeoidOffsetMeters = tiles.GeoidOffsetMeters,
                 GeoidModel = tiles.GeoidModel,
-                HeightDatum = request.HeightDatum,
+                HeightDatum = heightDatum,
                 AnchorEasting = tiles.AnchorEasting,
                 AnchorNorthing = tiles.AnchorNorthing,
                 VerticalDatumEpsg = tiles.VerticalDatumEpsg,
@@ -314,6 +348,7 @@ public sealed class CesiumExportRunHandler : IRpcHandler
                 layout = request.KeepVersions
                     ? CesiumStationFolder.Publish(layout, request.OutputFolder, manifest)
                     : builder.PublishLayout(layout, request.OutputFolder);
+                jobContext.MarkCommitted();
                 if (request.KeepVersions)
                 {
                     GisStandardNotifier.Instance.NoteExportPublished();
@@ -403,6 +438,7 @@ public sealed class CesiumExportRunHandler : IRpcHandler
         public string? ModelRole;
         public Tiles3DExportState State = new();
         public CesiumPackageExport? Export;
+        public HeightDatumStatus HeightDatum = HeightDatumStatus.Evaluate(null, null);
     }
 
     private static Tiles3DStepResult RunTilesExport(
@@ -414,6 +450,8 @@ public sealed class CesiumExportRunHandler : IRpcHandler
         var (handle, currentState, info) = ExportHandlerSupport.ReadContext(document);
         var (coordinator, reference, scopeSelection) = Tiles3DExportSupport.Resolve(
             document, handle, currentState, info, request.Scope, request.SelectedViewUniqueId);
+        // Checked again at the final callback before publishing.
+        HeightDatumStatus heightDatum = Tiles3DExportSupport.HeightDatumFor(document, reference);
         Tiles3DExportSupport.ApplySelectedLinks(scopeSelection, document, request.SelectedLinkUniqueIds);
 
         Tiles3DLevelOfDetail lod = (request.Lod ?? string.Empty).Trim().ToLowerInvariant() switch
@@ -437,7 +475,6 @@ public sealed class CesiumExportRunHandler : IRpcHandler
 
         warnings.AddRange(Tiles3DExportSupport.ScopeWarnings(request.Scope));
         warnings.AddRange(prep.Warnings);
-        exportResult.UpdatedState.LastHeightDatum = CesiumHeightDatums.Answer(request.HeightDatum);
         exportResult.UpdatedState.LastKeepVersions = request.KeepVersions;
         string? modelId = new ModelIdentityService().GetOrCreate(document, warnings);
 
@@ -497,6 +534,7 @@ public sealed class CesiumExportRunHandler : IRpcHandler
             ModelRole = prep.Package.ModelRole ?? GisStandardStateReader.ReadModelRole(document),
             State = exportResult.UpdatedState,
             Export = Tiles3DExportSupport.DescribeExport(scopeSelection, lod, prep.Package.UsedExactPlacement),
+            HeightDatum = heightDatum,
         };
     }
 
@@ -585,6 +623,15 @@ public sealed class CesiumPushHandler : IRpcHandler
             CesiumPackageBuildInputs inputs = await RevitContext.Instance
                 .InvokeWithDocumentAsync(document =>
                 {
+                    // The active document can change between the web reply
+                    // and this callback. Never label A's files with B's model.
+                    if (request.ExportJobId is string exportJobId &&
+                        !HostJobLifetime.Instance.SummaryStore.CanPushFloorPlanOutput(
+                            DocumentIdentity.Create(document), exportJobId, request.Folder))
+                    {
+                        throw new InvalidOperationException(UiLocalizer.Instance.Get("Export.Cesium.StaleOutput"));
+                    }
+
                     string rawModelRole = GisStandardStateReader.ReadModelRoleText(document);
                     ShowcaseExportGuard.ThrowIfAuthoringExportBlocked(rawModelRole, "Cesium push");
 

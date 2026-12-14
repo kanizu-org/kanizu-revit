@@ -153,6 +153,101 @@ public sealed class RoundTripTests
         Assert.Equal(new[] { RoundTripState.Blocked }, States(dir));
     }
 
+    private static string Local(string station, string relative) =>
+        Path.Combine(station, relative.Replace('/', Path.DirectorySeparatorChar));
+
+    /// <summary>
+    /// Kanizu's <c>missing_base_blocks_round_trip_and_sync_prepare_unless_explicitly_overridden</c>:
+    /// an applied export older than the newest is the next apply's base, so it blocks the model
+    /// unless its manifest still reads and lists GeoPackages that are on disk.
+    /// </summary>
+    [Fact]
+    public void AnOlderBaseWithoutItsManifestOrGeoPackagesBlocksItsModel()
+    {
+        string dir = Station("older-base");
+        ExportAgain(dir);
+        Applied(dir, First, 1);
+        Assert.Equal(new[] { RoundTripState.BothChanged }, States(dir));
+
+        string first = Local(dir, First);
+        string manifest = Path.Combine(first, "cesium-package.json");
+        string original = File.ReadAllText(manifest);
+        void Base(string text) => File.WriteAllText(manifest, text, new UTF8Encoding(false));
+        string Edited(Action<JObject> edit)
+        {
+            JObject root = JObject.Parse(original);
+            edit(root);
+            return root.ToString();
+        }
+
+        void AssertBlocked(string because)
+        {
+            RoundTripState[] states = States(dir);
+            Assert.True(states.Length == 1 && states[0] == RoundTripState.Blocked, because + ": " + string.Join(", ", states));
+            Base(original);
+            Assert.Equal(new[] { RoundTripState.BothChanged }, States(dir));
+        }
+
+        string geoPackage = Path.Combine(first, "gis", "tokyo-station.gpkg");
+        File.Move(geoPackage, geoPackage + ".gone");
+        Assert.Equal(new[] { RoundTripState.Blocked }, States(dir));
+        File.Move(geoPackage + ".gone", geoPackage);
+        Assert.Equal(new[] { RoundTripState.BothChanged }, States(dir));
+
+        File.Delete(manifest);
+        AssertBlocked("an empty base folder");
+
+        Base("{ not valid json");
+        AssertBlocked("a corrupt base manifest");
+
+        Base(Edited(root => root.Remove("gis")));
+        AssertBlocked("a base manifest without a gis section");
+
+        Base(Edited(root => root["gis"]!["artifacts"] = new JArray(new JObject { ["path"] = "gis/tokyo-station.shp" })));
+        AssertBlocked("a base manifest that lists no GeoPackage");
+
+        Base(Edited(root => root["gis"]!["artifacts"] = new JArray(new JObject { ["path"] = "../20261109T090000Z-11111111/gis/tokyo-station.gpkg" })));
+        AssertBlocked("a base GeoPackage path that leaves its version folder");
+
+        Base(Edited(root => root["source"]!["modelRole"] = "showcase"));
+        AssertBlocked("a showcase base");
+
+        Base(Edited(root => root["schema"] = "kanizu.other"));
+        AssertBlocked("a base of another schema");
+    }
+
+    [Fact]
+    public void TheNewestExportAsBaseNeedsNoGeoPackageCheck()
+    {
+        // Kanizu opens the applied export without its GIS when it is the newest one.
+        string dir = Station("current-base");
+        Applied(dir, First, 0);
+        File.Delete(Path.Combine(Local(dir, First), "gis", "tokyo-station.gpkg"));
+        Assert.Equal(new[] { RoundTripState.InSync }, States(dir));
+
+        Applied(dir, First, 2);
+        Assert.Equal(new[] { RoundTripState.GdbAhead }, States(dir));
+    }
+
+    [Fact]
+    public void AnAppliedVersionPathThatIsNotSafelyInsideTheStationBlocksItsModel()
+    {
+        string dir = Station("unsafe-base");
+        ExportAgain(dir);
+
+        Applied(dir, First.Replace('/', '\\'), 0);
+        Assert.Equal(new[] { RoundTripState.RevitAhead }, States(dir));
+
+        Applied(dir, "revit/tokyo-station-8d7f3c1e/../tokyo-station-8d7f3c1e/20261108T120000Z-130617a7", 0);
+        Assert.Equal(new[] { RoundTripState.Blocked }, States(dir));
+
+        Applied(dir, "./" + First, 0);
+        Assert.Equal(new[] { RoundTripState.Blocked }, States(dir));
+
+        Applied(dir, Path.GetFullPath(Local(dir, First)), 0);
+        Assert.Equal(new[] { RoundTripState.Blocked }, States(dir));
+    }
+
     [Fact]
     public void AStationTakesItsModelsWorstState()
     {

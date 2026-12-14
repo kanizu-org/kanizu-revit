@@ -25,7 +25,7 @@ public sealed class ProjectOutcome
     /// <summary>What ran, for example <c>bootstrapSync</c>.</summary>
     public string Kind { get; set; } = string.Empty;
 
-    /// <summary><c>succeeded</c>, <c>failed</c> or <c>refused</c>.</summary>
+    /// <summary><c>succeeded</c>, <c>failed</c>, <c>cancelled</c> or <c>refused</c>.</summary>
     public string Outcome { get; set; } = string.Empty;
 
     /// <summary>When it finished, ISO 8601 UTC, when known.</summary>
@@ -36,14 +36,35 @@ public sealed class ProjectOutcome
     /// <summary>The refusal code or failure text, when there is one.</summary>
     public string? Detail { get; set; }
 
+    private static bool IsNewer(string? candidate, string? current)
+    {
+        const DateTimeStyles utc = DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal;
+        return DateTimeOffset.TryParse(candidate, CultureInfo.InvariantCulture, utc, out var next) &&
+            (!DateTimeOffset.TryParse(current, CultureInfo.InvariantCulture, utc, out var last) || next > last);
+    }
+
+    public static ProjectOutcome? WithLatestJob(ProjectOutcome? outcome, HostJobSummaryPayload? job)
+    {
+        if (job is null || !IsNewer(job.CompletedAtUtc, outcome?.FinishedAtUtc))
+        {
+            return outcome;
+        }
+
+        return new ProjectOutcome
+        {
+            Kind = job.JobType,
+            Outcome = job.Outcome,
+            FinishedAtUtc = job.CompletedAtUtc,
+            WarningCount = job.WarningCount,
+            Detail = job.Message,
+        };
+    }
+
     /// <summary>A native sync can finish without passing through the web shell.
     /// Keep the detailed cached result on ties because the host stores whole seconds.</summary>
     public static ProjectOutcome? WithLastSync(ProjectOutcome? outcome, string? syncedAt)
     {
-        const DateTimeStyles utc = DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal;
-        if (!DateTimeOffset.TryParse(syncedAt, CultureInfo.InvariantCulture, utc, out var persisted) ||
-            (DateTimeOffset.TryParse(outcome?.FinishedAtUtc, CultureInfo.InvariantCulture, utc, out var cached)
-                && cached >= persisted))
+        if (!IsNewer(syncedAt, outcome?.FinishedAtUtc))
         {
             return outcome;
         }
@@ -83,6 +104,36 @@ public sealed class ProjectSnapshotResponse
     public string? TemplateStatus { get; set; }
 
     public ProjectOutcome? LastOutcome { get; set; }
+
+    /// <summary>
+    /// The project's answer to the height question: <c>TP</c> or <c>notTp</c>; null while unanswered. Only a
+    /// confirmation for the current frame counts: check <see cref="HeightDatumStale"/> before treating it as current.
+    /// </summary>
+    public string? HeightDatumAnswer { get; set; }
+
+    /// <summary>The opaque frame to send back with <c>project.confirmHeightDatum</c>; null when it cannot be verified.</summary>
+    public string? HeightDatumFrame { get; set; }
+
+    /// <summary>True when <see cref="HeightDatumAnswer"/> was given for a frame that no longer matches; it then does not apply.</summary>
+    public bool? HeightDatumStale { get; set; }
+}
+
+/// <summary>
+/// Payload of <c>project.confirmHeightDatum</c>: the user's deliberate answer for the project they reviewed, with
+/// the <see cref="DocumentId"/>, <see cref="Revision"/> and <see cref="HeightDatumFrame"/> of that snapshot. Refused
+/// with a <c>HEIGHT_DATUM_*</c> code when any no longer matches; review again then. Returns the updated snapshot.
+/// </summary>
+[TsExport]
+public sealed class ProjectConfirmHeightDatumRequest
+{
+    public string DocumentId { get; set; } = string.Empty;
+
+    public long Revision { get; set; }
+
+    public string HeightDatumFrame { get; set; } = string.Empty;
+
+    /// <summary><c>TP</c> or <c>notTp</c>.</summary>
+    public string Answer { get; set; } = string.Empty;
 }
 
 /// <summary>

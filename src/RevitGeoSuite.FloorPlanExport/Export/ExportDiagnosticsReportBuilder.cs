@@ -35,12 +35,12 @@ public sealed class ExportDiagnosticsReportBuilder
         }
 
         Dictionary<long, PreparedViewExportData> preparedByViewId = session.Prepared.Views
-            .ToDictionary(view => view.View.Id.Value);
+            .ToDictionary(view => view.ViewId);
         List<ExportDiagnosticsViewReport> views = new();
-        foreach (ViewExportContext context in session.Contexts)
+        foreach (ExportDiagnosticsViewSeed seed in session.DiagnosticsViewSeeds)
         {
-            preparedByViewId.TryGetValue(context.View.Id.Value, out PreparedViewExportData? prepared);
-            views.Add(BuildViewReport(context, prepared));
+            preparedByViewId.TryGetValue(seed.ViewId, out PreparedViewExportData? prepared);
+            views.Add(BuildViewReport(seed, prepared));
         }
 
         return new ExportDiagnosticsReport
@@ -93,23 +93,20 @@ public sealed class ExportDiagnosticsReportBuilder
     }
 
     private static ExportDiagnosticsViewReport BuildViewReport(
-        ViewExportContext context,
+        ExportDiagnosticsViewSeed seed,
         PreparedViewExportData? prepared)
     {
         ExportDiagnosticsViewReport report = new()
         {
-            ViewId = context.View.Id.Value,
-            ViewName = context.View.Name,
-            LevelName = context.Level.Name,
-            UnsupportedOpeningFamilies = context.UnsupportedOpenings
-                .Concat(context.LinkedSources.SelectMany(source => source.UnsupportedOpenings))
-                .GroupBy(opening => OpeningFamilyClassifier.GetFamilyName(opening), StringComparer.OrdinalIgnoreCase)
-                .Select(group => new ExportDiagnosticsFamilyOccurrence
+            ViewId = seed.ViewId,
+            ViewName = seed.ViewName,
+            LevelName = seed.LevelName,
+            UnsupportedOpeningFamilies = seed.UnsupportedOpeningFamilies
+                .Select(entry => new ExportDiagnosticsFamilyOccurrence
                 {
-                    FamilyName = group.Key,
-                    Count = group.Count(),
+                    FamilyName = entry.FamilyName,
+                    Count = entry.Count,
                 })
-                .OrderBy(group => group.FamilyName, StringComparer.OrdinalIgnoreCase)
                 .ToList(),
         };
 

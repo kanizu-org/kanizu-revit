@@ -142,7 +142,9 @@ public sealed class FloorPlanHeadlessExporter
             baselineKeyOverride,
             persistBaseline,
             recordViewsInGisModel: true,
-            requireCompleteLinkCoverage: true);
+            requireCompleteLinkCoverage: true,
+            requireProvenOutputCrs: true,
+            requirePersistedLevelIds: true);
         result.AddWarnings(viewWarnings);
         return result;
     }

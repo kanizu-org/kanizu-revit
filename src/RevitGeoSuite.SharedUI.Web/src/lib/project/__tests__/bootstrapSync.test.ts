@@ -52,6 +52,24 @@ describe('bootstrap sync review client', () => {
     expect(await applying).toEqual({ kind: 'ok', value: { succeeded: true } })
   })
 
+  it('inspects nothing when the choices were made for a project state that has passed', async () => {
+    const pending = m.sync.reviewBootstrapSync({ ...original, allowReanchor: true }, { documentId: 'doc-a', revision: 7 })
+    bridge.take('project.getSnapshot').resolve(snapshot('doc-a', 8))
+
+    expect(await pending).toMatchObject({ kind: 'refused', code: 'BOOTSTRAP_REVIEW_STALE' })
+    expect(bridge.sent('bootstrapSync.inspect')).toBe(0)
+  })
+
+  it('inspects when the project is still in the state the choices were made for', async () => {
+    const pending = m.sync.reviewBootstrapSync({ ...original, allowReanchor: true }, { documentId: 'doc-a', revision: 7 })
+    bridge.take('project.getSnapshot').resolve(snapshot('doc-a', 7))
+    await settle()
+    const inspect = bridge.take('bootstrapSync.inspect')
+    expect(inspect.payload).toMatchObject({ allowReanchor: true, revision: 7 })
+    inspect.resolve(plan('doc-a', 7))
+    expect(await pending).toMatchObject({ kind: 'ok' })
+  })
+
   it('drops an inspection that lands after the project switched', async () => {
     const off = m.snap.watchProjectSnapshot()
     const { pending, inspect } = await review('doc-a', 7)

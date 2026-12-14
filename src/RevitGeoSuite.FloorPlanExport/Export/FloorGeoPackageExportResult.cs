@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using RevitGeoSuite.FloorPlanExport.Core.Diagnostics;
+using RevitGeoSuite.FloorPlanExport.Core.Models;
 
 namespace RevitGeoSuite.FloorPlanExport.Export;
 
@@ -42,6 +43,21 @@ public sealed class FloorGeoPackageExportResult
 
     /// <summary>The symmetrical <c>kanizu.vertical-circulation</c> v2 sidecar written beside the exported files, when vertical circulation elements were exported.</summary>
     public string? VerticalCirculationSidecarPath { get; private set; }
+
+    /// <summary>
+    /// The EPSG code the export wrote its files in: the model's shared CRS when it exports shared
+    /// coordinates, else the target CRS. A configured target that was not used is not this.
+    /// </summary>
+    public int OutputEpsg { get; private set; }
+
+    /// <summary>How the export placed its geometry, after any station profile applied.</summary>
+    public CoordinateExportMode CoordinateMode { get; private set; }
+
+    public void SetOutputCrs(int outputEpsg, CoordinateExportMode coordinateMode)
+    {
+        OutputEpsg = outputEpsg;
+        CoordinateMode = coordinateMode;
+    }
 
     /// <summary>The rules this export used, as the package manifest's <c>gis.rules</c> says it.</summary>
     public GisRulesStamp? GisRules { get; set; }

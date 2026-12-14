@@ -103,13 +103,6 @@ public sealed class PersistentExportMetadataProvider : IExportMetadataProvider
             return _parameterManager.GetOptionalStringParameter(element, parameterName);
         }
 
-        Parameter? parameter = element.LookupParameter(parameterName);
-        if (parameter == null || parameter.StorageType != StorageType.String)
-        {
-            return null;
-        }
-
-        string? value = parameter.AsString();
-        return string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+        return SharedParameterManager.ReadStringParameter(element, parameterName);
     }
 }

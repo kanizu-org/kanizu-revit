@@ -1,10 +1,19 @@
 import type { IconName } from '$lib/kit'
 
-export type NavEntry = { route: string; labelKey: string; fallback: string; icon: IconName }
+/** `ungated` entries carry no "Set up Georeference first" mark: they are where a project gets set up. */
+export type NavEntry = { route: string; labelKey: string; fallback: string; icon: IconName; ungated?: boolean }
 export type NavGroup = { labelKey: string; fallback: string; entries: NavEntry[] }
 
-/** Sidebar groups, in ribbon order: Set up / Import / Export (設定 / インポート / エクスポート). */
+/** Sidebar groups, in ribbon order: Project / Set up / Import / Export (プロジェクト / 設定 / インポート / エクスポート). */
 export const NAV: NavGroup[] = [
+  {
+    labelKey: 'Nav.Group.Project',
+    fallback: 'Project',
+    entries: [
+      { route: '/project', labelKey: 'Nav.Project', fallback: 'Project', icon: 'building-2', ungated: true },
+      { route: '/sync', labelKey: 'Nav.Sync', fallback: 'Kanizu Sync', icon: 'arrow-right-left', ungated: true }
+    ]
+  },
   {
     labelKey: 'Nav.Group.SetUp',
     fallback: 'Set up',
@@ -23,13 +32,21 @@ export const NAV: NavGroup[] = [
     fallback: 'Export',
     entries: [
       { route: '/export', labelKey: 'Nav.ExportData', fallback: 'Export data', icon: 'upload' },
-      { route: '/export/geopackage', labelKey: 'Exporter.Title', fallback: 'GeoPackage Export', icon: 'layers' },
-      { route: '/send', labelKey: 'Nav.Send', fallback: 'Send to Kanizu', icon: 'send' }
+      { route: '/export/geopackage', labelKey: 'Exporter.Title', fallback: 'GeoPackage Export', icon: 'layers' }
     ]
   }
 ]
 
 export const ALL_ENTRIES = NAV.flatMap((group) => group.entries)
+
+// Send to Kanizu moved into Kanizu Sync. The old addresses still open it, on the Send tab; the
+// ribbon's #/send/now no longer sends by itself.
+const MOVED: Record<string, string> = { '/send': '/sync/send', '/send/now': '/sync/send' }
+
+/** The route an address shows today: a moved address maps to where its page lives now. */
+export function canonicalRoute(route: string): string {
+  return MOVED[route] ?? route
+}
 
 /** The entry a route belongs to: an exact match first, then the longest matching prefix. */
 export function entryFor(route: string): NavEntry | undefined {

@@ -15,6 +15,7 @@ using RevitGeoSuite.FloorPlanExport.Core.Standards;
 using RevitGeoSuite.FloorPlanExport.Core.StarterKit;
 using RevitGeoSuite.FloorPlanExport.Export;
 using RevitGeoSuite.RevitInterop;
+using RevitGeoSuite.RevitInterop.GeoPlacement;
 using RevitGeoSuite.RevitInterop.Storage;
 
 namespace RevitGeoSuite.FloorPlanExport.Federation;
@@ -89,7 +90,7 @@ public static class RevitFederationSnapshotCollector
             HostCrsEpsg = hostEpsg,
             HostCrsName = hostCrsName,
             IsHostGeoreferenceVerified = hostGeo?.Confidence == GeoConfidenceLevel.Verified,
-            HostHeightDatum = CesiumHeightDatums.ForComparison(hostTilesMeta?.LastHeightDatum),
+            HostHeightDatum = ConfirmedHeightDatum(hostDocument),
             HostGeoidModel = string.Empty,
             HostGeoidOffsetMeters = hostTilesMeta != null && hostTilesMeta.HasGeoidOffset ? hostTilesMeta.LastGeoidHeightOffsetMeters : (double?)null,
             HostStationFolder = stationFolder,
@@ -99,6 +100,11 @@ public static class RevitFederationSnapshotCollector
             Options = effectiveOptions,
         };
     }
+
+    // A model states T.P. only with a confirmed answer for its own current frame; a link is checked against the
+    // link document's frame. Anything else states no datum. Old 3D Tiles export history is not read.
+    private static string ConfirmedHeightDatum(Document document) =>
+        CesiumHeightDatums.ForComparison(HeightDatumFrameReader.Evaluate(document).ExportDatum);
 
     private static List<FederationLinkSnapshot> CollectLinkedModels(
         Document hostDocument,
@@ -164,7 +170,7 @@ public static class RevitFederationSnapshotCollector
                 crsEpsg: linkEpsg,
                 crsName: linkCrsName,
                 isGeoreferenceVerified: linkGeo?.Confidence == GeoConfidenceLevel.Verified,
-                heightDatum: CesiumHeightDatums.ForComparison(linkTilesMeta?.LastHeightDatum),
+                heightDatum: ConfirmedHeightDatum(linkedDoc),
                 geoidModel: string.Empty,
                 geoidOffsetMeters: linkTilesMeta != null && linkTilesMeta.HasGeoidOffset ? linkTilesMeta.LastGeoidHeightOffsetMeters : (double?)null,
                 controlPoints: pose?.ControlPoints,
@@ -424,8 +430,6 @@ public static class RevitFederationSnapshotCollector
     /// </summary>
     private sealed class TilesHeightMetadata
     {
-        public string? LastHeightDatum { get; set; }
-
         public double LastGeoidHeightOffsetMeters { get; set; }
 
         public bool HasGeoidOffset =>

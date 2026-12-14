@@ -4,6 +4,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using Newtonsoft.Json;
 using RevitGeoSuite.FloorPlanExport.Core.Coordinates;
 using RevitGeoSuite.FloorPlanExport.Core.Diagnostics;
@@ -19,7 +20,9 @@ public sealed class ExportPackageService
     public ExportPackageResult BuildPackage(
         PreparedExportSession session,
         ExportDiagnosticsReport report,
-        FloorGeoPackageExportResult exportResult)
+        FloorGeoPackageExportResult exportResult,
+        CancellationToken cancellationToken = default,
+        Action<string>? onOutputWritten = null)
     {
         if (session == null)
         {
@@ -36,12 +39,15 @@ public sealed class ExportPackageService
             throw new ArgumentNullException(nameof(exportResult));
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
+
         string? packageDirectory = session.PackageOptions.Enabled
             ? Path.Combine(session.OutputDirectory, $"handoff-package-{DateTime.Now:yyyyMMdd-HHmmss}")
             : null;
         if (!string.IsNullOrWhiteSpace(packageDirectory))
         {
             Directory.CreateDirectory(packageDirectory);
+            onOutputWritten?.Invoke(packageDirectory!);
         }
 
         ExportPackageManifest manifest = BuildManifest(session, exportResult, packageDirectory, report.ExportedAtUtc);
@@ -87,18 +93,22 @@ public sealed class ExportPackageService
             string packageDirectoryPath = packageDirectory!;
             foreach (ExportPackageManifestFile artifact in manifest.Files.Where(file => file.IsArtifact))
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 ExportArtifactResult? sourceArtifact = exportResult.ArtifactResults.FirstOrDefault(result =>
                     string.Equals(result.ArtifactKey, artifact.ArtifactKey, StringComparison.Ordinal));
                 if (sourceArtifact != null && !string.IsNullOrWhiteSpace(artifact.OutputFilePath))
                 {
                     CopyArtifactOutput(sourceArtifact.OutputFilePath, artifact.OutputFilePath);
+                    onOutputWritten?.Invoke(packageDirectoryPath);
                 }
             }
 
-            WritePreviewImages(session, manifest, packageDirectoryPath);
+            cancellationToken.ThrowIfCancellationRequested();
+            WritePreviewImages(session, manifest, packageDirectoryPath, cancellationToken);
 
             if (session.PackageOptions.IncludeLegendFile)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 WriteLegendFile(session, manifest, packageDirectoryPath);
             }
 
@@ -110,7 +120,10 @@ public sealed class ExportPackageService
         List<string> qgisArtifactPaths = new();
         if (session.PackageOptions.GenerateQgisArtifacts)
         {
-            qgisProjectPath = WriteQgisArtifacts(session, manifest, packageDirectory ?? session.OutputDirectory);
+            cancellationToken.ThrowIfCancellationRequested();
+            string qgisTarget = packageDirectory ?? session.OutputDirectory;
+            qgisProjectPath = WriteQgisArtifacts(session, manifest, qgisTarget, cancellationToken);
+            onOutputWritten?.Invoke(qgisTarget);
             qgisArtifactPaths = manifest.Files
                 .Where(file => file.Kind is "qgis-project" or "qgis-style" or "qgis-metadata")
                 .Select(file => file.OutputFilePath)
@@ -133,6 +146,7 @@ public sealed class ExportPackageService
         PackageValidationResult? validationResult = null;
         if (session.PackageOptions.ValidateAfterWrite)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             validationResult = new PackageValidationService().Validate(manifest);
             manifest.ValidationResult = validationResult;
         }
@@ -249,11 +263,16 @@ public sealed class ExportPackageService
         }
     }
 
-    private static void WritePreviewImages(PreparedExportSession session, ExportPackageManifest manifest, string packageDirectory)
+    private static void WritePreviewImages(
+        PreparedExportSession session,
+        ExportPackageManifest manifest,
+        string packageDirectory,
+        CancellationToken cancellationToken)
     {
         HashSet<string> usedFileNames = new(StringComparer.OrdinalIgnoreCase);
         foreach (PreparedViewExportData view in session.Prepared.Views)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             string fileName = BuildUniquePreviewFileName(view, usedFileNames);
             string imagePath = Path.Combine(packageDirectory, fileName);
             using Bitmap bitmap = RenderPreviewBitmap(view);
@@ -326,8 +345,13 @@ public sealed class ExportPackageService
         });
     }
 
-    private static string WriteQgisArtifacts(PreparedExportSession session, ExportPackageManifest manifest, string targetDirectory)
+    private static string WriteQgisArtifacts(
+        PreparedExportSession session,
+        ExportPackageManifest manifest,
+        string targetDirectory,
+        CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         Directory.CreateDirectory(targetDirectory);
         bool isLegacy = session.OutputFormat == ExportFormat.LegacyShapefile;
         List<ExportPackageManifestFile> artifactFiles = manifest.Files.Where(file => file.IsArtifact).ToList();
@@ -353,8 +377,8 @@ public sealed class ExportPackageService
 
         List<QgisFloorSource> floors = session.Prepared.Views
             .Select(view => new QgisFloorSource(
-                view.View.Id.Value,
-                view.View.Name,
+                view.ViewId,
+                view.ViewName,
                 view.LevelId,
                 view.LevelOrdinal,
                 (view.UnitLayer?.Features ?? Array.Empty<IExportFeature>())
@@ -390,6 +414,7 @@ public sealed class ExportPackageService
             .GroupBy(layer => layer.FileLayerName, StringComparer.OrdinalIgnoreCase)
             .OrderBy(group => group.Key, StringComparer.OrdinalIgnoreCase))
         {
+            cancellationToken.ThrowIfCancellationRequested();
             QgisLayer first = layerGroup.First();
             QgisLayer style = first.Kind == QgisLayerKind.Unit
                 ? new QgisLayer(
@@ -703,26 +728,26 @@ public sealed class ExportPackageService
 
     private static string BuildUniquePreviewFileName(PreparedViewExportData view, ISet<string> usedFileNames)
     {
-        string baseName = $"{Sanitize(view.View.Name)}-preview";
+        string baseName = $"{Sanitize(view.ViewName)}-preview";
         string fileName = $"{baseName}.png";
         if (usedFileNames.Add(fileName))
         {
             return fileName;
         }
 
-        fileName = $"{baseName}-{view.View.Id.Value}.png";
+        fileName = $"{baseName}-{view.ViewId}.png";
         if (usedFileNames.Add(fileName))
         {
             return fileName;
         }
 
         int suffix = 2;
-        while (!usedFileNames.Add($"{baseName}-{view.View.Id.Value}-{suffix}.png"))
+        while (!usedFileNames.Add($"{baseName}-{view.ViewId}-{suffix}.png"))
         {
             suffix++;
         }
 
-        return $"{baseName}-{view.View.Id.Value}-{suffix}.png";
+        return $"{baseName}-{view.ViewId}-{suffix}.png";
     }
 
     private static Color ParseColor(string? hex, Color fallback)
