@@ -475,7 +475,8 @@ public sealed class KanizuBootstrapSyncPlan
         IReadOnlyList<string> orderedStepIds,
         IReadOnlyList<string> warnings,
         string? dxfOutputDirectory = null,
-        IReadOnlyList<string>? legacyFilesForCleanup = null)
+        IReadOnlyList<string>? legacyFilesForCleanup = null,
+        HandoverFrameRevision? handoverFrame = null)
     {
         Manifest = manifest ?? throw new ArgumentNullException(nameof(manifest));
         Paths = paths ?? throw new ArgumentNullException(nameof(paths));
@@ -492,6 +493,7 @@ public sealed class KanizuBootstrapSyncPlan
         Warnings = warnings ?? Array.Empty<string>();
         DxfOutputDirectory = dxfOutputDirectory ?? string.Empty;
         LegacyFilesForCleanup = legacyFilesForCleanup ?? Array.Empty<string>();
+        HandoverFrame = handoverFrame ?? HandoverFrameRevision.For(coordinatePlan, existingAdoptedAnchor: null);
     }
 
     public KanizuBootstrapManifest Manifest { get; }
@@ -523,4 +525,7 @@ public sealed class KanizuBootstrapSyncPlan
     public string DxfOutputDirectory { get; }
 
     public IReadOnlyList<string> LegacyFilesForCleanup { get; }
+
+    /// <summary>Placement frame v2 handover bindings are compared against and stamped with.</summary>
+    public HandoverFrameRevision HandoverFrame { get; }
 }

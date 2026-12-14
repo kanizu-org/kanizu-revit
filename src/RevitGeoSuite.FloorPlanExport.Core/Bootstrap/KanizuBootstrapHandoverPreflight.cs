@@ -5,6 +5,8 @@ using System.Linq;
 using System.Text;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
+using RevitGeoSuite.Core.Storage;
+using RevitGeoSuite.FloorPlanExport.Core.Handover;
 using RevitGeoSuite.FloorPlanExport.Core.ShellImport;
 using RevitGeoSuite.FloorPlanExport.Core.VerticalImport;
 
@@ -35,9 +37,23 @@ public sealed class KanizuBootstrapHandoverPreflightResult
 
     public VerticalCirculationDocument? ValidatedVerticalV1 { get; set; }
 
+    public ProjectedHandoverV2Document? ValidatedShellV2 { get; set; }
+
+    public ProjectedHandoverV2Document? ValidatedVerticalV2 { get; set; }
+
     public string? ShellPath { get; set; }
 
     public string? VerticalPath { get; set; }
+
+    /// <summary>
+    /// Map of manifest <c>levels[].id</c> -&gt; Revit <c>Level.UniqueId</c> extracted from v2
+    /// <c>level</c> elements' <c>sync.adopts</c> during fail-fast preflight.
+    /// </summary>
+    public Dictionary<string, string> LevelAdoptsByManifestLevelId { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    public bool HasShellV2 => ValidatedShellV2 is not null;
+
+    public bool HasVerticalV2 => ValidatedVerticalV2 is not null;
 }
 
 /// <summary>
@@ -48,11 +64,6 @@ public static class KanizuBootstrapHandoverPreflight
 {
     public const string ExpectedShellSchema = "kanizu.station-shell";
     public const string ExpectedVerticalSchema = "kanizu.vertical-circulation";
-
-    private static readonly JsonLoadSettings StrictJsonLoadSettings = new()
-    {
-        DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error,
-    };
 
     /// <summary>
     /// Validates all enabled, declared handovers before any Revit document creation, DXF write, or transaction.
@@ -80,17 +91,131 @@ public static class KanizuBootstrapHandoverPreflight
 
         if (options.IncludeShellImport && loaded.Paths.StationShell is not null)
         {
-            result.ValidatedShellV1 = ValidateShellHandover(loaded.Paths.StationShell, loaded.Manifest);
+            ValidateShellHandover(loaded.Paths.StationShell, loaded.Manifest, result);
             result.ShellPath = loaded.Paths.StationShell.FullPath;
         }
 
         if (options.IncludeVerticalImport && loaded.Paths.VerticalCirculation is not null)
         {
-            result.ValidatedVerticalV1 = ValidateVerticalHandover(loaded.Paths.VerticalCirculation, loaded.Manifest);
+            ValidateVerticalHandover(loaded.Paths.VerticalCirculation, loaded.Manifest, result);
             result.VerticalPath = loaded.Paths.VerticalCirculation.FullPath;
         }
 
+        ValidateCrossDocumentConsistency(result, loaded.Manifest);
         return result;
+    }
+
+    /// <summary>
+    /// The v2 handovers this bootstrap run will apply, in execution order (shell, then vertical), each with
+    /// its step's update policy.
+    /// </summary>
+    public static IReadOnlyList<(ProjectedHandoverV2Document Document, bool UpdateExistingOnChange)> CollectV2Documents(
+        KanizuBootstrapSyncPlan plan,
+        KanizuBootstrapHandoverPreflightResult result)
+    {
+        List<(ProjectedHandoverV2Document, bool)> documents = new(2);
+        if (result.ValidatedShellV2 is not null && IsExecuted(plan.ShellImportPlan))
+        {
+            documents.Add((result.ValidatedShellV2, plan.ShellImportPlan.UpdateExistingOnChange));
+        }
+
+        if (result.ValidatedVerticalV2 is not null && IsExecuted(plan.VerticalImportPlan))
+        {
+            documents.Add((result.ValidatedVerticalV2, plan.VerticalImportPlan.UpdateExistingOnChange));
+        }
+
+        return documents;
+
+        static bool IsExecuted(BootstrapHandoverStepPlan step) =>
+            step.Action == BootstrapHandoverAction.ExecuteImport && !string.IsNullOrWhiteSpace(step.FilePath);
+    }
+
+    /// <summary>
+    /// Plans every v2 handover of this run against the levels and transform bootstrap will establish, the
+    /// document's stored bindings, and its live elements. Runs before <c>CreateNewProjectDocument</c>, DXF
+    /// staging, placement, or any transaction, so ownership failures, cascade-scope failures, and level
+    /// resolution failures leave the document and the bootstrap folder untouched.
+    /// </summary>
+    public static IReadOnlyList<ProjectedHandoverV2Plan> PlanV2Handovers(
+        KanizuBootstrapSyncPlan plan,
+        KanizuBootstrapHandoverPreflightResult result,
+        string? stationUuid,
+        string? modelId,
+        IReadOnlyList<ExistingBootstrapLevelSnapshot> existingLevels,
+        KanizuSyncBindingStorePayload? existingBindings,
+        Func<string, LiveRevitElementDescriptor?> resolveLiveElementByUniqueId)
+    {
+        if (plan is null)
+        {
+            throw new ArgumentNullException(nameof(plan));
+        }
+
+        if (result is null)
+        {
+            throw new ArgumentNullException(nameof(result));
+        }
+
+        IReadOnlyList<(ProjectedHandoverV2Document Document, bool UpdateExistingOnChange)> documents = CollectV2Documents(plan, result);
+        if (documents.Count == 0)
+        {
+            return Array.Empty<ProjectedHandoverV2Plan>();
+        }
+
+        return ProjectedHandoverV2Planner.PlanAll(
+            documents,
+            stationUuid,
+            modelId,
+            ProjectedHandoverV2Planner.PredictTransform(plan.CoordinatePlan),
+            ProjectedHandoverV2Planner.PredictTargetLevels(plan.Levels, existingLevels),
+            existingBindings,
+            resolveLiveElementByUniqueId,
+            plan.HandoverFrame);
+    }
+
+    /// <summary>
+    /// Rejects a v2 handover that names a model (<c>document.model</c>) the target Revit document is not.
+    /// Runs before <c>CreateNewProjectDocument</c> and before any staging or transaction, and applies even
+    /// when the manifest omits <c>modelId</c>. An unbound handover (empty <c>model</c>) is accepted.
+    /// </summary>
+    /// <param name="targetModelId">The target document's <c>GeoProjectInfo.ModelId</c>; ignored when <paramref name="createsNewProject"/>.</param>
+    /// <param name="createsNewProject">True when the sync creates a fresh project, which can never carry an existing model identity.</param>
+    public static void ValidateHandoverModelsAgainstTarget(
+        KanizuBootstrapHandoverPreflightResult result,
+        string? targetModelId,
+        bool createsNewProject)
+    {
+        if (result is null)
+        {
+            throw new ArgumentNullException(nameof(result));
+        }
+
+        string target = (targetModelId ?? string.Empty).Trim();
+        foreach ((ProjectedHandoverV2Document? doc, string? path) in new[]
+        {
+            (result.ValidatedShellV2, result.ShellPath),
+            (result.ValidatedVerticalV2, result.VerticalPath),
+        })
+        {
+            string handoverModel = (doc?.Model ?? string.Empty).Trim();
+            if (doc is null || handoverModel.Length == 0)
+            {
+                continue;
+            }
+
+            if (createsNewProject)
+            {
+                throw new KanizuBootstrapPreflightException(
+                    "BS-HO-MODEL-MISMATCH",
+                    $"Handover '{path}' ({doc.Schema}) is bound to model '{handoverModel}' and cannot be applied to a newly created project. Export an unbound handover or sync into that model.");
+            }
+
+            if (!string.Equals(handoverModel, target, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new KanizuBootstrapPreflightException(
+                    "BS-HO-MODEL-MISMATCH",
+                    $"Handover '{path}' ({doc.Schema}) is bound to model '{handoverModel}', but the target document ModelId is '{(target.Length == 0 ? "(none)" : target)}'.");
+            }
+        }
     }
 
     /// <summary>
@@ -242,13 +367,33 @@ public static class KanizuBootstrapHandoverPreflight
         }
     }
 
-    private static StationShellDocument ValidateShellHandover(ResolvedBootstrapFile file, KanizuBootstrapManifest manifest)
+    private static void ValidateShellHandover(
+        ResolvedBootstrapFile file,
+        KanizuBootstrapManifest manifest,
+        KanizuBootstrapHandoverPreflightResult result)
     {
         (string json, JObject root) = ReadAndParseStrictJson(file, "handover.stationShellPath", ExpectedShellSchema);
-        int version = ValidateEnvelopeHeader(root, file.FullPath, ExpectedShellSchema, supportedVersion: StationShellDocument.SupportedSchemaVersion);
-        if (version != StationShellDocument.SupportedSchemaVersion)
+        bool requiresV2 = RequiresVersion2ByFilename(file);
+        int version = ValidateEnvelopeHeader(root, file.FullPath, ExpectedShellSchema, requiresV2);
+
+        if (version == ProjectedHandoverV2Contract.SupportedSchemaVersion)
         {
-            throw CreateUnsupportedVersionException(file.FullPath, ExpectedShellSchema, version, StationShellDocument.SupportedSchemaVersion);
+            ProjectedHandoverV2Document v2Doc;
+            try
+            {
+                v2Doc = ProjectedHandoverV2Parser.ParseObject(root, ExpectedShellSchema, file.FullPath);
+            }
+            catch (ProjectedHandoverV2ValidationException ex)
+            {
+                throw new KanizuBootstrapPreflightException(
+                    MapV2ValidationCode(ex.Code, "BS-HO-SHELL-V2-INVALID"),
+                    $"Declared projected v2 station shell handover '{file.FullPath}' failed validation: {ex.Message}",
+                    ex);
+            }
+
+            ValidateV2HandoverAgainstManifest(v2Doc, root, manifest, file.FullPath, "station-shell", result);
+            result.ValidatedShellV2 = v2Doc;
+            return;
         }
 
         StationShellDocument doc;
@@ -265,16 +410,36 @@ public static class KanizuBootstrapHandoverPreflight
         }
 
         ValidateShellSemantics(doc, root, manifest, file.FullPath);
-        return doc;
+        result.ValidatedShellV1 = doc;
     }
 
-    private static VerticalCirculationDocument ValidateVerticalHandover(ResolvedBootstrapFile file, KanizuBootstrapManifest manifest)
+    private static void ValidateVerticalHandover(
+        ResolvedBootstrapFile file,
+        KanizuBootstrapManifest manifest,
+        KanizuBootstrapHandoverPreflightResult result)
     {
         (string json, JObject root) = ReadAndParseStrictJson(file, "handover.verticalCirculationPath", ExpectedVerticalSchema);
-        int version = ValidateEnvelopeHeader(root, file.FullPath, ExpectedVerticalSchema, supportedVersion: VerticalCirculationDocument.SupportedSchemaVersion);
-        if (version != VerticalCirculationDocument.SupportedSchemaVersion)
+        bool requiresV2 = RequiresVersion2ByFilename(file);
+        int version = ValidateEnvelopeHeader(root, file.FullPath, ExpectedVerticalSchema, requiresV2);
+
+        if (version == ProjectedHandoverV2Contract.SupportedSchemaVersion)
         {
-            throw CreateUnsupportedVersionException(file.FullPath, ExpectedVerticalSchema, version, VerticalCirculationDocument.SupportedSchemaVersion);
+            ProjectedHandoverV2Document v2Doc;
+            try
+            {
+                v2Doc = ProjectedHandoverV2Parser.ParseObject(root, ExpectedVerticalSchema, file.FullPath);
+            }
+            catch (ProjectedHandoverV2ValidationException ex)
+            {
+                throw new KanizuBootstrapPreflightException(
+                    MapV2ValidationCode(ex.Code, "BS-HO-VERTICAL-V2-INVALID"),
+                    $"Declared projected v2 vertical circulation handover '{file.FullPath}' failed validation: {ex.Message}",
+                    ex);
+            }
+
+            ValidateV2HandoverAgainstManifest(v2Doc, root, manifest, file.FullPath, "vertical-circulation", result);
+            result.ValidatedVerticalV2 = v2Doc;
+            return;
         }
 
         VerticalCirculationDocument doc;
@@ -291,7 +456,291 @@ public static class KanizuBootstrapHandoverPreflight
         }
 
         ValidateVerticalSemantics(doc, root, manifest, file.FullPath);
-        return doc;
+        result.ValidatedVerticalV1 = doc;
+    }
+
+    private static bool RequiresVersion2ByFilename(ResolvedBootstrapFile file)
+    {
+        string candidate = !string.IsNullOrWhiteSpace(file.RelativePath) ? file.RelativePath : file.FullPath;
+        return candidate.EndsWith(".v2.json", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string MapV2ValidationCode(string parserCode, string fallback) =>
+        string.IsNullOrWhiteSpace(parserCode) ? fallback : "BS-HO-" + parserCode;
+
+    private static void ValidateV2HandoverAgainstManifest(
+        ProjectedHandoverV2Document doc,
+        JObject root,
+        KanizuBootstrapManifest manifest,
+        string filePath,
+        string handoverKind,
+        KanizuBootstrapHandoverPreflightResult result)
+    {
+        ValidateStationIdentity(root, doc.StationName, manifest, filePath, handoverKind);
+
+        int manifestEpsg = manifest.Crs?.ProjectEpsg ?? 0;
+        if (manifestEpsg > 0 && doc.Frame.Epsg != (uint)manifestEpsg)
+        {
+            throw new KanizuBootstrapPreflightException(
+                "BS-HO-EPSG-MISMATCH",
+                $"Handover '{filePath}' ({handoverKind}) uses projected EPSG:{doc.Frame.Epsg}, which does not match manifest crs.projectEpsg EPSG:{manifestEpsg}.");
+        }
+
+        if (manifest.ModelId is not null)
+        {
+            string expectedModel = manifest.ModelId.Trim();
+            string actualModel = doc.Model.Trim();
+            if (!string.Equals(actualModel, expectedModel, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new KanizuBootstrapPreflightException(
+                    "BS-HO-MODEL-MISMATCH",
+                    $"Handover '{filePath}' ({handoverKind}) declares model '{actualModel}', which does not match manifest modelId '{expectedModel}'.");
+            }
+        }
+
+        List<string> errors = new();
+
+        // Validate every v2 level element against manifest levels and collect sync.adopts.
+        foreach (ProjectedLevelElement levelEl in doc.Levels)
+        {
+            KanizuBootstrapLevel? manifestLevel = ResolveManifestLevelForV2Label(levelEl.Level, manifest, errors, $"level '{levelEl.SyncKey}'");
+            if (manifestLevel is null)
+            {
+                continue;
+            }
+
+            if (Math.Abs(levelEl.ElevationMeters - manifestLevel.ElevationTpM) > 0.01d)
+            {
+                errors.Add(
+                    $"Level '{levelEl.Level}' ({levelEl.SyncKey}) elevation_m ({levelEl.ElevationMeters:F4} m) differs from manifest level '{manifestLevel.Name}' elevationTpM ({manifestLevel.ElevationTpM:F4} m).");
+            }
+
+            if (!string.IsNullOrWhiteSpace(levelEl.Sync.Adopts))
+            {
+                string manifestLevelId = manifestLevel.Id.Trim();
+                string adoptUid = levelEl.Sync.Adopts!.Trim();
+                if (result.LevelAdoptsByManifestLevelId.TryGetValue(manifestLevelId, out string? existingAdopt)
+                    && !string.Equals(existingAdopt, adoptUid, StringComparison.Ordinal))
+                {
+                    errors.Add(
+                        $"Conflicting sync.adopts values ('{existingAdopt}' vs '{adoptUid}') resolved to manifest level '{manifestLevelId}'.");
+                }
+                else
+                {
+                    result.LevelAdoptsByManifestLevelId[manifestLevelId] = adoptUid;
+                }
+            }
+        }
+
+        // Validate every element's level reference (and upper_level / stops / stop_doors / branch_floor) against manifest levels.
+        foreach (ProjectedHandoverElement el in doc.Elements)
+        {
+            if (el is ProjectedLevelElement)
+            {
+                continue;
+            }
+
+            KanizuBootstrapLevel? elementLevel = ResolveManifestLevelForV2Label(el.Level, manifest, errors, $"{el.Kind} '{el.SyncKey}'");
+
+            if (el is ProjectedEscalatorElement esc && !string.IsNullOrWhiteSpace(esc.UpperLevel))
+            {
+                ResolveManifestLevelForV2Label(esc.UpperLevel, manifest, errors, $"escalator '{esc.SyncKey}' upper_level");
+            }
+            else if (el is ProjectedShaftElement shaft)
+            {
+                foreach (string stop in shaft.Stops)
+                {
+                    ResolveManifestLevelForV2Label(stop, manifest, errors, $"shaft '{shaft.SyncKey}' stop");
+                }
+
+                foreach (string stopDoorLevel in shaft.StopDoors.Keys)
+                {
+                    ResolveManifestLevelForV2Label(stopDoorLevel, manifest, errors, $"shaft '{shaft.SyncKey}' stop_doors");
+                }
+            }
+            else if (el is ProjectedAssemblyElement asm)
+            {
+                // F:<ordinal> endpoints must name one manifest level and agree with the flight heights above
+                // the assembly's level; an unresolved base level is already reported above.
+                if (elementLevel is not null)
+                {
+                    errors.AddRange(ProjectedHandoverV2BuildRules.CheckFloorEndpoints(
+                        asm,
+                        elementLevel.ElevationTpM,
+                        manifest.Levels.Select(l => (l.Ordinal, l.ElevationTpM)).ToList()));
+                }
+
+                foreach (ProjectedAssemblyLanding landing in asm.Landings.Values)
+                {
+                    if (!string.IsNullOrWhiteSpace(landing.BranchFloor))
+                    {
+                        ResolveManifestLevelForV2Label(
+                            landing.BranchFloor,
+                            manifest,
+                            errors,
+                            $"assembly '{asm.SyncKey}' landing '{landing.Label}' branch_floor");
+                    }
+                }
+            }
+        }
+
+        if (errors.Count > 0)
+        {
+            throw new KanizuBootstrapPreflightException(
+                doc.IsStationShell ? "BS-HO-SHELL-SEMANTIC" : "BS-HO-VERTICAL-SEMANTIC",
+                $"Projected v2 handover '{filePath}' ({handoverKind}) failed manifest preflight validation: {FormatErrorList(errors)}");
+        }
+    }
+
+    private static KanizuBootstrapLevel? ResolveManifestLevelForV2Label(
+        string label,
+        KanizuBootstrapManifest manifest,
+        List<string> errors,
+        string ownerDesc)
+    {
+        string trimmed = (label ?? string.Empty).Trim();
+        if (trimmed.Length == 0)
+        {
+            errors.Add($"{ownerDesc} has an empty level label.");
+            return null;
+        }
+
+        // Priority 1: explicit manifest levels[].handoverLabels
+        List<KanizuBootstrapLevel> byHandoverLabel = manifest.Levels
+            .Where(l => l.HandoverLabels is not null
+                && l.HandoverLabels.Any(hl => string.Equals((hl ?? string.Empty).Trim(), trimmed, StringComparison.OrdinalIgnoreCase)))
+            .ToList();
+        if (byHandoverLabel.Count == 1)
+        {
+            return byHandoverLabel[0];
+        }
+
+        if (byHandoverLabel.Count > 1)
+        {
+            errors.Add($"{ownerDesc} level '{trimmed}' ambiguously matches {byHandoverLabel.Count} manifest levels by handoverLabels.");
+            return null;
+        }
+
+        // Priority 2: exact manifest levels[].id (or "level:<label>")
+        string prefixed = trimmed.StartsWith("level:", StringComparison.OrdinalIgnoreCase) ? trimmed : "level:" + trimmed;
+        List<KanizuBootstrapLevel> byId = manifest.Levels
+            .Where(l => string.Equals(l.Id.Trim(), trimmed, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(l.Id.Trim(), prefixed, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        if (byId.Count == 1)
+        {
+            return byId[0];
+        }
+
+        if (byId.Count > 1)
+        {
+            errors.Add($"{ownerDesc} level '{trimmed}' ambiguously matches {byId.Count} manifest levels by id.");
+            return null;
+        }
+
+        // Priority 3: exact manifest levels[].name
+        List<KanizuBootstrapLevel> byName = manifest.Levels
+            .Where(l => string.Equals(l.Name.Trim(), trimmed, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        if (byName.Count == 1)
+        {
+            return byName[0];
+        }
+
+        if (byName.Count > 1)
+        {
+            errors.Add($"{ownerDesc} level '{trimmed}' ambiguously matches {byName.Count} manifest levels by name.");
+            return null;
+        }
+
+        errors.Add($"{ownerDesc} references handover level '{trimmed}', which does not resolve to any level in kanizu-bootstrap.json.");
+        return null;
+    }
+
+    private static void ValidateCrossDocumentConsistency(
+        KanizuBootstrapHandoverPreflightResult result,
+        KanizuBootstrapManifest manifest)
+    {
+        bool hasAnyV1 = result.ValidatedShellV1 is not null || result.ValidatedVerticalV1 is not null;
+        bool hasAnyV2 = result.ValidatedShellV2 is not null || result.ValidatedVerticalV2 is not null;
+        if (hasAnyV1 && hasAnyV2)
+        {
+            throw new KanizuBootstrapPreflightException(
+                "BS-HO-VERSION-MIXED",
+                "Cannot mix schema_version 1 and schema_version 2 handover files in the same bootstrap sync.");
+        }
+
+        if (result.ValidatedShellV2 is null || result.ValidatedVerticalV2 is null)
+        {
+            return;
+        }
+
+        ProjectedHandoverV2Document shell = result.ValidatedShellV2;
+        ProjectedHandoverV2Document vert = result.ValidatedVerticalV2;
+
+        if (!string.Equals(shell.StationName.Trim(), vert.StationName.Trim(), StringComparison.OrdinalIgnoreCase))
+        {
+            throw new KanizuBootstrapPreflightException(
+                "BS-HO-STATION-MISMATCH",
+                $"Shell v2 station_name '{shell.StationName}' does not match vertical v2 station_name '{vert.StationName}'.");
+        }
+
+        if (!string.Equals(shell.Model.Trim(), vert.Model.Trim(), StringComparison.OrdinalIgnoreCase))
+        {
+            throw new KanizuBootstrapPreflightException(
+                "BS-HO-MODEL-MISMATCH",
+                $"Shell v2 model '{shell.Model}' does not match vertical v2 model '{vert.Model}'.");
+        }
+
+        if (shell.Seq != vert.Seq)
+        {
+            throw new KanizuBootstrapPreflightException(
+                "BS-HO-SEQ-MISMATCH",
+                $"Shell v2 seq ({shell.Seq}) does not match vertical v2 seq ({vert.Seq}).");
+        }
+
+        if (shell.Frame.Epsg != vert.Frame.Epsg
+            || !string.Equals(shell.Frame.Kind, vert.Frame.Kind, StringComparison.Ordinal)
+            || !string.Equals(shell.Frame.HeightBasis, vert.Frame.HeightBasis, StringComparison.Ordinal)
+            || Math.Abs(shell.Frame.QuantumMeters - vert.Frame.QuantumMeters) > 1e-12d
+            || Math.Abs(shell.Frame.EqTolMeters - vert.Frame.EqTolMeters) > 1e-12d
+            || !RevitFramesMatch(shell.Frame.RevitFrame, vert.Frame.RevitFrame))
+        {
+            throw new KanizuBootstrapPreflightException(
+                "BS-HO-FRAME-MISMATCH",
+                $"Shell v2 frame (EPSG:{shell.Frame.Epsg}, kind='{shell.Frame.Kind}') does not match vertical v2 frame (EPSG:{vert.Frame.Epsg}, kind='{vert.Frame.Kind}').");
+        }
+
+        // Verify no duplicate sync.key collides across the shell + vertical pair.
+        foreach (ProjectedHandoverElement vertEl in vert.Elements)
+        {
+            if (shell.ElementsBySyncKey.ContainsKey(vertEl.SyncKey))
+            {
+                throw new KanizuBootstrapPreflightException(
+                    "BS-HO-DUPLICATE-KEY",
+                    $"Duplicate sync.key '{vertEl.SyncKey}' appears in both station-shell v2 and vertical-circulation v2.");
+            }
+        }
+    }
+
+    private static bool RevitFramesMatch(ProjectedHandoverRevitFrame? a, ProjectedHandoverRevitFrame? b)
+    {
+        if (a is null && b is null)
+        {
+            return true;
+        }
+
+        if (a is null || b is null)
+        {
+            return false;
+        }
+
+        return a.Epsg == b.Epsg
+            && Math.Abs(a.EastWestFeet - b.EastWestFeet) <= 1e-9d
+            && Math.Abs(a.NorthSouthFeet - b.NorthSouthFeet) <= 1e-9d
+            && Math.Abs(a.ElevationFeet - b.ElevationFeet) <= 1e-9d
+            && Math.Abs(a.AngleRadians - b.AngleRadians) <= 1e-9d
+            && string.Equals(a.Location, b.Location, StringComparison.Ordinal);
     }
 
     private static void ValidateStationIdentity(
@@ -844,7 +1293,7 @@ public static class KanizuBootstrapHandoverPreflight
 
         try
         {
-            JObject root = JObject.Parse(json, StrictJsonLoadSettings);
+            JObject root = KanizuStrictJson.ParseObject(json);
             return (json, root);
         }
         catch (JsonException ex)
@@ -856,7 +1305,7 @@ public static class KanizuBootstrapHandoverPreflight
         }
     }
 
-    private static int ValidateEnvelopeHeader(JObject root, string path, string expectedSchema, int supportedVersion)
+    private static int ValidateEnvelopeHeader(JObject root, string path, string expectedSchema, bool requiresVersion2)
     {
         JToken? schemaToken = root["schema"];
         if (schemaToken is null || schemaToken.Type != JTokenType.String || string.IsNullOrWhiteSpace(schemaToken.Value<string>()))
@@ -879,27 +1328,26 @@ public static class KanizuBootstrapHandoverPreflight
         {
             throw new KanizuBootstrapPreflightException(
                 "BS-HO-VERSION",
-                $"Handover '{path}' is missing integer field 'schema_version' (supported: {supportedVersion}).");
+                requiresVersion2
+                    ? $"Handover '{path}' is missing integer field 'schema_version' (required: 2)."
+                    : $"Handover '{path}' is missing integer field 'schema_version' (supported: 1 or 2).");
         }
 
         int version = versionToken.Value<int>();
-        if (version != supportedVersion)
+        if (requiresVersion2 && version != ProjectedHandoverV2Contract.SupportedSchemaVersion)
         {
-            throw CreateUnsupportedVersionException(path, expectedSchema, version, supportedVersion);
+            throw new KanizuBootstrapPreflightException(
+                "BS-HO-VERSION",
+                $"Declared .v2.json handover '{path}' ({expectedSchema}) has schema_version {version}; .v2.json files require integer schema_version 2.");
+        }
+
+        if (version != 1 && version != ProjectedHandoverV2Contract.SupportedSchemaVersion)
+        {
+            throw new KanizuBootstrapPreflightException(
+                "BS-HO-VERSION",
+                $"Handover '{path}' ({expectedSchema}) has unsupported schema_version {version} (supported: 1 or 2).");
         }
 
         return version;
-    }
-
-    private static KanizuBootstrapPreflightException CreateUnsupportedVersionException(
-        string path,
-        string expectedSchema,
-        int actualVersion,
-        int supportedVersion)
-    {
-        string detail = actualVersion == 2
-            ? $"Handover '{path}' ({expectedSchema}) uses projected schema_version 2, which is not yet supported by this build (supported: {supportedVersion}). Disable the handover option or upgrade to the v2 reader build."
-            : $"Handover '{path}' ({expectedSchema}) has unsupported schema_version {actualVersion} (supported: {supportedVersion}).";
-        return new KanizuBootstrapPreflightException("BS-HO-VERSION", detail);
     }
 }

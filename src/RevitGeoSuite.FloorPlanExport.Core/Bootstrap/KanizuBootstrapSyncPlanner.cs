@@ -719,7 +719,8 @@ public static class KanizuBootstrapSyncPlanner
             Array.AsReadOnly(CanonicalStepOrder),
             Array.AsReadOnly(warnings.ToArray()),
             dxfOutputDir,
-            Array.AsReadOnly(legacyFilesForCleanup.Distinct(StringComparer.OrdinalIgnoreCase).ToArray()));
+            Array.AsReadOnly(legacyFilesForCleanup.Distinct(StringComparer.OrdinalIgnoreCase).ToArray()),
+            HandoverFrameRevision.For(coordinatePlan, existingDocument?.AdoptedAnchor));
     }
 
     /// <summary>Lightweight pure-C# descriptor of a candidate FloorPlan view for one Revit level.</summary>

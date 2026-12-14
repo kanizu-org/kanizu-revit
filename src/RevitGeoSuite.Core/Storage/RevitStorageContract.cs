@@ -14,11 +14,15 @@ public static class RevitStorageContract
     /// <summary>Per-element stamp written on every element Kanizu imports create, proving Kanizu owns it.</summary>
     public const string ElementOwnershipSchemaGuid = "B3D4AEAF-0D2A-4DAE-AB34-B56D185BDCF8";
 
+    /// <summary>Model-owned projected v2 sync bindings and facet-hash registry (<c>kanizu-sync</c>).</summary>
+    public const string KanizuSyncSchemaGuid = "9D4E2B61-7C3F-4A8E-B512-3F8C6A1D09E2";
+
     public const string GeoProjectInfoSchemaName = "RevitGeoSuiteGeoProjectInfo";
     public const string ModuleStateSchemaName = "RevitGeoSuiteModuleState";
     public const string PlacementAuditSchemaName = "RevitGeoSuiteGeoreferenceAudit";
     public const string GeoreferenceUndoSchemaName = "RevitGeoSuiteGeoreferenceUndo";
     public const string ElementOwnershipSchemaName = "RevitGeoSuiteKanizuElementOwnership";
+    public const string KanizuSyncSchemaName = "RevitGeoSuiteKanizuSync";
 
     public const string SchemaVersionFieldName = "SchemaVersion";
     public const string PayloadTypeFieldName = "PayloadType";

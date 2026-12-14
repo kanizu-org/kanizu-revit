@@ -87,6 +87,58 @@ public static class CanonicalFacetHasher
     }
 
     /// <summary>
+    /// Minimal element identity + facet-hash entry used to compute deterministic v2 <c>handover_id</c> values
+    /// across both <c>kanizu.station-shell</c> and <c>kanizu.vertical-circulation</c> documents.
+    /// </summary>
+    public readonly struct HandoverIdElement
+    {
+        public HandoverIdElement(string kind, string syncKey, IReadOnlyDictionary<string, string>? hashes)
+        {
+            Kind = kind ?? string.Empty;
+            SyncKey = syncKey ?? string.Empty;
+            Hashes = hashes;
+        }
+
+        public string Kind { get; }
+
+        public string SyncKey { get; }
+
+        public IReadOnlyDictionary<string, string>? Hashes { get; }
+    }
+
+    public static bool IsValidFacetHash(string? value)
+    {
+        if (string.IsNullOrEmpty(value) || value!.Length != HashHexLength)
+        {
+            return false;
+        }
+
+        for (int i = 0; i < value.Length; i++)
+        {
+            char c = value[i];
+            bool isLowerHex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+            if (!isLowerHex)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    public static bool IsValidHandoverId(string? value)
+    {
+        if (string.IsNullOrEmpty(value) || value!.Length != 2 + HashHexLength)
+        {
+            return false;
+        }
+
+        return value[0] == 'h'
+            && value[1] == ':'
+            && IsValidFacetHash(value.Substring(2));
+    }
+
+    /// <summary>
     /// Computes the deterministic <c>h:&lt;16-hex&gt;</c> <c>handover_id</c> matching Kanizu's
     /// <c>compute_handover_id</c> in <c>handover_v2.rs</c>.
     /// </summary>
@@ -96,6 +148,36 @@ public static class CanonicalFacetHasher
         ulong seq,
         uint epsg,
         IReadOnlyList<VerticalHandoverV2Element> elements,
+        IReadOnlyList<string> suppressed)
+    {
+        if (elements is null || elements.Count == 0)
+        {
+            return ComputeHandoverId(schema, model, seq, epsg, Array.Empty<HandoverIdElement>(), suppressed);
+        }
+
+        HandoverIdElement[] entries = new HandoverIdElement[elements.Count];
+        for (int i = 0; i < elements.Count; i++)
+        {
+            VerticalHandoverV2Element el = elements[i];
+            entries[i] = new HandoverIdElement(
+                el?.Kind ?? string.Empty,
+                el?.Sync?.Key ?? string.Empty,
+                el?.Sync?.Hashes);
+        }
+
+        return ComputeHandoverId(schema, model, seq, epsg, entries, suppressed);
+    }
+
+    /// <summary>
+    /// Computes the deterministic <c>h:&lt;16-hex&gt;</c> <c>handover_id</c> matching Kanizu's
+    /// <c>compute_handover_id</c> in <c>handover_v2.rs</c> for any v2 handover document.
+    /// </summary>
+    public static string ComputeHandoverId(
+        string schema,
+        string model,
+        ulong seq,
+        uint epsg,
+        IReadOnlyList<HandoverIdElement> elements,
         IReadOnlyList<string> suppressed)
     {
         using IncrementalHashBuffer buffer = new IncrementalHashBuffer();
@@ -110,14 +192,14 @@ public static class CanonicalFacetHasher
         {
             for (int i = 0; i < elements.Count; i++)
             {
-                VerticalHandoverV2Element el = elements[i];
+                HandoverIdElement el = elements[i];
                 buffer.AppendUtf8(el.Kind ?? string.Empty);
                 buffer.AppendByte((byte)':');
-                buffer.AppendUtf8(el.Sync?.Key ?? string.Empty);
+                buffer.AppendUtf8(el.SyncKey ?? string.Empty);
                 buffer.AppendByte((byte)':');
-                if (el.Sync?.Hashes != null)
+                if (el.Hashes != null)
                 {
-                    foreach (KeyValuePair<string, string> kvp in SortByUtf8Key(el.Sync.Hashes))
+                    foreach (KeyValuePair<string, string> kvp in SortByUtf8Key(el.Hashes))
                     {
                         buffer.AppendUtf8(kvp.Key);
                         buffer.AppendByte((byte)'=');

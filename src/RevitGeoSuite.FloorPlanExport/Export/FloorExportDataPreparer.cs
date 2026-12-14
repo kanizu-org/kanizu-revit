@@ -565,7 +565,8 @@ public sealed class FloorExportDataPreparer
                              hostStairVisibilityResults,
                              hostNonParametricStairResults,
                              emitStairMouthOpenings,
-                             hostEscalatorMouthResults))
+                             hostEscalatorMouthResults,
+                             context.WallCuts))
                 {
                     openingLayer.AddFeature(openingFeature);
                 }
@@ -2937,7 +2938,8 @@ public sealed class FloorExportDataPreparer
                          linkedVisibilityResults,
                          linkedMeshResults,
                          emitStairMouthOpenings,
-                         linkedEscResults))
+                         linkedEscResults,
+                         linkedSource.WallCuts))
             {
                 openingLayer.AddFeature(openingFeature);
             }

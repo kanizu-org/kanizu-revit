@@ -7,11 +7,13 @@ using Autodesk.Revit.DB.Architecture;
 using NetTopologySuite.Geometries;
 using RevitGeoSuite.FloorPlanExport.Core;
 using RevitGeoSuite.FloorPlanExport.Core.Geometry;
+using RevitGeoSuite.FloorPlanExport.Core.Handover;
 using RevitGeoSuite.FloorPlanExport.Core.Models;
 using RevitGeoSuite.FloorPlanExport.Core.Schema;
 using RevitGeoSuite.FloorPlanExport.Core.Standards;
 using RevitGeoSuite.FloorPlanExport.Core.Utilities;
 using RevitGeoSuite.FloorPlanExport.Export;
+using RevitGeoSuite.RevitInterop.Storage;
 using RevitGeoSuite.Verticals.Adapters;
 using RevitGeoSuite.Verticals.Attributes;
 using RevitGeoSuite.Verticals.Escalators;
@@ -116,7 +118,8 @@ public sealed class OpeningExtractor
         IReadOnlyDictionary<long, IReadOnlyList<StairStoreyVisibilityResult>>? stairVisibilityResults,
         IReadOnlyList<NonParametricStairVisibilityResult>? nonParametricStairResults,
         bool emitStairMouthOpenings,
-        IReadOnlyList<EscalatorVisibilityResult>? escalatorVisibilityResults = null)
+        IReadOnlyList<EscalatorVisibilityResult>? escalatorVisibilityResults = null,
+        IReadOnlyList<Opening>? wallCuts = null)
     {
         if (level is null)
         {
@@ -152,6 +155,8 @@ public sealed class OpeningExtractor
         HashSet<string> seenGeometryKeys = new(StringComparer.Ordinal);
         List<BoundarySegment> snapSegments = BuildSnapSegments(unitFeatures);
 
+        // Collect keys per source and level, after clipping, validation and geometry deduplication.
+        HashSet<(string Owner, string Key)> emittedDoors = new();
         foreach (FamilyInstance opening in openingInstances)
         {
             if (opening == null || RevitShowcaseElementFilter.IsShowcaseElement(opening))
@@ -182,7 +187,7 @@ public sealed class OpeningExtractor
             }
 
             ExportElementMetadata metadata = _metadataProvider.GetElementMetadata(opening, warnings);
-            AddFeature(
+            bool emitted = AddFeature(
                 features,
                 seenGeometryKeys,
                 opening,
@@ -193,6 +198,43 @@ public sealed class OpeningExtractor
                 GetOpeningCategory(opening),
                 levelId,
                 OpeningFamilyClassifier.GetFamilyName(opening),
+                viewName,
+                warnings);
+            if (emitted && wallCuts is { Count: > 0 } && ReadOwnershipKey(opening) is { } key)
+            {
+                emittedDoors.Add(key);
+            }
+        }
+
+        foreach (Opening cut in ProjectedHandoverV2WallCutExport.Select(
+                     wallCuts ?? Array.Empty<Opening>(), cut => cut.Id.Value, ReadOwnershipKey, emittedDoors))
+        {
+            if (!TryExtractWallCutLine(cut, out LineString2D lineString))
+            {
+                warnings.Add($"Opening {cut.Id.Value} (a Kanizu wall cut) geometry could not be extracted.");
+                continue;
+            }
+
+            SnapResult snapResult = SnapToClosestOutline(lineString, snapSegments, GetSnapDistance(lineString, snapSegments, isElevatorDoor: false));
+            lineString = snapResult.Line;
+            if (GetLineLength(lineString) < _geometryRepairOptions.MinimumOpeningLengthMeters)
+            {
+                geometryRepair.DroppedOpenings++;
+                warnings.Add($"Opening {cut.Id.Value} was dropped because its final length was below the configured minimum.");
+                continue;
+            }
+
+            AddFeature(
+                features,
+                seenGeometryKeys,
+                cut,
+                lineString,
+                snapResult.WasSnapped,
+                isElevatorDoor: false,
+                _metadataProvider.GetElementMetadata(cut, warnings),
+                OpeningFamilyRules.ResolveOpeningCategory(null, null, null, _standardVersion),
+                levelId,
+                ProjectedHandoverV2WallCutExport.SourceLabel,
                 viewName,
                 warnings);
         }
@@ -878,10 +920,21 @@ public sealed class OpeningExtractor
         return true;
     }
 
-    private void AddFeature(
+    private static (string Owner, string Key)? ReadOwnershipKey(Element element)
+    {
+        if (KanizuElementOwnershipStorage.TryRead(element, out string? owner, out string? key) &&
+            ProjectedHandoverV2WallCutExport.IsKanizuWallCut(owner, key))
+        {
+            return (owner!, key!.Trim());
+        }
+
+        return null;
+    }
+
+    private bool AddFeature(
         ICollection<ExportLineString> target,
         ISet<string> seenGeometryKeys,
-        FamilyInstance sourceElement,
+        Element sourceElement,
         LineString2D lineString,
         bool wasSnappedToOutline,
         bool isElevatorDoor,
@@ -895,7 +948,7 @@ public sealed class OpeningExtractor
         string geometryKey = BuildGeometryKey(lineString);
         if (!seenGeometryKeys.Add(geometryKey))
         {
-            return;
+            return false;
         }
 
         Dictionary<string, object?> attributes = new()
@@ -923,6 +976,7 @@ public sealed class OpeningExtractor
             viewName,
             warnings);
         target.Add(new ExportLineString(lineString, attributes));
+        return true;
     }
 
     private bool TryExtractOpeningLine(FamilyInstance opening, out LineString2D lineString)
@@ -983,6 +1037,27 @@ public sealed class OpeningExtractor
         }
 
         return TryCreateLineString(new[] { startPoint, endPoint }, out lineString);
+    }
+
+    /// <summary>The cut's width along its wall, at its bottom, from the rectangle Revit cut.</summary>
+    private bool TryExtractWallCutLine(Opening cut, out LineString2D lineString)
+    {
+        lineString = null!;
+        if (!cut.IsRectBoundary || cut.BoundaryRect is not { Count: 2 } corners ||
+            ProjectedHandoverV2WallCutExport.Centerline(
+                new LocalPoint3DFeet(corners[0].X, corners[0].Y, corners[0].Z),
+                new LocalPoint3DFeet(corners[1].X, corners[1].Y, corners[1].Z)) is not WallCutCenterline line)
+        {
+            return false;
+        }
+
+        return TryCreateLineString(
+            new[]
+            {
+                new XYZ(line.Start.XFeet, line.Start.YFeet, line.Start.ZFeet),
+                new XYZ(line.End.XFeet, line.End.YFeet, line.End.ZFeet),
+            },
+            out lineString);
     }
 
     private bool TryExtractFromCurve(Curve curve, out LineString2D lineString)

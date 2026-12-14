@@ -22,7 +22,8 @@ public sealed class LinkedViewSourceContext
         IReadOnlyList<CurveElement> detailCurves,
         IReadOnlyList<FamilyInstance>? columns = null,
         IReadOnlyList<Opening>? slabOpenings = null,
-        IReadOnlyList<Element>? nonParametricStairs = null)
+        IReadOnlyList<Element>? nonParametricStairs = null,
+        IReadOnlyList<Opening>? wallCuts = null)
     {
         LinkInstance = linkInstance ?? throw new ArgumentNullException(nameof(linkInstance));
         LinkedDocument = linkedDocument ?? throw new ArgumentNullException(nameof(linkedDocument));
@@ -43,6 +44,7 @@ public sealed class LinkedViewSourceContext
         Columns = columns ?? Array.Empty<FamilyInstance>();
         SlabOpenings = slabOpenings ?? Array.Empty<Opening>();
         NonParametricStairs = nonParametricStairs ?? Array.Empty<Element>();
+        WallCuts = wallCuts ?? Array.Empty<Opening>();
     }
 
     public RevitLinkInstance LinkInstance { get; }
@@ -66,6 +68,9 @@ public sealed class LinkedViewSourceContext
     public IReadOnlyList<FamilyInstance> Openings { get; }
 
     public IReadOnlyList<FamilyInstance> UnsupportedOpenings { get; }
+
+    /// <summary>Wall cuts a v2 handover sync built in place of hosted doors; the export keeps them as openings.</summary>
+    public IReadOnlyList<Opening> WallCuts { get; }
 
     public IReadOnlyList<CurveElement> DetailCurves { get; }
 
