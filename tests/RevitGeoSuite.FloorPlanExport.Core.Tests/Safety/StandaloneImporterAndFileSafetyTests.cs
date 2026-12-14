@@ -843,6 +843,71 @@ public sealed class StandaloneImporterAndFileSafetyTests : IDisposable
     }
 
     // -------------------------------------------------------------------------
+    // R3: link sidecars without an explicit format, version and elements list fail closed
+    // -------------------------------------------------------------------------
+
+    [Theory]
+    [InlineData("station-shell", "{}")]
+    [InlineData("station-shell", "{\"otherApplication\":\"existing-data\"}")]
+    [InlineData("station-shell", "{\"version\":1,\"elements\":[]}")]
+    [InlineData("station-shell", "{\"format\":\"FORMAT\",\"elements\":[]}")]
+    [InlineData("station-shell", "{\"format\":\"FORMAT\",\"version\":1}")]
+    [InlineData("station-shell", "{\"format\":\"FORMAT\",\"version\":\"1\",\"elements\":[]}")]
+    [InlineData("station-shell", "{\"format\":\"FORMAT\",\"version\":1,\"elements\":null}")]
+    [InlineData("station-shell", "[]")]
+    [InlineData("vertical-circulation", "{}")]
+    [InlineData("vertical-circulation", "{\"otherApplication\":\"existing-data\"}")]
+    [InlineData("vertical-circulation", "{\"version\":1,\"elements\":[]}")]
+    [InlineData("vertical-circulation", "{\"format\":\"FORMAT\",\"elements\":[]}")]
+    [InlineData("vertical-circulation", "{\"format\":\"FORMAT\",\"version\":1}")]
+    [InlineData("vertical-circulation", "{\"format\":\"FORMAT\",\"version\":\"1\",\"elements\":[]}")]
+    [InlineData("vertical-circulation", "{\"format\":\"FORMAT\",\"version\":1,\"elements\":null}")]
+    [InlineData("vertical-circulation", "[]")]
+    public void R3_LoadExistingSidecar_FailsClosedWithoutExplicitFormatVersionAndElements(string handoverKind, string content)
+    {
+        bool isShell = handoverKind == "station-shell";
+        string format = isShell ? ShellImportLinkFile.Format : VerticalImportLinkFile.Format;
+        string path = Path.Combine(_tempRoot, $"{handoverKind}.incomplete.json");
+        File.WriteAllText(path, content.Replace("FORMAT", format));
+        StandaloneSidecarModelIdentity active = new("model-guid-active", "Active.rvt", @"C:\Models\Active.rvt");
+
+        Assert.Throws<InvalidOperationException>(() =>
+        {
+            if (isShell)
+            {
+                StandaloneImportSafety.LoadExistingShellSidecar(path, active, _ => null);
+            }
+            else
+            {
+                StandaloneImportSafety.LoadExistingVerticalSidecar(path, active, _ => null);
+            }
+        });
+    }
+
+    [Theory]
+    [InlineData("station-shell")]
+    [InlineData("vertical-circulation")]
+    public void R3_LoadExistingSidecar_AcceptsAMinimalVersion1FileWithoutModelId(string handoverKind)
+    {
+        bool isShell = handoverKind == "station-shell";
+        string format = isShell ? ShellImportLinkFile.Format : VerticalImportLinkFile.Format;
+        string path = Path.Combine(_tempRoot, $"{handoverKind}.v1.json");
+        File.WriteAllText(
+            path,
+            $"{{\"format\":\"{format}\",\"version\":1,\"createdUtc\":\"2026-01-01T00:00:00Z\",\"model\":{{\"title\":\"Active.rvt\",\"path\":\"C:\\\\Models\\\\Active.rvt\"}},\"elements\":[],\"skipped\":[]}}");
+        StandaloneSidecarModelIdentity active = new("model-guid-active", "Active.rvt", @"C:\Models\Active.rvt");
+
+        if (isShell)
+        {
+            Assert.NotNull(StandaloneImportSafety.LoadExistingShellSidecar(path, active, _ => null));
+        }
+        else
+        {
+            Assert.NotNull(StandaloneImportSafety.LoadExistingVerticalSidecar(path, active, _ => null));
+        }
+    }
+
+    // -------------------------------------------------------------------------
     // P1-3: DXF basemap export must NEVER overwrite source .prj in place
     // -------------------------------------------------------------------------
 

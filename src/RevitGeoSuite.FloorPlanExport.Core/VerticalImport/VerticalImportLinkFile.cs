@@ -60,18 +60,7 @@ public sealed class VerticalImportLinkFile
             throw new ArgumentException("Link file path is required.", nameof(path));
         }
 
-        VerticalImportLinkFile? file = JsonConvert.DeserializeObject<VerticalImportLinkFile>(File.ReadAllText(path, Encoding.UTF8));
-        if (file is null || !string.Equals(file.FileFormat, Format, StringComparison.Ordinal))
-        {
-            throw new InvalidDataException($"{path} is not a vertical circulation import link file.");
-        }
-
-        if (file.Version < 1 || file.Version > CurrentVersion)
-        {
-            throw new InvalidDataException($"{path} has version {file.Version}; this build reads versions 1..{CurrentVersion}.");
-        }
-
-        return file;
+        return ImportLinkSidecarJson.Load<VerticalImportLinkFile>(path, Format, CurrentVersion, "vertical circulation import link file");
     }
 
     /// <summary>Builds a lookup by <see cref="VerticalImportLinkElement.CanonicalId"/> for idempotent planning.</summary>
