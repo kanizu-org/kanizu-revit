@@ -577,13 +577,21 @@ public static class ProjectedHandoverV2Planner
         string normStation = plans[0].StationUuid;
         string normModel = plans[0].ModelId;
 
-        Dictionary<string, HashSet<string>> allOwnerKeysByUid = new(StringComparer.Ordinal);
+        // Revit UniqueIds belong to the document. A binding can claim the same
+        // element even if it is outside the station or model being synchronized.
+        Dictionary<string, KanizuSyncBindingEntry> outsideClaims = new(StringComparer.Ordinal);
+        Dictionary<string, HashSet<string>> ownerKeysByUid = new(StringComparer.Ordinal);
         Dictionary<string, KanizuSyncBindingEntry> bindingByKey = new(StringComparer.Ordinal);
         foreach (KanizuSyncBindingEntry binding in bindings.Bindings)
         {
             if (!string.Equals(KanizuSyncBindingStorePayload.NormalizeScopeToken(binding.StationUuid), normStation, StringComparison.OrdinalIgnoreCase)
                 || !string.Equals(KanizuSyncBindingStorePayload.NormalizeScopeToken(binding.ModelId), normModel, StringComparison.OrdinalIgnoreCase))
             {
+                foreach (string uid in binding.GetAllBoundUniqueIds())
+                {
+                    outsideClaims[uid] = binding;
+                }
+
                 continue;
             }
 
@@ -591,9 +599,9 @@ public static class ProjectedHandoverV2Planner
             bindingByKey[key] = binding;
             foreach (string uid in binding.GetAllBoundUniqueIds())
             {
-                if (!allOwnerKeysByUid.TryGetValue(uid, out HashSet<string>? owners))
+                if (!ownerKeysByUid.TryGetValue(uid, out HashSet<string>? owners))
                 {
-                    allOwnerKeysByUid[uid] = owners = new HashSet<string>(StringComparer.Ordinal);
+                    ownerKeysByUid[uid] = owners = new HashSet<string>(StringComparer.Ordinal);
                 }
 
                 owners.Add(key);
@@ -634,7 +642,7 @@ public static class ProjectedHandoverV2Planner
                             continue;
                         }
 
-                        if (!allOwnerKeysByUid.TryGetValue(dependentUid, out HashSet<string>? dependentOwners))
+                        if (!ownerKeysByUid.TryGetValue(dependentUid, out HashSet<string>? dependentOwners))
                         {
                             throw new KanizuBootstrapPreflightException(
                                 "BS-SYNC-CASCADE-UNOWNED",
@@ -682,7 +690,14 @@ public static class ProjectedHandoverV2Planner
         {
             foreach (string uid in element.PreviousUniqueIdsToDelete)
             {
-                if (allOwnerKeysByUid.TryGetValue(uid, out HashSet<string>? owners)
+                if (outsideClaims.TryGetValue(uid, out KanizuSyncBindingEntry? claim))
+                {
+                    throw new KanizuBootstrapPreflightException(
+                        "BS-SYNC-CROSS-BINDING",
+                        $"Replacing {element.Kind} '{element.SyncKey}' would delete element '{uid}' also claimed by '{claim.SyncKey}' in station '{claim.StationUuid}', model '{claim.ModelId}'.");
+                }
+
+                if (ownerKeysByUid.TryGetValue(uid, out HashSet<string>? owners)
                     && owners.Any(o => !string.Equals(o, element.SyncKey, StringComparison.Ordinal)))
                 {
                     throw new KanizuBootstrapPreflightException(

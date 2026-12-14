@@ -116,8 +116,12 @@ public sealed partial class ProjectedHandoverV2Tests
         Assert.Contains("wall:w2", ex.Message);
     }
 
-    [Fact]
-    public void ReplacingHostCannotDeleteDependentClaimedByAnotherBinding()
+    [Theory]
+    [InlineData(false, false, "wall:w2")]
+    [InlineData(true, false, "wall:w2")]
+    [InlineData(false, true, "wall:w2")]
+    [InlineData(false, true, "void:vd1")]
+    public void ReplacingHostCannotDeleteDependentClaimedByAnotherBinding(bool otherStation, bool otherModel, string claimedBy)
     {
         var (bindings, live) = ApplyInitialFullPair();
         GiveDependents("r1:wall:w1", live, "r1:void:vd1");
@@ -127,8 +131,20 @@ public sealed partial class ProjectedHandoverV2Tests
             ProjectedHandoverV2Contract.StationShellSchema, "Synthetic Station",
             SyntheticModelId, 2, SyntheticEpsg, complete: false,
             new[] { "wall" }, new[] { Element(shell, "wall:w1") });
-        bindings.FindBinding(SyntheticStationUuid, SyntheticModelId, "wall:w2")!
-            .AdditionalUniqueIds.Add("r1:void:vd1");
+        var claim = bindings.Clone().FindBinding(SyntheticStationUuid, SyntheticModelId, claimedBy)!;
+        if (otherStation)
+        {
+            claim.StationUuid = "0ca10ad0-552e-43eb-8241-102fc7c06a56";
+        }
+        if (otherModel)
+        {
+            claim.ModelId = "42990109-2dd1-4b70-9497-b70e7fdb37f3";
+        }
+        if (claimedBy != "void:vd1")
+        {
+            claim.AdditionalUniqueIds.Add("r1:void:vd1");
+        }
+        bindings.UpsertBinding(claim);
 
         // The void is unchanged until Revit's host deletion makes it a replacement.
         var ex = Assert.Throws<KanizuBootstrapPreflightException>(() => ProjectedHandoverV2Planner.PlanAll(
@@ -137,7 +153,35 @@ public sealed partial class ProjectedHandoverV2Tests
             BuildSyntheticTargetLevels(), bindings, Resolver(live)));
         Assert.Equal("BS-SYNC-CROSS-BINDING", ex.Code);
         Assert.Contains("r1:void:vd1", ex.Message);
-        Assert.Contains("wall:w2", ex.Message);
+        Assert.Contains(claimedBy, ex.Message);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ReplacingGateChecksOtherModelsOnlyForSharedIds(bool shared)
+    {
+        var (bindings, live) = ApplyInitialFullPair();
+        var gate = bindings.FindBinding(SyntheticStationUuid, SyntheticModelId, "gate:gt1")!;
+        gate.FacetHashes["geometry"] = "stale";
+        var other = bindings.Clone().FindBinding(SyntheticStationUuid, SyntheticModelId, "gate:gt1")!;
+        other.ModelId = "42990109-2dd1-4b70-9497-b70e7fdb37f3";
+        if (!shared)
+        {
+            other.RevitUniqueId = "unrelated-gate";
+        }
+        bindings.UpsertBinding(other);
+
+        if (shared)
+        {
+            var ex = Assert.Throws<KanizuBootstrapPreflightException>(() => PlanShell(ParseShell(GateOnlyShell()), bindings, live));
+            Assert.Equal("BS-SYNC-CROSS-BINDING", ex.Code);
+            Assert.Contains("r1:gate:gt1", ex.Message);
+        }
+        else
+        {
+            Assert.Equal(1, PlanShell(ParseShell(GateOnlyShell()), bindings, live).UpdateCount);
+        }
     }
 
     // -------------------------------------------------------------------------
