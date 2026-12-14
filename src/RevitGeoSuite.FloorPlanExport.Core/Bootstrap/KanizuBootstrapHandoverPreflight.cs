@@ -168,7 +168,8 @@ public static class KanizuBootstrapHandoverPreflight
             ProjectedHandoverV2Planner.PredictTransform(plan.CoordinatePlan),
             ProjectedHandoverV2Planner.PredictTargetLevels(plan.Levels, existingLevels),
             existingBindings,
-            resolveLiveElementByUniqueId);
+            resolveLiveElementByUniqueId,
+            plan.HandoverFrame);
     }
 
     /// <summary>
@@ -539,7 +540,7 @@ public static class KanizuBootstrapHandoverPreflight
                 continue;
             }
 
-            ResolveManifestLevelForV2Label(el.Level, manifest, errors, $"{el.Kind} '{el.SyncKey}'");
+            KanizuBootstrapLevel? elementLevel = ResolveManifestLevelForV2Label(el.Level, manifest, errors, $"{el.Kind} '{el.SyncKey}'");
 
             if (el is ProjectedEscalatorElement esc && !string.IsNullOrWhiteSpace(esc.UpperLevel))
             {
@@ -559,18 +560,14 @@ public static class KanizuBootstrapHandoverPreflight
             }
             else if (el is ProjectedAssemblyElement asm)
             {
-                foreach (ProjectedAssemblyFlight flight in asm.Flights.Values)
+                // F:<ordinal> endpoints must name one manifest level and agree with the flight heights above
+                // the assembly's level; an unresolved base level is already reported above.
+                if (elementLevel is not null)
                 {
-                    foreach (AssemblyFlightEndpoint endpoint in new[] { flight.From, flight.To })
-                    {
-                        if (endpoint.Kind == AssemblyEndpointKind.FloorOrdinal
-                            && endpoint.FloorOrdinal.HasValue
-                            && !manifest.Levels.Any(l => l.Ordinal == endpoint.FloorOrdinal.Value))
-                        {
-                            errors.Add(
-                                $"Assembly '{asm.SyncKey}' flight '{flight.Label}' endpoint '{endpoint.Raw}' names floor ordinal {endpoint.FloorOrdinal.Value}, which no manifest level has.");
-                        }
-                    }
+                    errors.AddRange(ProjectedHandoverV2BuildRules.CheckFloorEndpoints(
+                        asm,
+                        elementLevel.ElevationTpM,
+                        manifest.Levels.Select(l => (l.Ordinal, l.ElevationTpM)).ToList()));
                 }
 
                 foreach (ProjectedAssemblyLanding landing in asm.Landings.Values)

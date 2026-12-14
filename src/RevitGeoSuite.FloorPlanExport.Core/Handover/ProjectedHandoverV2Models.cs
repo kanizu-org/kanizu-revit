@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Newtonsoft.Json.Linq;
 
 namespace RevitGeoSuite.FloorPlanExport.Core.Handover;
@@ -77,6 +78,23 @@ public static class ProjectedHandoverV2Contract
         "shaft",
         "void",
     });
+
+    /// <summary>
+    /// Kinds the Rust exporter lists in a station-shell <c>suppressed</c> array: every shell element kind plus
+    /// <c>railing</c> (<c>is_shell_kind</c> in <c>kanizu-core/src/revit/sync/handover_v2.rs</c>).
+    /// </summary>
+    public static readonly IReadOnlyList<string> ShellSuppressedKinds = Array.AsReadOnly(ShellScopeKinds.Append("railing").ToArray());
+
+    /// <summary>
+    /// Kind prefix of a canonical sync key <c>&lt;kind&gt;:&lt;id&gt;</c> (Rust <c>SyncKey::kind</c>), or
+    /// <see langword="null"/> when the key has no prefix or an empty id.
+    /// </summary>
+    public static string? KeyKind(string? syncKey)
+    {
+        string key = syncKey ?? string.Empty;
+        int colon = key.IndexOf(':');
+        return colon > 0 && colon < key.Length - 1 ? key.Substring(0, colon) : null;
+    }
 
     public static readonly IReadOnlyList<string> ValidWallClasses = Array.AsReadOnly(new[]
     {

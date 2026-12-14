@@ -607,6 +607,23 @@ public static class KanizuBootstrapSyncCoordinator
         // Pure planning + all P0-1 / P0-3 / P0-4 guards run BEFORE staging external DXFs or starting any Revit transaction.
         KanizuBootstrapSyncPlan plan = KanizuBootstrapSyncPlanner.Plan(loaded, planOptions, existingState);
 
+        // A reanchor moves every bound element, including ones this sync does not deliver. Bindings written before
+        // frames were recorded get the frame they were placed under now, before the adopted anchor moves, so a
+        // later sync that delivers them rebuilds them.
+        if (workingV2Bindings is null && plan.HandoverFrame.ChangesFrame)
+        {
+            KanizuSyncBindingStorePayload stored = new KanizuSyncStorage().Load(docHandle).Clone();
+            if (stored.Bindings.Any(b => string.IsNullOrWhiteSpace(b.FrameRevision)))
+            {
+                workingV2Bindings = stored;
+            }
+        }
+
+        if (workingV2Bindings is not null)
+        {
+            plan.HandoverFrame.StampUnrecordedBindings(workingV2Bindings);
+        }
+
         // Finding 12 / F12: Resolve model-owned handover linkage OR validate/migrate legacy v1 sidecars read-only BEFORE
         // staging external DXFs or starting any Revit transaction (verifying UID existence, Revit element class/category,
         // DirectShape ApplicationId, and stamped Kanizu ownership metadata so corrupt mappings can never touch unrelated elements).
@@ -2301,7 +2318,8 @@ public static class KanizuBootstrapSyncCoordinator
             resolvedModelId,
             ResolveLiveProjectedHandoverTransform(doc, plan.CoordinatePlan),
             levelBindings,
-            workingV2Bindings ?? throw new InvalidOperationException("kanizu-sync working bindings were not initialized for v2 handovers."));
+            workingV2Bindings ?? throw new InvalidOperationException("kanizu-sync working bindings were not initialized for v2 handovers."),
+            plan.HandoverFrame);
         ProjectedHandoverV2Planner.EnsureNoPlanDrift(preflightV2Plans, livePlans);
 
         HashSet<string> allowed = new(

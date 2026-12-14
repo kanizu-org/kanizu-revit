@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Linq;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -59,6 +60,15 @@ public sealed class KanizuSyncBindingEntry
     /// <summary>Resolved upper <c>Level.UniqueId</c> for escalators and assemblies, or empty when none was resolved.</summary>
     [JsonProperty("upperLevelUniqueId")]
     public string UpperLevelUniqueId { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Placement frame (CRS and adopted anchor) the element was built in. Facet hashes hold projected
+    /// coordinates only, so planning compares this to detect a reanchor. Empty on bindings written before
+    /// frames were recorded, and omitted from storage while empty so those payloads stay unchanged.
+    /// </summary>
+    [JsonProperty("frameRevision", DefaultValueHandling = DefaultValueHandling.Ignore)]
+    [DefaultValue("")]
+    public string FrameRevision { get; set; } = string.Empty;
 
     [JsonProperty("additionalUniqueIds")]
     public List<string> AdditionalUniqueIds { get; set; } = new();

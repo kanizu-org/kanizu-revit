@@ -118,7 +118,8 @@ public sealed class ProjectedHandoverV2Plan
         IReadOnlyList<PlannedProjectedV2Element> elements,
         IReadOnlyList<string> suppressedKeysNotDeleted,
         IReadOnlyList<string> omittedBoundKeysPreserved,
-        IReadOnlyList<string> warnings)
+        IReadOnlyList<string> warnings,
+        string? frameRevision = null)
     {
         Document = document ?? throw new ArgumentNullException(nameof(document));
         StationUuid = stationUuid ?? string.Empty;
@@ -128,6 +129,7 @@ public sealed class ProjectedHandoverV2Plan
         SuppressedKeysNotDeleted = suppressedKeysNotDeleted ?? Array.Empty<string>();
         OmittedBoundKeysPreserved = omittedBoundKeysPreserved ?? Array.Empty<string>();
         Warnings = warnings ?? Array.Empty<string>();
+        FrameRevision = frameRevision;
     }
 
     public ProjectedHandoverV2Document Document { get; }
@@ -147,6 +149,9 @@ public sealed class ProjectedHandoverV2Plan
     public IReadOnlyList<string> OmittedBoundKeysPreserved { get; }
 
     public IReadOnlyList<string> Warnings { get; }
+
+    /// <summary>Placement frame created and updated elements are built in; bindings record it. Null when planned without a frame.</summary>
+    public string? FrameRevision { get; }
 
     public int CreateCount => Elements.Count(e => e.Action == ProjectedV2ElementAction.Create);
 
@@ -189,7 +194,8 @@ public static class ProjectedHandoverV2Planner
         IReadOnlyList<ProjectedV2TargetLevel> targetLevels,
         KanizuSyncBindingStorePayload? existingBindings,
         Func<string, LiveRevitElementDescriptor?> resolveLiveElementByUniqueId,
-        bool updateExistingOnChange = true)
+        bool updateExistingOnChange = true,
+        HandoverFrameRevision? frame = null)
     {
         if (document is null)
         {
@@ -203,7 +209,8 @@ public static class ProjectedHandoverV2Planner
             transform,
             targetLevels,
             existingBindings,
-            resolveLiveElementByUniqueId)[0];
+            resolveLiveElementByUniqueId,
+            frame)[0];
     }
 
     /// <summary>
@@ -215,6 +222,7 @@ public static class ProjectedHandoverV2Planner
     ///   <item>A cascaded dependent bound to a key this sync does not deliver (incomplete scope, suppression) fails preflight.</item>
     ///   <item>A cascaded dependent that no binding owns fails preflight.</item>
     /// </list>
+    /// With a <paramref name="frame"/>, an element whose binding was placed under another frame is rebuilt.
     /// </summary>
     public static IReadOnlyList<ProjectedHandoverV2Plan> PlanAll(
         IReadOnlyList<(ProjectedHandoverV2Document Document, bool UpdateExistingOnChange)> documents,
@@ -223,7 +231,8 @@ public static class ProjectedHandoverV2Planner
         ProjectedHandoverTransform transform,
         IReadOnlyList<ProjectedV2TargetLevel> targetLevels,
         KanizuSyncBindingStorePayload? existingBindings,
-        Func<string, LiveRevitElementDescriptor?> resolveLiveElementByUniqueId)
+        Func<string, LiveRevitElementDescriptor?> resolveLiveElementByUniqueId,
+        HandoverFrameRevision? frame = null)
     {
         if (documents is null || documents.Count == 0)
         {
@@ -247,7 +256,8 @@ public static class ProjectedHandoverV2Planner
                 targetLevels,
                 bindings,
                 resolveLiveElementByUniqueId,
-                updateExistingOnChange));
+                updateExistingOnChange,
+                frame));
         }
 
         return ApplyDeletionCascade(plans, bindings, resolveLiveElementByUniqueId);
@@ -261,7 +271,8 @@ public static class ProjectedHandoverV2Planner
         IReadOnlyList<ProjectedV2TargetLevel> targetLevels,
         KanizuSyncBindingStorePayload bindings,
         Func<string, LiveRevitElementDescriptor?> resolveLiveElementByUniqueId,
-        bool updateExistingOnChange)
+        bool updateExistingOnChange,
+        HandoverFrameRevision? frame)
     {
         if (transform is null)
         {
@@ -356,9 +367,11 @@ public static class ProjectedHandoverV2Planner
                     existing,
                     targetLevel,
                     upperLevel,
+                    document.Schema,
                     expectedOwnerApp,
                     resolveLiveElementByUniqueId,
-                    updateExistingOnChange);
+                    updateExistingOnChange,
+                    frame);
 
             // Hosted opening whose host wall is being recreated/updated must also be recreated to stay hosted.
             if (element is ProjectedOpeningElement opening
@@ -439,7 +452,8 @@ public static class ProjectedHandoverV2Planner
             Array.AsReadOnly(planned.ToArray()),
             Array.AsReadOnly(suppressedNotDeleted.ToArray()),
             Array.AsReadOnly(omittedPreserved.ToArray()),
-            Array.AsReadOnly(warnings.ToArray()));
+            Array.AsReadOnly(warnings.ToArray()),
+            frame?.Current);
     }
 
     /// <summary>
@@ -564,6 +578,7 @@ public static class ProjectedHandoverV2Planner
         string normModel = plans[0].ModelId;
 
         Dictionary<string, string> ownerKeyByUid = new(StringComparer.Ordinal);
+        Dictionary<string, HashSet<string>> allOwnerKeysByUid = new(StringComparer.Ordinal);
         Dictionary<string, KanizuSyncBindingEntry> bindingByKey = new(StringComparer.Ordinal);
         foreach (KanizuSyncBindingEntry binding in bindings.Bindings)
         {
@@ -578,6 +593,28 @@ public static class ProjectedHandoverV2Planner
             foreach (string uid in binding.GetAllBoundUniqueIds())
             {
                 ownerKeyByUid[uid] = key;
+                if (!allOwnerKeysByUid.TryGetValue(uid, out HashSet<string>? owners))
+                {
+                    allOwnerKeysByUid[uid] = owners = new HashSet<string>(StringComparer.Ordinal);
+                }
+
+                owners.Add(key);
+            }
+        }
+
+        // An element replaces only what its own binding owns. A UniqueId another binding also claims (a stale or
+        // cross-kind mapping) belongs to an element this key does not deliver.
+        foreach (PlannedProjectedV2Element element in plans.SelectMany(p => p.Elements))
+        {
+            foreach (string uid in element.PreviousUniqueIdsToDelete)
+            {
+                if (allOwnerKeysByUid.TryGetValue(uid, out HashSet<string>? owners)
+                    && owners.Any(o => !string.Equals(o, element.SyncKey, StringComparison.Ordinal)))
+                {
+                    throw new KanizuBootstrapPreflightException(
+                        "BS-SYNC-CROSS-BINDING",
+                        $"Replacing {element.Kind} '{element.SyncKey}' would delete element '{uid}', which is also bound to '{string.Join("', '", owners.Where(o => !string.Equals(o, element.SyncKey, StringComparison.Ordinal)).OrderBy(o => o, StringComparer.Ordinal))}'.");
+                }
             }
         }
 
@@ -658,7 +695,8 @@ public static class ProjectedHandoverV2Planner
                 Array.AsReadOnly(elements[p].ToArray()),
                 plan.SuppressedKeysNotDeleted,
                 plan.OmittedBoundKeysPreserved,
-                plan.Warnings))
+                plan.Warnings,
+                plan.FrameRevision))
             .ToList();
     }
 
@@ -737,13 +775,29 @@ public static class ProjectedHandoverV2Planner
         KanizuSyncBindingEntry? existing,
         ProjectedV2TargetLevel targetLevel,
         ProjectedV2TargetLevel? upperLevel,
+        string schema,
         string expectedOwnerApp,
         Func<string, LiveRevitElementDescriptor?> resolveLiveElementByUniqueId,
-        bool updateExistingOnChange)
+        bool updateExistingOnChange,
+        HandoverFrameRevision? frame)
     {
         if (existing is null)
         {
             return (ProjectedV2ElementAction.Create, null, Array.Empty<string>(), Array.AsReadOnly(element.Sync.Hashes.Keys.ToArray()));
+        }
+
+        // A binding written for another kind or schema owns another element, even when an old mapping left its
+        // kind unrecorded (then the key prefix names it). Replacing it would delete that element.
+        string boundKind = string.IsNullOrWhiteSpace(existing.Kind)
+            ? ProjectedHandoverV2Contract.KeyKind(existing.SyncKey) ?? string.Empty
+            : existing.Kind.Trim();
+        string boundSchema = (existing.Schema ?? string.Empty).Trim();
+        if (!string.Equals(boundKind, element.Kind, StringComparison.Ordinal)
+            || (boundSchema.Length > 0 && !string.Equals(boundSchema, schema, StringComparison.Ordinal)))
+        {
+            throw new KanizuBootstrapPreflightException(
+                "BS-SYNC-KIND-MISMATCH",
+                $"Refusing to reuse or modify {element.Kind} '{element.SyncKey}': its binding belongs to {(boundKind.Length == 0 ? "an unknown kind" : boundKind)} in schema '{(boundSchema.Length == 0 ? "(unrecorded)" : boundSchema)}'.");
         }
 
         // Every bound UniqueId, including assembly runs, landings, and railings, must still exist and carry
@@ -794,6 +848,11 @@ public static class ProjectedHandoverV2Planner
 
         List<string> changedFacets = ComputeChangedFacets(existing, element.Sync.Hashes);
         AppendLevelIdentityChanges(changedFacets, existing, targetLevel, upperLevel);
+        if (frame is not null && !string.Equals(frame.RevisionOf(existing), frame.Current, StringComparison.Ordinal))
+        {
+            changedFacets.Add("frame");
+        }
+
         if (changedFacets.Count == 0)
         {
             return (ProjectedV2ElementAction.SkipExisting, liveUids[0], Array.Empty<string>(), Array.Empty<string>());
@@ -1011,37 +1070,49 @@ public static class ProjectedHandoverV2Planner
         IReadOnlyList<ProjectedV2TargetLevel> targetLevels)
     {
         ProjectedAssemblyElement assembly = (ProjectedAssemblyElement)assemblyElement;
+        List<ProjectedV2TargetLevel> ordinalLevels = targetLevels.Where(l => l.GisOrdinal.HasValue).ToList();
+        IReadOnlyList<string> endpointErrors = ProjectedHandoverV2BuildRules.CheckFloorEndpoints(
+            assembly,
+            baseLevel.ProjectElevationMeters,
+            ordinalLevels.Select(l => (l.GisOrdinal!.Value, l.ProjectElevationMeters)).ToList());
+        if (endpointErrors.Count > 0)
+        {
+            throw new KanizuBootstrapPreflightException(
+                "BS-HO-ASSEMBLY-LEVEL-UNRESOLVED",
+                string.Join(" ", endpointErrors));
+        }
+
         double maxH = double.NegativeInfinity;
-        int? maxFloorOrdinal = null;
+        (int Ordinal, double Height)? topFloorEndpoint = null;
         foreach (ProjectedAssemblyFlight flight in assembly.Flights.Values)
         {
             maxH = Math.Max(maxH, Math.Max(flight.Start.HeightAboveLevelMeters, flight.End.HeightAboveLevelMeters));
-            foreach (AssemblyFlightEndpoint endpoint in new[] { flight.From, flight.To })
+            foreach ((AssemblyFlightEndpoint endpoint, double height) in new[]
+            {
+                (flight.From, flight.Start.HeightAboveLevelMeters),
+                (flight.To, flight.End.HeightAboveLevelMeters),
+            })
             {
                 if (endpoint.Kind == AssemblyEndpointKind.FloorOrdinal && endpoint.FloorOrdinal.HasValue
-                    && (!maxFloorOrdinal.HasValue || endpoint.FloorOrdinal.Value > maxFloorOrdinal.Value))
+                    && (!topFloorEndpoint.HasValue || height > topFloorEndpoint.Value.Height))
                 {
-                    maxFloorOrdinal = endpoint.FloorOrdinal.Value;
+                    topFloorEndpoint = (endpoint.FloorOrdinal.Value, height);
                 }
             }
         }
 
-        // A floor endpoint above the base level names the top level exactly; never fall back to a nearby level.
-        if (maxFloorOrdinal.HasValue && (!baseLevel.GisOrdinal.HasValue || maxFloorOrdinal.Value != baseLevel.GisOrdinal.Value))
+        // The highest floor endpoint names the top level; its height was checked against that level above.
+        if (topFloorEndpoint.HasValue)
         {
-            List<ProjectedV2TargetLevel> byOrd = targetLevels
-                .Where(l => l.GisOrdinal.HasValue && l.GisOrdinal.Value == maxFloorOrdinal.Value && l.ElementId != baseLevel.ElementId)
-                .ToList();
-            if (byOrd.Count == 1)
+            ProjectedV2TargetLevel top = ordinalLevels.Single(l => l.GisOrdinal!.Value == topFloorEndpoint.Value.Ordinal);
+            if (top.ElementId != baseLevel.ElementId
+                && Math.Abs(top.ProjectElevationMeters - baseLevel.ProjectElevationMeters) > ProjectedHandoverV2BuildRules.AssemblyFloorEndpointToleranceMeters)
             {
-                return byOrd[0];
+                return top;
             }
-
-            throw new KanizuBootstrapPreflightException(
-                "BS-HO-ASSEMBLY-LEVEL-UNRESOLVED",
-                $"Assembly '{assembly.SyncKey}' endpoint F:{maxFloorOrdinal.Value.ToString(CultureInfo.InvariantCulture)} matched {byOrd.Count} Revit level(s) by GIS ordinal; exactly one is required.");
         }
 
+        // No floor endpoint leaves the base floor: a deck or landing top may still sit on a level.
         if (!double.IsInfinity(maxH) && maxH > 0.05d)
         {
             double targetZFeet = baseLevel.ProjectElevationFeet + (maxH * ProjectedHandoverTransform.MetersToFeet);

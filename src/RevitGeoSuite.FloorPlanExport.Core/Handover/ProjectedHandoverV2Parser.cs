@@ -32,6 +32,7 @@ public static class ProjectedHandoverV2Parser
 
     private static readonly HashSet<string> ShellKindSet = new(ProjectedHandoverV2Contract.ShellScopeKinds, StringComparer.Ordinal);
     private static readonly HashSet<string> VerticalKindSet = new(ProjectedHandoverV2Contract.VerticalScopeKinds, StringComparer.Ordinal);
+    private static readonly HashSet<string> ShellSuppressedKindSet = new(ProjectedHandoverV2Contract.ShellSuppressedKinds, StringComparer.Ordinal);
     private static readonly HashSet<string> ValidWallClassSet = new(ProjectedHandoverV2Contract.ValidWallClasses, StringComparer.Ordinal);
     private static readonly HashSet<string> ValidDoorKindSet = new(ProjectedHandoverV2Contract.ValidDoorKinds, StringComparer.Ordinal);
     private static readonly HashSet<string> ValidDirectionSet = new(ProjectedHandoverV2Contract.ValidFlightDirections, StringComparer.Ordinal);
@@ -208,7 +209,10 @@ public static class ProjectedHandoverV2Parser
         HashSet<string> declaredScopeKinds = new(scope.Kinds, StringComparer.Ordinal);
 
         ProjectedHandoverFrame frame = ParseFrame(root, sourcePath);
-        IReadOnlyList<string> suppressed = ParseSuppressed(root, sourcePath);
+        IReadOnlyList<string> suppressed = ParseSuppressed(
+            root,
+            allowedKindsForSchema == ShellKindSet ? ShellSuppressedKindSet : VerticalKindSet,
+            sourcePath);
 
         JArray elementsArray = RequireArray(root, "elements", "V2-ELEMENTS", sourcePath);
         List<ProjectedHandoverElement> elements = new(elementsArray.Count);
@@ -394,7 +398,7 @@ public static class ProjectedHandoverV2Parser
         return new ProjectedHandoverFrame(kind, epsg, quantumM, eqTolM, heightBasis, revitFrame);
     }
 
-    private static IReadOnlyList<string> ParseSuppressed(JObject root, string? sourcePath)
+    private static IReadOnlyList<string> ParseSuppressed(JObject root, HashSet<string> allowedKinds, string? sourcePath)
     {
         JArray arr = RequireArray(root, "suppressed", "V2-SUPPRESSED", sourcePath);
         List<string> suppressed = new(arr.Count);
@@ -404,6 +408,14 @@ public static class ProjectedHandoverV2Parser
             string key = RequireNonEmptyStringToken(arr[i], $"suppressed[{i}]", "V2-SUPPRESSED", sourcePath);
             RequireCanonicalToken(key, $"suppressed[{i}]", "V2-SUPPRESSED", sourcePath);
             RejectReservedSeparator(key, $"suppressed[{i}]", sourcePath);
+            string? keyKind = ProjectedHandoverV2Contract.KeyKind(key);
+            if (keyKind is null || !allowedKinds.Contains(keyKind))
+            {
+                throw new ProjectedHandoverV2ValidationException(
+                    "V2-SUPPRESSED",
+                    $"Handover '{DescribePath(sourcePath)}' suppressed key '{key}' must be '<kind>:<id>' with a kind this schema owns ({string.Join(", ", allowedKinds.OrderBy(k => k, StringComparer.Ordinal))}).");
+            }
+
             if (!seen.Add(key))
             {
                 throw new ProjectedHandoverV2ValidationException(
@@ -482,6 +494,15 @@ public static class ProjectedHandoverV2Parser
         string key = RequireNonEmptyString(syncObj, "key", "V2-SYNC-KEY", sourcePath, $"{ctx}.sync");
         RequireCanonicalToken(key, $"{ctx}.sync.key", "V2-SYNC-KEY", sourcePath);
         RejectReservedSeparator(key, $"{ctx}.sync.key", sourcePath);
+
+        // Rust keys are `<kind>:<id>` (SyncKey::new). A key minted for another kind names another element's
+        // binding, so planning it would replace that element.
+        if (!string.Equals(ProjectedHandoverV2Contract.KeyKind(key), kind, StringComparison.Ordinal))
+        {
+            throw new ProjectedHandoverV2ValidationException(
+                "V2-SYNC-KEY",
+                $"Handover '{DescribePath(sourcePath)}' {kind} element '{diagnosticId}' has sync.key '{key}'; a {kind} key must be '{kind}:<id>'.");
+        }
 
         if (!seenSyncKeys.Add(key))
         {

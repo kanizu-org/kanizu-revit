@@ -49,6 +49,86 @@ public sealed class AssemblyRailPath
 /// </summary>
 public static class ProjectedHandoverV2BuildRules
 {
+    /// <summary>
+    /// How far a cross-floor <c>F:&lt;ordinal&gt;</c> endpoint may sit from that floor's elevation. The Rust
+    /// producer measures flight heights from the base floor's <c>z</c>, which levels share, so a correct endpoint
+    /// matches to rounding.
+    /// </summary>
+    public const double AssemblyFloorEndpointToleranceMeters = 0.15d;
+
+    /// <summary>
+    /// Checks every <c>F:&lt;ordinal&gt;</c> endpoint of <paramref name="assembly"/> against its flight geometry
+    /// and returns one message per inconsistent endpoint.
+    /// <list type="bullet">
+    ///   <item>The ordinal must name exactly one floor in <paramref name="floors"/>.</item>
+    ///   <item>No other floor may be nearer the endpoint's height than the floor it names.</item>
+    ///   <item>An endpoint on another floor must sit at that floor's elevation. An endpoint on the base floor
+    ///   may sit above it: the producer writes same-floor steps as <c>F:&lt;base&gt;</c> at both ends.</item>
+    /// </list>
+    /// </summary>
+    /// <param name="baseElevationMeters">Elevation of the assembly's base level, in the same datum as <paramref name="floors"/>.</param>
+    /// <param name="floors">Every floor an endpoint can name: GIS ordinal and elevation in metres.</param>
+    public static IReadOnlyList<string> CheckFloorEndpoints(
+        ProjectedAssemblyElement assembly,
+        double baseElevationMeters,
+        IReadOnlyList<(int Ordinal, double ElevationMeters)> floors)
+    {
+        if (assembly is null)
+        {
+            throw new ArgumentNullException(nameof(assembly));
+        }
+
+        if (floors is null)
+        {
+            throw new ArgumentNullException(nameof(floors));
+        }
+
+        List<string> errors = new();
+        foreach (ProjectedAssemblyFlight flight in assembly.Flights.Values)
+        {
+            foreach ((AssemblyFlightEndpoint endpoint, double heightMeters) in new[]
+            {
+                (flight.From, flight.Start.HeightAboveLevelMeters),
+                (flight.To, flight.End.HeightAboveLevelMeters),
+            })
+            {
+                if (endpoint.Kind != AssemblyEndpointKind.FloorOrdinal || !endpoint.FloorOrdinal.HasValue)
+                {
+                    continue;
+                }
+
+                int ordinal = endpoint.FloorOrdinal.Value;
+                string where = $"Assembly '{assembly.SyncKey}' flight '{flight.Label}' endpoint '{endpoint.Raw}'";
+                List<(int Ordinal, double ElevationMeters)> named = floors.Where(f => f.Ordinal == ordinal).ToList();
+                if (named.Count != 1)
+                {
+                    errors.Add($"{where} names floor ordinal {ordinal}, which matches {named.Count} levels; exactly one is required.");
+                    continue;
+                }
+
+                double endpointElevation = baseElevationMeters + heightMeters;
+                double offFloor = Math.Abs(named[0].ElevationMeters - endpointElevation);
+                (int Ordinal, double ElevationMeters)? nearer = floors
+                    .Where(f => f.Ordinal != ordinal && Math.Abs(f.ElevationMeters - endpointElevation) < offFloor)
+                    .OrderBy(f => Math.Abs(f.ElevationMeters - endpointElevation))
+                    .Cast<(int Ordinal, double ElevationMeters)?>()
+                    .FirstOrDefault();
+                bool baseFloor = Math.Abs(named[0].ElevationMeters - baseElevationMeters) <= AssemblyFloorEndpointToleranceMeters;
+                if (nearer.HasValue || (!baseFloor && offFloor > AssemblyFloorEndpointToleranceMeters))
+                {
+                    errors.Add(
+                        $"{where} sits {Format(heightMeters)} m above the base level, at elevation {Format(endpointElevation)} m, "
+                        + $"but floor {ordinal} is at {Format(named[0].ElevationMeters)} m"
+                        + (nearer.HasValue ? $" and floor {nearer.Value.Ordinal} at {Format(nearer.Value.ElevationMeters)} m is nearer." : "."));
+                }
+            }
+        }
+
+        return errors;
+    }
+
+    private static string Format(double meters) => meters.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
+
     /// <summary>The sides a flight's <c>rails</c> entry turns on, left first.</summary>
     public static IReadOnlyList<AssemblyRailSide> EnabledRailSides(ProjectedAssemblyFlight flight)
     {

@@ -85,7 +85,8 @@ internal static class KanizuHandoverV2Executor
         string resolvedModelId,
         ProjectedHandoverTransform transform,
         IReadOnlyList<PersistedBootstrapLevelBinding> manifestLevelBindings,
-        KanizuSyncBindingStorePayload workingBindings)
+        KanizuSyncBindingStorePayload workingBindings,
+        HandoverFrameRevision frame)
     {
         return ProjectedHandoverV2Planner.PlanAll(
             documents,
@@ -94,7 +95,8 @@ internal static class KanizuHandoverV2Executor
             transform,
             ReadTargetLevels(doc, manifestLevelBindings),
             workingBindings,
-            CreateLiveResolver(doc));
+            CreateLiveResolver(doc),
+            frame);
     }
 
     /// <param name="allowedDeletionUniqueIds">
@@ -451,6 +453,7 @@ internal static class KanizuHandoverV2Executor
                         LevelUniqueId = item.TargetLevel.UniqueId,
                         FacetHashes = CloneStringDictionary(item.Source.Sync.Hashes),
                         BuildMode = "Opening",
+                        FrameRevision = plan.FrameRevision ?? string.Empty,
                         LastSeq = plan.Document.Seq,
                     });
 
@@ -1843,6 +1846,7 @@ internal static class KanizuHandoverV2Executor
                 LevelUniqueId = item.TargetLevel.UniqueId,
                 FacetHashes = CloneStringDictionary(item.Source.Sync.Hashes),
                 BuildMode = "RevitLevelSteward",
+                FrameRevision = plan.FrameRevision ?? string.Empty,
                 LastSeq = plan.Document.Seq,
             });
             linkedUidsByKey[item.SyncKey] = Array.AsReadOnly(new[] { item.TargetLevel.UniqueId });
@@ -1896,6 +1900,7 @@ internal static class KanizuHandoverV2Executor
             Children = children ?? new Dictionary<string, KanizuSyncChildBinding>(StringComparer.Ordinal),
             FacetHashes = CloneStringDictionary(item.Source.Sync.Hashes),
             BuildMode = buildMode,
+            FrameRevision = plan.FrameRevision ?? string.Empty,
             LastSeq = plan.Document.Seq,
         };
         workingBindings.UpsertBinding(entry);
