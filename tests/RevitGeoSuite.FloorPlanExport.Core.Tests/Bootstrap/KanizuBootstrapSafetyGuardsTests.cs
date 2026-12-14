@@ -2602,7 +2602,7 @@ public sealed class KanizuBootstrapSafetyGuardsTests : IDisposable
         Assert.Empty(partial.Openings);
         Assert.False(committed);
         Assert.True(rolledBack);
-        Assert.Contains(partial.Errors, e => e.Contains("Floor 502", StringComparison.Ordinal));
+        Assert.Contains(partial.Errors, e => e.IndexOf("Floor 502", StringComparison.Ordinal) >= 0);
         Assert.Contains("1 of 2", partial.Errors[0], StringComparison.Ordinal);
 
         // A created opening that cannot be found again also fails the whole void.
