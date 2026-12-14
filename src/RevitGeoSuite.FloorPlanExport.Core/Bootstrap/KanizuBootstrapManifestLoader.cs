@@ -18,6 +18,84 @@ public static class KanizuBootstrapManifestLoader
 {
     private static readonly char[] PathSeparators = { '/', '\\' };
     private static readonly char[] ExtraWindowsInvalidFileNameChars = { '<', '>', ':', '"', '/', '\\', '|', '?', '*' };
+    private static readonly CrsRegistry SupportedCrsRegistry = new();
+
+    /// <summary>
+    /// Validates <paramref name="epsgCode"/> against the supported metric projected CRS registry
+    /// (<see cref="CrsRegistry"/>), rejecting geographic (e.g. 4326/6668), unknown, or non-metric CRS codes.
+    /// </summary>
+    public static bool TryResolveSupportedMetricProjectedCrs(
+        int epsgCode,
+        out CrsDefinition? definition,
+        out string? errorMessage)
+    {
+        definition = null;
+        errorMessage = null;
+
+        if (epsgCode <= 0)
+        {
+            errorMessage = $"crs.projectEpsg must be a supported metric projected EPSG code (found {epsgCode}).";
+            return false;
+        }
+
+        if (!SupportedCrsRegistry.TryGetByEpsgCode(epsgCode, out CrsDefinition? candidate) || candidate is null)
+        {
+            errorMessage =
+                $"crs.projectEpsg EPSG:{epsgCode} is not a supported metric projected CRS in CrsRegistry " +
+                $"(geographic CRSs such as EPSG:4326/6668 and unknown codes are rejected; supported: {FormatSupportedEpsgSummary()}).";
+            return false;
+        }
+
+        string unitName = (candidate.UnitName ?? string.Empty).Trim();
+        bool isMetric = string.Equals(unitName, "metre", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(unitName, "meter", StringComparison.OrdinalIgnoreCase);
+        bool isProjected = !string.IsNullOrWhiteSpace(candidate.ProjectionMethod);
+
+        if (!isMetric || !isProjected)
+        {
+            errorMessage =
+                $"crs.projectEpsg EPSG:{epsgCode} ('{candidate.Name}') is not a metric projected CRS " +
+                $"(unit='{unitName}', projection='{candidate.ProjectionMethod}').";
+            return false;
+        }
+
+        definition = candidate;
+        return true;
+    }
+
+    /// <summary>
+    /// Resolves <paramref name="epsgCode"/> from <see cref="CrsRegistry"/> or throws
+    /// <see cref="KanizuBootstrapPreflightException"/> (<c>BS-CRS-UNSUPPORTED</c>) if unsupported, geographic, or non-metric.
+    /// </summary>
+    public static CrsDefinition ResolveSupportedMetricProjectedCrs(int epsgCode)
+    {
+        if (!TryResolveSupportedMetricProjectedCrs(epsgCode, out CrsDefinition? definition, out string? error)
+            || definition is null)
+        {
+            throw new KanizuBootstrapPreflightException(
+                "BS-CRS-UNSUPPORTED",
+                error ?? $"EPSG:{epsgCode} is not a supported metric projected CRS.");
+        }
+
+        return definition;
+    }
+
+    private static string FormatSupportedEpsgSummary()
+    {
+        int[] codes = SupportedCrsRegistry
+            .GetAvailableDefinitions()
+            .Select(d => d.EpsgCode)
+            .OrderBy(c => c)
+            .ToArray();
+        if (codes.Length == 0)
+        {
+            return "none";
+        }
+
+        return codes.Length == 1
+            ? $"EPSG:{codes[0]}"
+            : $"EPSG:{codes[0]}-{codes[codes.Length - 1]} ({codes.Length} Japan Plane Rectangular zones)";
+    }
 
     /// <summary>Loads and validates a <c>kanizu-bootstrap.json</c> file from disk.</summary>
     public static LoadedKanizuBootstrap Load(string manifestPath)
@@ -70,7 +148,12 @@ public static class KanizuBootstrapManifestLoader
         JObject root;
         try
         {
-            root = JObject.Parse(json);
+            root = JObject.Parse(
+                json,
+                new JsonLoadSettings
+                {
+                    DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error,
+                });
         }
         catch (JsonException ex)
         {
@@ -154,27 +237,26 @@ public static class KanizuBootstrapManifestLoader
         ResolvedBootstrapFile? verticalCirculation = null;
         if (manifest.Handover is not null)
         {
-            if (!string.IsNullOrWhiteSpace(manifest.Handover.StationShellPath))
-            {
-                stationShell = TryResolveOptionalPath(
-                    normalizedBaseDir,
-                    manifest.Handover.StationShellPath!,
-                    "handover.stationShellPath",
-                    checkFilesExist,
-                    errors,
-                    warnings);
-            }
+            JObject? handoverObj = root["handover"] as JObject;
+            stationShell = ResolveDeclaredHandoverPath(
+                handoverObj,
+                "stationShellPath",
+                "handover.stationShellPath",
+                manifest.Handover.StationShellPath,
+                normalizedBaseDir,
+                checkFilesExist,
+                errors,
+                warnings);
 
-            if (!string.IsNullOrWhiteSpace(manifest.Handover.VerticalCirculationPath))
-            {
-                verticalCirculation = TryResolveOptionalPath(
-                    normalizedBaseDir,
-                    manifest.Handover.VerticalCirculationPath!,
-                    "handover.verticalCirculationPath",
-                    checkFilesExist,
-                    errors,
-                    warnings);
-            }
+            verticalCirculation = ResolveDeclaredHandoverPath(
+                handoverObj,
+                "verticalCirculationPath",
+                "handover.verticalCirculationPath",
+                manifest.Handover.VerticalCirculationPath,
+                normalizedBaseDir,
+                checkFilesExist,
+                errors,
+                warnings);
         }
 
         if (errors.Count > 0)
@@ -296,6 +378,48 @@ public static class KanizuBootstrapManifestLoader
         {
             errors.Add("stationName is required.");
         }
+
+        JToken? stationUuidToken = root["stationUuid"];
+        if (stationUuidToken is not null && stationUuidToken.Type != JTokenType.Null)
+        {
+            if (stationUuidToken.Type != JTokenType.String)
+            {
+                errors.Add("stationUuid must be a lowercase hyphenated UUID string.");
+            }
+            else
+            {
+                string trimmedUuid = (manifest.StationUuid ?? string.Empty).Trim();
+                if (trimmedUuid.Length == 0
+                    || !Guid.TryParseExact(trimmedUuid, "D", out Guid parsedUuid)
+                    || !string.Equals(trimmedUuid, parsedUuid.ToString("D").ToLowerInvariant(), StringComparison.Ordinal))
+                {
+                    errors.Add($"stationUuid ('{manifest.StationUuid}') must be a lowercase hyphenated UUID.");
+                }
+                else
+                {
+                    manifest.StationUuid = trimmedUuid;
+                }
+            }
+        }
+
+        JToken? modelIdToken = root["modelId"];
+        if (modelIdToken is not null && modelIdToken.Type != JTokenType.Null && modelIdToken.Type != JTokenType.String)
+        {
+            errors.Add("modelId must be a string (or empty string when unbound).");
+        }
+        else if (manifest.ModelId is not null)
+        {
+            manifest.ModelId = manifest.ModelId.Trim();
+        }
+
+        JToken? anchorRevisionToken = root["anchorRevision"];
+        if (anchorRevisionToken is not null && anchorRevisionToken.Type != JTokenType.Null)
+        {
+            if (anchorRevisionToken.Type != JTokenType.Integer || !manifest.AnchorRevision.HasValue || manifest.AnchorRevision.Value < 1)
+            {
+                errors.Add($"anchorRevision must be a positive integer (>= 1) when specified (found '{anchorRevisionToken}').");
+            }
+        }
     }
 
     private static void ValidateCrs(KanizuBootstrapCrs? crs, List<string> errors)
@@ -306,21 +430,27 @@ public static class KanizuBootstrapManifestLoader
             return;
         }
 
-        if (crs.ProjectEpsg <= 0 || crs.ProjectEpsg > 999999)
+        if (!TryResolveSupportedMetricProjectedCrs(crs.ProjectEpsg, out _, out string? crsError)
+            && !string.IsNullOrWhiteSpace(crsError))
         {
-            errors.Add($"crs.projectEpsg must be a positive EPSG code (found {crs.ProjectEpsg}).");
+            errors.Add(crsError!);
         }
 
-        if (crs.VerticalDatumEpsg.HasValue && (crs.VerticalDatumEpsg.Value <= 0 || crs.VerticalDatumEpsg.Value > 999999))
-        {
-            errors.Add($"crs.verticalDatumEpsg must be a positive EPSG code (found {crs.VerticalDatumEpsg.Value}).");
-        }
-
-        if (!string.IsNullOrWhiteSpace(crs.NorthReference)
-            && !NorthReferenceExtensions.TryParse(crs.NorthReference, out _))
+        if (crs.VerticalDatumEpsg.HasValue && !JapanVerticalDatums.IsKnownJapaneseVerticalDatum(crs.VerticalDatumEpsg.Value))
         {
             errors.Add(
-                $"crs.northReference '{crs.NorthReference}' is not supported (expected 'gridNorth' or 'trueNorth').");
+                $"crs.verticalDatumEpsg must be {JapanVerticalDatums.Jgd2011Epsg} or {JapanVerticalDatums.Jgd2024Epsg} when specified (found {crs.VerticalDatumEpsg.Value}).");
+        }
+
+        if (!string.IsNullOrWhiteSpace(crs.NorthReference))
+        {
+            string trimmedNorth = crs.NorthReference!.Trim();
+            if (!string.Equals(trimmedNorth, NorthReferenceExtensions.GridNorthContractValue, StringComparison.Ordinal)
+                && !string.Equals(trimmedNorth, NorthReferenceExtensions.TrueNorthContractValue, StringComparison.Ordinal))
+            {
+                errors.Add(
+                    $"crs.northReference '{crs.NorthReference}' is not supported (expected '{NorthReferenceExtensions.GridNorthContractValue}' or '{NorthReferenceExtensions.TrueNorthContractValue}').");
+            }
         }
 
         if (crs.CombinedScaleFactor.HasValue
@@ -390,6 +520,7 @@ public static class KanizuBootstrapManifestLoader
 
         HashSet<string> seenIds = new(StringComparer.OrdinalIgnoreCase);
         HashSet<string> seenNames = new(StringComparer.OrdinalIgnoreCase);
+        HashSet<string> seenHandoverLabels = new(StringComparer.OrdinalIgnoreCase);
 
         for (int index = 0; index < levels.Count; index++)
         {
@@ -431,7 +562,65 @@ public static class KanizuBootstrapManifestLoader
             {
                 errors.Add($"levels[{index}].floorHeightM must be a finite positive number when specified.");
             }
+
+            if (level.HandoverLabels is not null)
+            {
+                for (int labelIndex = 0; labelIndex < level.HandoverLabels.Count; labelIndex++)
+                {
+                    string rawLabel = level.HandoverLabels[labelIndex] ?? string.Empty;
+                    string trimmedLabel = rawLabel.Trim();
+                    if (trimmedLabel.Length == 0)
+                    {
+                        errors.Add($"levels[{index}].handoverLabels[{labelIndex}] cannot be blank.");
+                    }
+                    else if (!seenHandoverLabels.Add(trimmedLabel))
+                    {
+                        errors.Add($"Duplicate handoverLabel '{trimmedLabel}' across levels[] creates ambiguous label-to-level resolution.");
+                    }
+                    else
+                    {
+                        level.HandoverLabels[labelIndex] = trimmedLabel;
+                    }
+                }
+            }
         }
+    }
+
+    private static ResolvedBootstrapFile? ResolveDeclaredHandoverPath(
+        JObject? handoverObj,
+        string propertyName,
+        string fieldName,
+        string? rawValue,
+        string bootstrapDirectory,
+        bool checkFilesExist,
+        List<string> errors,
+        List<string> warnings)
+    {
+        JToken? token = handoverObj?[propertyName];
+        if (token is null || token.Type == JTokenType.Null)
+        {
+            return null;
+        }
+
+        if (token.Type != JTokenType.String)
+        {
+            errors.Add($"{fieldName} must be a string relative path when declared.");
+            return null;
+        }
+
+        if (string.IsNullOrWhiteSpace(rawValue))
+        {
+            warnings.Add($"Declared handover '{fieldName}' is blank.");
+            return ResolvedBootstrapFile.DeclaredBlank();
+        }
+
+        return TryResolveOptionalPath(
+            bootstrapDirectory,
+            rawValue!,
+            fieldName,
+            checkFilesExist,
+            errors,
+            warnings);
     }
 
     private static ResolvedBootstrapFile? TryResolveOptionalPath(

@@ -1001,7 +1001,7 @@ public static class NewKanizuProjectPlanner
         HashSet<string> seenNames = new(StringComparer.OrdinalIgnoreCase);
         HashSet<string> seenShortNames = new(StringComparer.OrdinalIgnoreCase);
         HashSet<int> seenOrdinals = new();
-        List<(string Name, string ShortName, int Ordinal, double ElevationMeters)> validEntries = new();
+        List<(string Name, string ShortName, int Ordinal, double ElevationMeters, string? DesiredLevelId)> validEntries = new();
 
         for (int index = 0; index < rawLevels.Count; index++)
         {
@@ -1123,13 +1123,14 @@ public static class NewKanizuProjectPlanner
 
             if (rowOk)
             {
-                validEntries.Add((name, shortName, spec.Ordinal!.Value, spec.ElevationMeters));
+                string? desiredLevelId = string.IsNullOrWhiteSpace(spec.DesiredLevelId) ? null : spec.DesiredLevelId!.Trim();
+                validEntries.Add((name, shortName, spec.Ordinal!.Value, spec.ElevationMeters, desiredLevelId));
             }
         }
 
         // Sort ascending by ordinal (so negative basement ordinals come first, e.g. -2, -1, 0, 1, 2)
         // and verify elevations are strictly monotonically increasing with ordinal.
-        List<(string Name, string ShortName, int Ordinal, double ElevationMeters)> ordered = validEntries
+        List<(string Name, string ShortName, int Ordinal, double ElevationMeters, string? DesiredLevelId)> ordered = validEntries
             .OrderBy(e => e.Ordinal)
             .ToList();
 
@@ -1167,13 +1168,33 @@ public static class NewKanizuProjectPlanner
         List<PlannedKanizuLevel> planned = new(ordered.Count);
         foreach (var entry in ordered)
         {
-            string freshLevelId = MintUniqueId(guidFactory, usedIds, findings, $"level_id({entry.Name})");
+            string resolvedLevelId;
+            if (!string.IsNullOrWhiteSpace(entry.DesiredLevelId))
+            {
+                string desired = entry.DesiredLevelId!;
+                if (!usedIds.Add(desired))
+                {
+                    AddError(
+                        findings,
+                        "T9-LVL-011",
+                        nameof(NewKanizuProjectOptions.Levels),
+                        $"Desired level_id '{desired}' on level '{entry.Name}' collides with another ID.",
+                        $"レベル '{entry.Name}' の指定 level_id '{desired}' が他の ID と重複しています。");
+                }
+
+                resolvedLevelId = desired;
+            }
+            else
+            {
+                resolvedLevelId = MintUniqueId(guidFactory, usedIds, findings, $"level_id({entry.Name})");
+            }
+
             planned.Add(new PlannedKanizuLevel(
                 entry.Name,
                 entry.ShortName,
                 entry.Ordinal,
                 entry.ElevationMeters,
-                freshLevelId,
+                resolvedLevelId,
                 GisModelFile.GisViewPrefix + entry.Name,
                 WorkingPlanViewPrefix + entry.Name,
                 AreaPlanViewPrefix + entry.Name));

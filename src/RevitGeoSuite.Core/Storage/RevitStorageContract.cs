@@ -11,14 +11,20 @@ public static class RevitStorageContract
     public const string PlacementAuditSchemaGuid = "18A444A0-CE9E-4C12-9945-873B5F521A41";
     public const string GeoreferenceUndoSchemaGuid = "A7E3B2C1-5D94-4F8A-B1E6-3C8A9D2F7E04";
 
+    /// <summary>Per-element stamp written on every element Kanizu imports create, proving Kanizu owns it.</summary>
+    public const string ElementOwnershipSchemaGuid = "B3D4AEAF-0D2A-4DAE-AB34-B56D185BDCF8";
+
     public const string GeoProjectInfoSchemaName = "RevitGeoSuiteGeoProjectInfo";
     public const string ModuleStateSchemaName = "RevitGeoSuiteModuleState";
     public const string PlacementAuditSchemaName = "RevitGeoSuiteGeoreferenceAudit";
     public const string GeoreferenceUndoSchemaName = "RevitGeoSuiteGeoreferenceUndo";
+    public const string ElementOwnershipSchemaName = "RevitGeoSuiteKanizuElementOwnership";
 
     public const string SchemaVersionFieldName = "SchemaVersion";
     public const string PayloadTypeFieldName = "PayloadType";
     public const string PayloadJsonFieldName = "PayloadJson";
+    public const string OwnerApplicationIdFieldName = "OwnerApplicationId";
+    public const string OwnerLinkKeyFieldName = "OwnerLinkKey";
 
     public const string GeoProjectInfoPayloadType = "GeoProjectInfo";
     public const string PlacementAuditPayloadType = "PlacementAuditRecord";

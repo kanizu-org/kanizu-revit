@@ -93,6 +93,14 @@ public sealed class ShellImportPlanOptions
 
     /// <summary>Optional user overrides mapping Kanizu <c>level_id</c> to Revit <c>Level.Id</c>.</summary>
     public IReadOnlyDictionary<string, long>? LevelOverridesByKanizuId { get; set; }
+
+    /// <summary>
+    /// Optional live-document existence verifier for linked Revit <c>Element.UniqueId</c> values.
+    /// When supplied, any linked entry whose <c>ElementUniqueId</c> is blank or no longer exists in the
+    /// active Revit document is planned as <see cref="ShellImportElementAction.Create"/> rather than
+    /// <see cref="ShellImportElementAction.SkipExisting"/>.
+    /// </summary>
+    public Func<string, bool>? ElementExistsByUniqueId { get; set; }
 }
 
 public enum ShellImportElementAction

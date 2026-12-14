@@ -8,9 +8,9 @@ using Autodesk.Revit.DB;
 using Autodesk.Revit.DB.Architecture;
 using Autodesk.Revit.DB.Structure;
 using NetTopologySuite.Geometries;
-using NetTopologySuite.Operation.Union;
 using Newtonsoft.Json.Linq;
 using RevitGeoSuite.Core.Coordinates;
+using RevitGeoSuite.FloorPlanExport.Core.Bootstrap;
 using RevitGeoSuite.FloorPlanExport.Core.Standards;
 using RevitGeoSuite.FloorPlanExport.Core.UnitFloors;
 using RevitGeoSuite.FloorPlanExport.Core.VerticalImport;
@@ -20,6 +20,7 @@ using RevitGeoSuite.RevitInterop.GeoPlacement;
 using RevitGeoSuite.RevitInterop.Storage;
 using RevitGeoSuite.SharedUI.Shell;
 using RevitGeoSuite.SharedUI.Web.Contracts;
+using RevitGeoSuite.Shell.Bootstrap;
 using NtsGeometry = NetTopologySuite.Geometries.Geometry;
 using NtsPolygon = NetTopologySuite.Geometries.Polygon;
 using RevitTransaction = Autodesk.Revit.DB.Transaction;
@@ -76,8 +77,8 @@ public sealed class VerticalImportApplyHandler : IRpcHandler
 
 internal static class VerticalImportWork
 {
-    private const string DirectShapeApplicationId = "Kanizu.VerticalImport";
-    private const string VoidAdditionalHostSeparator = "::host:";
+    private const string DirectShapeApplicationId = KanizuBootstrapLegacySidecarMigrator.VerticalDirectShapeApplicationId;
+    private const string VoidAdditionalHostSeparator = VerticalImportLinkFile.VoidAdditionalHostSeparator;
     private const double MinRunWidthFeet = 0.50d;
     private const double MinVoidOverlapSqFeet = 0.01d;
     private const double MillimetersToFeet = VerticalImportReferenceFrame.MetersToFeet / 1000.0d;
@@ -207,7 +208,9 @@ internal static class VerticalImportWork
     public static Prepared Prepare(
         Document doc,
         VerticalImportPlanRequest request,
-        VerticalCirculationDocument sourceDoc)
+        VerticalCirculationDocument sourceDoc,
+        VerticalImportLinkFile? existingLinkOverride = null,
+        bool loadSidecarLinkFile = true)
     {
         List<VerticalImportWarning> extraWarnings = new();
         List<VerticalImportTargetLevel> targetLevels = ReadTargetLevels(doc, out _);
@@ -265,6 +268,7 @@ internal static class VerticalImportWork
             ElevatorFamilyName = !string.IsNullOrWhiteSpace(request.ElevatorFamilyName)
                 ? request.ElevatorFamilyName.Trim()
                 : VerticalImportPlanOptions.DefaultElevatorFamilyName,
+            ElementExistsByUniqueId = uid => !string.IsNullOrWhiteSpace(uid) && doc.GetElement(uid) is Element elem && elem.IsValidObject,
         };
 
         if (request.MaxRiserHeightMeters.HasValue && request.MaxRiserHeightMeters.Value > 0.05d)
@@ -303,7 +307,8 @@ internal static class VerticalImportWork
         }
 
         string linkPath = VerticalImportLinkFile.PathFor(request.Path);
-        VerticalImportLinkFile? existingLink = TryLoadExistingLinkFile(linkPath, extraWarnings);
+        VerticalImportLinkFile? existingLink = existingLinkOverride
+            ?? (loadSidecarLinkFile ? TryLoadExistingLinkFile(linkPath, extraWarnings) : null);
 
         VerticalImportPlan plan = VerticalImportPlanner.Plan(
             sourceDoc,
@@ -430,6 +435,17 @@ internal static class VerticalImportWork
         Prepared prepared,
         VerticalImportPlanRequest request)
     {
+        return Apply(doc, prepared, request, useOuterTransactionGroup: false, persistSidecarFile: true, out _);
+    }
+
+    public static VerticalImportApplyResponse Apply(
+        Document doc,
+        Prepared prepared,
+        VerticalImportPlanRequest request,
+        bool useOuterTransactionGroup,
+        bool persistSidecarFile,
+        out VerticalImportLinkFile? updatedLinkFile)
+    {
         VerticalImportPlan plan = prepared.Plan;
         List<VerticalImportApplyResultItem> results = new();
         List<VerticalImportWarning> warnings = new(prepared.ExtraWarnings);
@@ -470,9 +486,13 @@ internal static class VerticalImportWork
 
         WarningCollector swallower = new();
 
-        using (TransactionGroup group = new(doc, "Import vertical circulation"))
+        TransactionGroup? ownedGroup = useOuterTransactionGroup ? null : new TransactionGroup(doc, "Import vertical circulation");
+        try
         {
-            group.Start();
+            if (ownedGroup is not null && ownedGroup.Start() != TransactionStatus.Started)
+            {
+                throw new InvalidOperationException("Revit failed to start the vertical circulation import transaction group.");
+            }
 
             // 1. Delete previously linked elements marked for Update (and any upgraded FallbackDirectShape families).
             HashSet<string> updateCanonicalIds = CollectIdsToDeleteBeforeCreate(doc, plan, previousById);
@@ -484,7 +504,7 @@ internal static class VerticalImportWork
                     {
                         if (ShouldDeletePreviousEntry(prev.CanonicalId, updateCanonicalIds))
                         {
-                            TryDeleteLinkedElement(doc, prev);
+                            DeleteLinkedElement(doc, prev);
                         }
                     }
                 });
@@ -497,15 +517,7 @@ internal static class VerticalImportWork
                 {
                     skipped++;
                     CarryOverOrRecordSkip(nextLink, previousById, stair.Id, "stairs", stair.Action);
-                    results.Add(new VerticalImportApplyResultItem
-                    {
-                        Id = stair.Id,
-                        Kind = "stairs",
-                        Action = stair.Action.ToString(),
-                        Status = "Skipped",
-                        BuildMode = stair.BuildMode.ToString(),
-                        Message = stair.Action == VerticalImportElementAction.SkipExisting ? "Unchanged" : stair.Action.ToString(),
-                    });
+                    results.Add(SkippedResult(stair.Id, "stairs", stair.Action, stair.BuildMode.ToString(), previousById));
                     continue;
                 }
 
@@ -590,7 +602,7 @@ internal static class VerticalImportWork
                         {
                             skipped++;
                             CarryOverOrRecordSkip(nextLink, previousById, esc.Id, "escalator", effectiveAction);
-                            results.Add(SkippedResult(esc.Id, "escalator", effectiveAction, "FamilyInstance"));
+                            results.Add(SkippedResult(esc.Id, "escalator", effectiveAction, "FamilyInstance", previousById));
                             continue;
                         }
 
@@ -621,7 +633,7 @@ internal static class VerticalImportWork
                         {
                             skipped++;
                             CarryOverOrRecordSkip(nextLink, previousById, mw.Id, "movingwalkway", effectiveAction);
-                            results.Add(SkippedResult(mw.Id, "movingwalkway", effectiveAction, "FamilyInstance"));
+                            results.Add(SkippedResult(mw.Id, "movingwalkway", effectiveAction, "FamilyInstance", previousById));
                             continue;
                         }
 
@@ -652,7 +664,7 @@ internal static class VerticalImportWork
                         {
                             skipped++;
                             CarryOverOrRecordSkip(nextLink, previousById, elev.Id, "elevator", effectiveAction);
-                            results.Add(SkippedResult(elev.Id, "elevator", effectiveAction, "FamilyInstance"));
+                            results.Add(SkippedResult(elev.Id, "elevator", effectiveAction, "FamilyInstance", previousById));
                             continue;
                         }
 
@@ -680,9 +692,26 @@ internal static class VerticalImportWork
                     {
                         if (!IsActionable(voidPlan.Action))
                         {
-                            skipped++;
-                            CarryOverVoidOrRecordSkip(nextLink, previousElements, voidPlan.Id, voidPlan.Action);
-                            results.Add(SkippedResult(voidPlan.Id, "void", voidPlan.Action, "Opening"));
+                            bool carried = CarryOverVoidOrRecordSkip(doc, nextLink, previousElements, voidPlan.Id, voidPlan.Action);
+                            if (voidPlan.Action == VerticalImportElementAction.SkipExisting && !carried)
+                            {
+                                failed++;
+                                results.Add(new VerticalImportApplyResultItem
+                                {
+                                    Id = voidPlan.Id,
+                                    Kind = "void",
+                                    Action = voidPlan.Action.ToString(),
+                                    Status = "Failed",
+                                    BuildMode = "Opening",
+                                    Message = $"Void '{voidPlan.Id}' could not verify live Revit existence for all linked host openings.",
+                                });
+                            }
+                            else
+                            {
+                                skipped++;
+                                results.Add(SkippedResult(voidPlan.Id, "void", voidPlan.Action, "Opening", previousById));
+                            }
+
                             continue;
                         }
 
@@ -783,48 +812,89 @@ internal static class VerticalImportWork
                 {
                     skipped++;
                     CarryOverOrRecordSkip(nextLink, previousById, esc.Id, "escalator", esc.Action);
-                    results.Add(SkippedResult(esc.Id, "escalator", esc.Action, "FamilyInstance"));
+                    results.Add(SkippedResult(esc.Id, "escalator", esc.Action, "FamilyInstance", previousById));
                 }
 
                 foreach (EscalatorPlacementPlan mw in plan.MovingWalkways)
                 {
                     skipped++;
                     CarryOverOrRecordSkip(nextLink, previousById, mw.Id, "movingwalkway", mw.Action);
-                    results.Add(SkippedResult(mw.Id, "movingwalkway", mw.Action, "FamilyInstance"));
+                    results.Add(SkippedResult(mw.Id, "movingwalkway", mw.Action, "FamilyInstance", previousById));
                 }
 
                 foreach (ElevatorShaftPlan elev in plan.Elevators)
                 {
                     skipped++;
                     CarryOverOrRecordSkip(nextLink, previousById, elev.Id, "elevator", elev.Action);
-                    results.Add(SkippedResult(elev.Id, "elevator", elev.Action, "FamilyInstance"));
+                    results.Add(SkippedResult(elev.Id, "elevator", elev.Action, "FamilyInstance", previousById));
                 }
 
                 foreach (StairwellVoidPlan voidPlan in plan.Voids)
                 {
-                    skipped++;
-                    CarryOverVoidOrRecordSkip(nextLink, previousElements, voidPlan.Id, voidPlan.Action);
-                    results.Add(SkippedResult(voidPlan.Id, "void", voidPlan.Action, "Opening"));
+                    bool carried = CarryOverVoidOrRecordSkip(doc, nextLink, previousElements, voidPlan.Id, voidPlan.Action);
+                    if (voidPlan.Action == VerticalImportElementAction.SkipExisting && !carried)
+                    {
+                        failed++;
+                        results.Add(new VerticalImportApplyResultItem
+                        {
+                            Id = voidPlan.Id,
+                            Kind = "void",
+                            Action = voidPlan.Action.ToString(),
+                            Status = "Failed",
+                            BuildMode = "Opening",
+                            Message = $"Void '{voidPlan.Id}' could not verify live Revit existence for all linked host openings.",
+                        });
+                    }
+                    else
+                    {
+                        skipped++;
+                        results.Add(SkippedResult(voidPlan.Id, "void", voidPlan.Action, "Opening", previousById));
+                    }
                 }
             }
 
-            group.Assimilate();
+            if (ownedGroup is not null)
+            {
+                TransactionStatus assimilateStatus = ownedGroup.Assimilate();
+                if (assimilateStatus != TransactionStatus.Committed)
+                {
+                    throw new InvalidOperationException(
+                        $"Revit did not assimilate the vertical circulation import transaction group (status: {assimilateStatus}).");
+                }
+            }
+        }
+        catch
+        {
+            if (ownedGroup is not null && ownedGroup.GetStatus() == TransactionStatus.Started)
+            {
+                ownedGroup.RollBack();
+            }
+
+            throw;
+        }
+        finally
+        {
+            ownedGroup?.Dispose();
         }
 
+        updatedLinkFile = nextLink;
         string? savedLinkPath = null;
-        try
+        if (persistSidecarFile)
         {
-            nextLink.Save(prepared.LinkFilePath);
-            savedLinkPath = prepared.LinkFilePath;
-        }
-        catch (Exception ex)
-        {
-            warnings.Add(new VerticalImportWarning(
-                "VI-LINK-002",
-                "verticalImport.warn.linkSaveFailed",
-                string.Empty,
-                VerticalImportWarningSeverity.Warning,
-                $"Vertical circulation was imported, but the link file could not be written: {ex.Message}"));
+            try
+            {
+                nextLink.Save(prepared.LinkFilePath);
+                savedLinkPath = prepared.LinkFilePath;
+            }
+            catch (Exception ex)
+            {
+                warnings.Add(new VerticalImportWarning(
+                    "VI-LINK-002",
+                    "verticalImport.warn.linkSaveFailed",
+                    string.Empty,
+                    VerticalImportWarningSeverity.Warning,
+                    $"Vertical circulation was imported, but the link file could not be written: {ex.Message}"));
+            }
         }
 
         if (swallower.WarningCount > 0)
@@ -908,7 +978,7 @@ internal static class VerticalImportWork
             if (TryBuildNativeStraightStairs(doc, stair, baseLevel, topLevel, selectedStairType, swallower, out Stairs? nativeStairs, out string? nativeError))
             {
                 RunTransaction(doc, "Stamp stair metadata", swallower, () =>
-                    StampSharedParameters(nativeStairs!, stair.Metadata, stair.BaseLevelMatch?.KanizuLevel.LevelId));
+                    StampSharedParameters(nativeStairs!, stair.Id, stair.Metadata, stair.BaseLevelMatch?.KanizuLevel.LevelId));
                 return new StairExecutionOutcome
                 {
                     Element = nativeStairs,
@@ -934,7 +1004,7 @@ internal static class VerticalImportWork
             if (TryBuildSketchedRunStairs(doc, stair, baseLevel, topLevel, selectedStairType, swallower, out Stairs? sketchedStairs, out _))
             {
                 RunTransaction(doc, "Stamp sketched stair metadata", swallower, () =>
-                    StampSharedParameters(sketchedStairs!, stair.Metadata, stair.BaseLevelMatch?.KanizuLevel.LevelId));
+                    StampSharedParameters(sketchedStairs!, stair.Id, stair.Metadata, stair.BaseLevelMatch?.KanizuLevel.LevelId));
                 return new StairExecutionOutcome
                 {
                     Element = sketchedStairs,
@@ -952,7 +1022,7 @@ internal static class VerticalImportWork
             directShape = TryCreateSteppedStairDirectShape(doc, stair, out dsError);
             if (directShape is not null)
             {
-                StampSharedParameters(directShape, stair.Metadata, stair.BaseLevelMatch?.KanizuLevel.LevelId ?? stair.TopLevelMatch?.KanizuLevel.LevelId);
+                StampSharedParameters(directShape, stair.Id, stair.Metadata, stair.BaseLevelMatch?.KanizuLevel.LevelId ?? stair.TopLevelMatch?.KanizuLevel.LevelId);
             }
         });
 
@@ -1455,7 +1525,7 @@ internal static class VerticalImportWork
                 }
 
                 ApplyDimensionParameters(instance, plan.DimensionParametersMm);
-                StampSharedParameters(instance, plan.Metadata, stampedLevelId);
+                StampSharedParameters(instance, plan.Id, plan.Metadata, stampedLevelId);
 
                 return new ElementExecutionOutcome
                 {
@@ -1495,7 +1565,7 @@ internal static class VerticalImportWork
             out string? dsError);
         if (ds is not null)
         {
-            StampSharedParameters(ds, plan.Metadata, stampedLevelId);
+            StampSharedParameters(ds, plan.Id, plan.Metadata, stampedLevelId);
             return new ElementExecutionOutcome
             {
                 Element = ds,
@@ -1556,7 +1626,7 @@ internal static class VerticalImportWork
                 }
 
                 ApplyDimensionParameters(instance, plan.DimensionParametersMm);
-                StampSharedParameters(instance, plan.Metadata, plan.BaseLevelMatch?.KanizuLevel.LevelId);
+                StampSharedParameters(instance, plan.Id, plan.Metadata, plan.BaseLevelMatch?.KanizuLevel.LevelId);
 
                 return new ElementExecutionOutcome
                 {
@@ -1595,7 +1665,7 @@ internal static class VerticalImportWork
             out string? dsError);
         if (ds is not null)
         {
-            StampSharedParameters(ds, plan.Metadata, plan.BaseLevelMatch?.KanizuLevel.LevelId);
+            StampSharedParameters(ds, plan.Id, plan.Metadata, plan.BaseLevelMatch?.KanizuLevel.LevelId);
             return new ElementExecutionOutcome
             {
                 Element = ds,
@@ -1646,27 +1716,8 @@ internal static class VerticalImportWork
             floorsByLevelCache[levelIdLong] = levelFloors;
         }
 
-        List<Floor> hostFloors = new();
-        foreach ((Floor floor, NtsGeometry outline) in levelFloors)
-        {
-            try
-            {
-                if (!outline.EnvelopeInternal.Intersects(voidPoly.EnvelopeInternal))
-                {
-                    continue;
-                }
-
-                NtsGeometry intersection = outline.Intersection(voidPoly);
-                if (!intersection.IsEmpty && intersection.Area >= MinVoidOverlapSqFeet)
-                {
-                    hostFloors.Add(floor);
-                }
-            }
-            catch (TopologyException)
-            {
-                // Ignore topology noise on a single floor and continue checking other host floors.
-            }
-        }
+        // F11B: an overlap test that throws fails the whole import (and rolls it back); it never drops that floor.
+        List<Floor> hostFloors = VoidHostDiscovery.SelectHosts(levelFloors, floor => floor.Id.Value, voidPoly, MinVoidOverlapSqFeet);
 
         if (hostFloors.Count == 0)
         {
@@ -1689,37 +1740,59 @@ internal static class VerticalImportWork
             return outcome;
         }
 
-        List<string> errors = new();
-        foreach (Floor hostFloor in hostFloors)
+        // F11: all-or-nothing. Every host opening is cut inside ONE sub-transaction, stamped with its exact link key,
+        // and verified to exist; if any host fails, every opening for this void is rolled back and the void is Failed.
+        Dictionary<long, Floor> hostsById = hostFloors.ToDictionary(f => f.Id.Value);
+        List<long> hostIds = hostFloors.Select(f => f.Id.Value).ToList();
+        using SubTransaction sub = new(doc);
+        if (sub.Start() != TransactionStatus.Started)
         {
-            using SubTransaction sub = new(doc);
-            sub.Start();
-            try
-            {
-                Opening opening = doc.Create.NewOpening(hostFloor, curveArray, true);
-                sub.Commit();
-                outcome.Openings.Add((opening, hostFloor.Id.Value));
-            }
-            catch (Exception ex)
-            {
-                sub.RollBack();
-                errors.Add($"Floor {hostFloor.Id.Value}: {ex.Message}");
-            }
+            outcome.Message = $"Revit failed to start the sub-transaction for void '{voidPlan.Id}'.";
+            return outcome;
         }
 
-        if (outcome.Openings.Count == 0 && errors.Count > 0)
+        VoidHostCutResult<Opening> cutResult = VoidHostCutPolicy.CutAllOrNothing(
+            hostIds,
+            hostId =>
+            {
+                Opening opening = doc.Create.NewOpening(hostsById[hostId], curveArray, true);
+                string linkKey = hostId == hostIds[0]
+                    ? voidPlan.Id
+                    : $"{voidPlan.Id}{VoidAdditionalHostSeparator}{hostId}";
+                KanizuElementOwnershipStorage.Stamp(opening, DirectShapeApplicationId, linkKey);
+                return opening;
+            },
+            opening => opening.IsValidObject && doc.GetElement(opening.UniqueId) is Opening,
+            () =>
+            {
+                TransactionStatus status = sub.Commit();
+                return status == TransactionStatus.Committed
+                    ? null
+                    : $"Revit did not commit the openings for void '{voidPlan.Id}' (status: {status}).";
+            },
+            () =>
+            {
+                if (sub.GetStatus() == TransactionStatus.Started)
+                {
+                    sub.RollBack();
+                }
+            });
+
+        if (!cutResult.Succeeded)
         {
-            outcome.Message = string.Join("; ", errors);
+            outcome.Message = string.Join("; ", cutResult.Errors);
             warnings.Add(new VerticalImportWarning(
                 "VI-VOID-011",
                 "verticalImport.warn.voidCutFailed",
                 voidPlan.Id,
                 VerticalImportWarningSeverity.Warning,
-                $"Could not cut stairwell opening '{voidPlan.Id}': {outcome.Message}"));
+                $"Could not cut stairwell opening '{voidPlan.Id}' through every host floor: {outcome.Message}"));
+            return outcome;
         }
-        else if (errors.Count > 0)
+
+        foreach ((Opening opening, long hostId) in cutResult.Openings)
         {
-            outcome.Message = $"Cut {outcome.Openings.Count} host floor(s); {errors.Count} failed ({string.Join("; ", errors)}).";
+            outcome.Openings.Add((opening, hostId));
         }
 
         return outcome;
@@ -1805,16 +1878,27 @@ internal static class VerticalImportWork
         string id,
         string kind,
         VerticalImportElementAction action,
-        string buildMode) =>
-        new()
+        string buildMode,
+        Dictionary<string, VerticalImportLinkElement>? previousById = null)
+    {
+        VerticalImportLinkElement? existing = null;
+        if (action == VerticalImportElementAction.SkipExisting && previousById is not null)
+        {
+            previousById.TryGetValue(id, out existing);
+        }
+
+        return new VerticalImportApplyResultItem
         {
             Id = id,
             Kind = kind,
             Action = action.ToString(),
             Status = "Skipped",
+            ElementId = existing?.ElementId,
+            UniqueId = existing?.ElementUniqueId ?? string.Empty,
             BuildMode = buildMode,
             Message = action == VerticalImportElementAction.SkipExisting ? "Unchanged" : action.ToString(),
         };
+    }
 
     private static void CarryOverOrRecordSkip(
         VerticalImportLinkFile nextLink,
@@ -1838,7 +1922,8 @@ internal static class VerticalImportWork
         });
     }
 
-    private static void CarryOverVoidOrRecordSkip(
+    private static bool CarryOverVoidOrRecordSkip(
+        Document doc,
         VerticalImportLinkFile nextLink,
         List<VerticalImportLinkElement> previousElements,
         string canonicalId,
@@ -1846,21 +1931,52 @@ internal static class VerticalImportWork
     {
         if (action == VerticalImportElementAction.SkipExisting)
         {
-            bool carried = false;
+            // F11: Verify live Revit existence for ALL linked openings (primary AND every secondary ::host: opening)
+            // before carrying over a SkipExisting void so a deleted secondary opening can never survive as a stale mapping.
+            List<VerticalImportLinkElement> matching = new();
+            bool hasPrimary = false;
+            bool allLive = true;
+
             foreach (VerticalImportLinkElement prev in previousElements)
             {
-                if (string.Equals(prev.CanonicalId, canonicalId, StringComparison.Ordinal) ||
-                    prev.CanonicalId.StartsWith(canonicalId + VoidAdditionalHostSeparator, StringComparison.Ordinal))
+                bool isPrimary = string.Equals(prev.CanonicalId, canonicalId, StringComparison.Ordinal);
+                bool isSecondary = !isPrimary
+                    && prev.CanonicalId.StartsWith(canonicalId + VoidAdditionalHostSeparator, StringComparison.Ordinal);
+                if (!isPrimary && !isSecondary)
                 {
-                    nextLink.Elements.Add(prev);
-                    carried = true;
+                    continue;
                 }
+
+                if (isPrimary)
+                {
+                    hasPrimary = true;
+                }
+
+                Element? liveElem = !string.IsNullOrWhiteSpace(prev.ElementUniqueId)
+                    ? doc.GetElement(prev.ElementUniqueId)
+                    : null;
+                if (liveElem is not Opening || !liveElem.IsValidObject)
+                {
+                    allLive = false;
+                    break;
+                }
+
+                matching.Add(prev);
             }
 
-            if (carried)
+            if (hasPrimary && allLive && matching.Count > 0)
             {
-                return;
+                nextLink.Elements.AddRange(matching);
+                return true;
             }
+
+            nextLink.Skipped.Add(new VerticalImportLinkSkipped
+            {
+                CanonicalId = canonicalId,
+                Kind = "void",
+                Reason = "MissingLinkedOpening",
+            });
+            return false;
         }
 
         nextLink.Skipped.Add(new VerticalImportLinkSkipped
@@ -1869,6 +1985,7 @@ internal static class VerticalImportWork
             Kind = "void",
             Reason = action.ToString(),
         });
+        return true;
     }
 
     private static HashSet<string> CollectIdsToDeleteBeforeCreate(
@@ -1911,7 +2028,7 @@ internal static class VerticalImportWork
 
         foreach (StairwellVoidPlan v in plan.Voids)
         {
-            if (v.Action == VerticalImportElementAction.Update)
+            if (v.Action == VerticalImportElementAction.Update || v.Action == VerticalImportElementAction.Create)
             {
                 ids.Add(v.Id);
             }
@@ -1949,27 +2066,18 @@ internal static class VerticalImportWork
         return false;
     }
 
-    private static void TryDeleteLinkedElement(Document doc, VerticalImportLinkElement entry)
+    /// <summary>
+    /// F11/F12: Deletes a previously linked element and proves it is gone. Lookup is by ElementUniqueId only, the
+    /// element must be Kanizu-owned for this exact link key, and any refusal or failed delete throws so the import
+    /// rolls back instead of leaving an old opening or element behind as an orphan.
+    /// </summary>
+    private static void DeleteLinkedElement(Document doc, VerticalImportLinkElement entry)
     {
-        try
-        {
-            Element? elem = !string.IsNullOrWhiteSpace(entry.ElementUniqueId)
-                ? doc.GetElement(entry.ElementUniqueId)
-                : null;
-            if (elem is null && entry.ElementId > 0)
-            {
-                elem = doc.GetElement(new ElementId(entry.ElementId));
-            }
-
-            if (elem is not null)
-            {
-                doc.Delete(elem.Id);
-            }
-        }
-        catch
-        {
-            // Element may already have been deleted by the user or a host floor edit; continue safely.
-        }
+        KanizuLinkedElementGuard.DeleteOwnedVerticalElement(
+            entry,
+            uid => doc.GetElement(uid) is { IsValidObject: true } element ? element : null,
+            KanizuBootstrapSyncCoordinator.DescribeLiveElement,
+            element => doc.Delete(element.Id));
     }
 
     private static void ApplyDimensionParameters(FamilyInstance instance, IReadOnlyDictionary<string, double> dimensionParametersMm)
@@ -1998,8 +2106,9 @@ internal static class VerticalImportWork
         }
     }
 
-    private static void StampSharedParameters(Element element, VerticalImportMetadata metadata, string? levelId)
+    private static void StampSharedParameters(Element element, string linkKey, VerticalImportMetadata metadata, string? levelId)
     {
+        KanizuElementOwnershipStorage.Stamp(element, DirectShapeApplicationId, linkKey);
         TrySetSharedText(element, GisSharedParameters.Id, metadata.GisId, fallbackName: "gis_id");
         TrySetSharedText(element, GisSharedParameters.GisKey, metadata.GisRevitKey, fallbackName: "gis_revit_key");
         TrySetSharedText(element, GisSharedParameters.Name, metadata.Name);
@@ -2453,92 +2562,65 @@ internal static class VerticalImportWork
         }
     }
 
+    /// <summary>
+    /// Reads every floor outline on <paramref name="levelId"/>. A floor whose top faces cannot be read fails the whole
+    /// import instead of being skipped, so a void is never cut through only some of its hosts (F11B).
+    /// </summary>
     private static List<(Floor Floor, NtsGeometry Outline)> ReadFloorOutlinesInLocalFeet(Document doc, ElementId levelId)
     {
-        List<(Floor, NtsGeometry)> result = new();
         IEnumerable<Floor> floors = new FilteredElementCollector(doc)
             .OfClass(typeof(Floor))
             .Cast<Floor>()
             .Where(floor => floor.LevelId == levelId);
 
-        foreach (Floor floor in floors)
+        return VoidHostDiscovery.ReadOutlines(floors, floor => floor.Id.Value, ReadTopFacePolygonsInLocalFeet);
+    }
+
+    private static IReadOnlyList<NtsGeometry> ReadTopFacePolygonsInLocalFeet(Floor floor)
+    {
+        List<NtsGeometry> parts = new();
+        foreach (Reference faceRef in HostObjectUtils.GetTopFaces(floor))
         {
-            List<NtsGeometry> parts = new();
-            try
-            {
-                foreach (Reference faceRef in HostObjectUtils.GetTopFaces(floor))
-                {
-                    if (floor.GetGeometryObjectFromReference(faceRef) is not Face face)
-                    {
-                        continue;
-                    }
-
-                    List<LinearRing> rings = new();
-                    foreach (CurveLoop loop in face.GetEdgesAsCurveLoops())
-                    {
-                        List<Coordinate> coords = new();
-                        foreach (Curve curve in loop)
-                        {
-                            IList<XYZ> pts = curve.Tessellate();
-                            for (int i = 0; i < pts.Count - 1; i++)
-                            {
-                                coords.Add(new Coordinate(pts[i].X, pts[i].Y));
-                            }
-                        }
-
-                        if (coords.Count >= 3)
-                        {
-                            coords.Add(coords[0].Copy());
-                            try
-                            {
-                                LinearRing ring = NtsFactory.CreateLinearRing(coords.ToArray());
-                                if (!ring.IsEmpty)
-                                {
-                                    rings.Add(ring);
-                                }
-                            }
-                            catch
-                            {
-                                // Ignore malformed edge loop on a host floor.
-                            }
-                        }
-                    }
-
-                    foreach (NtsPolygon facePoly in UnitFloorPlanner.PolygonsFromRings(rings, NtsFactory))
-                    {
-                        NtsGeometry valid = facePoly.IsValid ? facePoly : facePoly.Buffer(0.0d);
-                        if (!valid.IsEmpty && valid.Area > 1e-4d)
-                        {
-                            parts.Add(valid);
-                        }
-                    }
-                }
-            }
-            catch
-            {
-                // Skip floors whose top faces cannot be queried.
-            }
-
-            if (parts.Count == 0)
+            if (floor.GetGeometryObjectFromReference(faceRef) is not Face face)
             {
                 continue;
             }
 
-            try
+            List<LinearRing> rings = new();
+            foreach (CurveLoop loop in face.GetEdgesAsCurveLoops())
             {
-                NtsGeometry outline = parts.Count == 1 ? parts[0] : UnaryUnionOp.Union(parts).Buffer(0.0d);
-                if (!outline.IsEmpty)
+                List<Coordinate> coords = new();
+                foreach (Curve curve in loop)
                 {
-                    result.Add((floor, outline));
+                    IList<XYZ> pts = curve.Tessellate();
+                    for (int i = 0; i < pts.Count - 1; i++)
+                    {
+                        coords.Add(new Coordinate(pts[i].X, pts[i].Y));
+                    }
+                }
+
+                if (coords.Count >= 3)
+                {
+                    coords.Add(coords[0].Copy());
+                    LinearRing ring = NtsFactory.CreateLinearRing(coords.ToArray());
+                    if (!ring.IsEmpty)
+                    {
+                        rings.Add(ring);
+                    }
                 }
             }
-            catch (TopologyException)
+
+            foreach (NtsPolygon facePoly in UnitFloorPlanner.PolygonsFromRings(rings, NtsFactory))
             {
-                result.Add((floor, parts[0]));
+                NtsGeometry valid = facePoly.IsValid ? facePoly : facePoly.Buffer(0.0d);
+                if (!valid.IsEmpty && valid.Area > 1e-4d)
+                {
+                    parts.Add(valid);
+                }
             }
         }
 
-        return result;
+        return parts;
     }
 
     private static VerticalImportLinkFile? TryLoadExistingLinkFile(string linkPath, List<VerticalImportWarning> warnings)
@@ -2582,9 +2664,29 @@ internal static class VerticalImportWork
         FailureHandlingOptions options = tx.GetFailureHandlingOptions();
         options.SetFailuresPreprocessor(swallower);
         tx.SetFailureHandlingOptions(options);
-        tx.Start();
-        body();
-        tx.Commit();
+        if (tx.Start() != TransactionStatus.Started)
+        {
+            throw new InvalidOperationException($"Revit failed to start transaction '{name}'.");
+        }
+
+        try
+        {
+            body();
+            TransactionStatus status = tx.Commit();
+            if (status != TransactionStatus.Committed)
+            {
+                throw new InvalidOperationException($"Revit did not commit transaction '{name}' (status: {status}).");
+            }
+        }
+        catch
+        {
+            if (tx.GetStatus() == TransactionStatus.Started)
+            {
+                tx.RollBack();
+            }
+
+            throw;
+        }
     }
 
     private static bool IsActionable(VerticalImportElementAction action) =>

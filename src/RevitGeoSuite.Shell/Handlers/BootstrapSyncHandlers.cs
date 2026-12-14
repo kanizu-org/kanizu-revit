@@ -37,8 +37,13 @@ public sealed class BootstrapSyncInspectHandler : IRpcHandler
             return (object?)new
             {
                 stationId = plan.Manifest.StationId,
+                stationUuid = plan.Manifest.StationUuid,
                 stationName = plan.Manifest.StationName,
                 stationNameJa = plan.Manifest.StationNameJa,
+                modelId = plan.Manifest.ModelId,
+                anchorRevision = plan.Manifest.AnchorRevision,
+                dxfOutputDirectory = plan.DxfOutputDirectory,
+                coordinateAction = plan.CoordinatePlan.Action.ToString(),
                 projectEpsg = plan.CoordinatePlan.ProjectEpsg,
                 verticalDatumEpsg = plan.CoordinatePlan.VerticalDatumEpsg,
                 northReference = plan.Manifest.Crs?.NorthReference,
@@ -51,21 +56,29 @@ public sealed class BootstrapSyncInspectHandler : IRpcHandler
                     elevationTpM = l.ElevationTpMeters,
                     internalElevationM = l.InternalElevationMeters,
                     action = l.Action.ToString(),
+                    matchMethod = l.MatchMethod,
                     needsFloorPlanView = l.NeedsFloorPlanView,
                 }).ToArray(),
                 siteMapDxf = new
                 {
                     action = plan.SiteMapDxfPlan.Action.ToString(),
                     fileName = plan.SiteMapDxfPlan.OutputDxfFileName,
+                    outputPath = plan.SiteMapDxfPlan.OutputDxfPath,
                     thisViewOnly = plan.SiteMapDxfPlan.ThisViewOnly,
+                    isMigrationFromLegacyBundleDir = plan.SiteMapDxfPlan.IsMigrationFromLegacyBundleDir,
+                    legacySourcePath = plan.SiteMapDxfPlan.LegacySourcePath,
                 },
                 floorGdbDxfs = plan.FloorGdbDxfPlans.Select(f => new
                 {
                     levelName = f.TargetLevelName,
                     action = f.Action.ToString(),
                     fileName = f.OutputDxfFileName,
+                    outputPath = f.OutputDxfPath,
                     thisViewOnly = f.ThisViewOnly,
+                    isMigrationFromLegacyBundleDir = f.IsMigrationFromLegacyBundleDir,
+                    legacySourcePath = f.LegacySourcePath,
                 }).ToArray(),
+                legacyFilesForCleanup = plan.LegacyFilesForCleanup,
                 contextBuildings3D = new
                 {
                     elementName = plan.ContextBuildingsPlan.ElementName,
@@ -91,6 +104,10 @@ public sealed class BootstrapSyncInspectHandler : IRpcHandler
             IncludeContextBuildings3D = request?.Value<bool?>("includeContextBuildings3D") ?? true,
             IncludeShellImport = request?.Value<bool?>("includeShellImport") ?? true,
             IncludeVerticalImport = request?.Value<bool?>("includeVerticalImport") ?? true,
+            AllowProjectAdoption = request?.Value<bool?>("allowProjectAdoption") ?? false,
+            AllowCrsChange = request?.Value<bool?>("allowCrsChange") ?? false,
+            AllowLevelMetadataOverwrite = request?.Value<bool?>("allowLevelMetadataOverwrite") ?? false,
+            AllowReanchor = request?.Value<bool?>("allowReanchor") ?? false,
         };
 
         double? maxRadius = request?.Value<double?>("contextBuildingsMaxRadiusMeters");
@@ -142,6 +159,11 @@ public sealed class BootstrapSyncRunHandler : IRpcHandler
                 options,
                 openDocument: doc,
                 closeCreatedDocumentAfterSave: false);
+            if (!result.Succeeded)
+            {
+                throw new InvalidOperationException(result.FailureReason ?? "Kanizu bootstrap sync failed.");
+            }
+
             return (object?)result;
         }).ConfigureAwait(false);
     }

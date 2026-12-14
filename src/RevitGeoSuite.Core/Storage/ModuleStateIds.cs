@@ -9,5 +9,7 @@ public static class ModuleStateIds
     public const string Tiles3DExport = "RevitGeoSuite.Tiles3DExport";
 
     public const string CityGmlExport = "RevitGeoSuite.CityGmlExport";
+
+    public const string BootstrapSync = "RevitGeoSuite.BootstrapSync";
 }
 

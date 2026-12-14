@@ -165,4 +165,36 @@ public sealed class GeoProjectInfoTests
         Assert.Equal("spoke", fresh.FederationMode);
         Assert.Equal("hub-new", fresh.FederationHubModelId);
     }
+
+    [Fact]
+    public void Station_binding_is_omitted_when_null_round_trips_and_carries_forward_preserving_federation()
+    {
+        string legacy = JsonConvert.SerializeObject(new GeoProjectInfo { ModelId = "model-1" });
+        Assert.DoesNotContain("StationUuid", legacy);
+
+        GeoProjectInfo bound = new GeoProjectInfo
+        {
+            ModelId = "model-1",
+            StationUuid = "84ec2d28-ada9-4dd7-b9f8-51c39c21d9f4",
+            StationId = "synthetic",
+            StationName = "Synthetic Station",
+            FederationMode = "hub",
+        };
+        GeoProjectInfo? reloaded = JsonConvert.DeserializeObject<GeoProjectInfo>(JsonConvert.SerializeObject(bound));
+
+        Assert.Equal("84ec2d28-ada9-4dd7-b9f8-51c39c21d9f4", reloaded?.StationUuid);
+        Assert.Equal("synthetic", reloaded?.StationId);
+        Assert.Equal("Synthetic Station", reloaded?.StationName);
+        Assert.Equal("hub", reloaded?.FederationMode);
+
+        GeoProjectInfo fresh = new GeoProjectInfo();
+        Assert.True(fresh.NeedsIdentityCarriedForward());
+        fresh.CarryForwardIdentity(bound);
+
+        Assert.Equal("model-1", fresh.ModelId);
+        Assert.Equal("84ec2d28-ada9-4dd7-b9f8-51c39c21d9f4", fresh.StationUuid);
+        Assert.Equal("synthetic", fresh.StationId);
+        Assert.Equal("Synthetic Station", fresh.StationName);
+        Assert.Equal("hub", fresh.FederationMode);
+    }
 }

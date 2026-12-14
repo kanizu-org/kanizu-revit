@@ -83,9 +83,15 @@ public sealed class KanizuBootstrapSyncPlannerTests : IDisposable
         Assert.Equal("1F", plan.Levels[1].Name);
         Assert.Equal(0.0d, plan.Levels[1].InternalElevationMeters, 4);
 
-        // Site map DXF: Shared placement, NOT ThisViewOnly, targeting ground floor 1F
+        // P0-1: Default DXF output directory is external sibling <B.Parent>/<B.Name>-dxf-ref (never inside B).
+        string expectedExternalDxfDir = KanizuBootstrapDxfPathResolver.GetDefaultExternalDirectory(_tempDir);
+        Assert.Equal(expectedExternalDxfDir, plan.DxfOutputDirectory);
+        Assert.False(KanizuBootstrapDxfPathResolver.IsEqualOrBeneath(plan.DxfOutputDirectory, _tempDir));
+
+        // Site map DXF: Shared placement, NOT ThisViewOnly, targeting ground floor 1F, written externally
         Assert.Equal(BootstrapDxfLinkAction.CreateNewLink, plan.SiteMapDxfPlan.Action);
         Assert.Equal("KNZ_Ref_SiteMap.dxf", plan.SiteMapDxfPlan.OutputDxfFileName);
+        Assert.Equal(Path.Combine(expectedExternalDxfDir, "KNZ_Ref_SiteMap.dxf"), plan.SiteMapDxfPlan.OutputDxfPath);
         Assert.True(plan.SiteMapDxfPlan.UseSharedPlacement);
         Assert.False(plan.SiteMapDxfPlan.ThisViewOnly);
         Assert.Equal("1F", plan.SiteMapDxfPlan.TargetLevelName);
@@ -109,23 +115,49 @@ public sealed class KanizuBootstrapSyncPlannerTests : IDisposable
     [Fact]
     public void Plan_IdempotentResync_ReloadsExistingCadLinksAndReplacesContextBuildings()
     {
+        const string stationUuid = "84ec2d28-ada9-4dd7-b9f8-51c39c21d9f4";
+        string manifestWithIdentity = KanizuBootstrapManifestLoaderTests.BuildSampleManifestJson()
+            .Replace("\"stationId\": \"shibuya-station\",", $"\"stationId\": \"shibuya-station\",\n  \"stationUuid\": \"{stationUuid}\",\n  \"anchorRevision\": 1,");
+
         LoadedKanizuBootstrap loaded = KanizuBootstrapManifestLoader.ParseAndValidate(
-            KanizuBootstrapManifestLoaderTests.BuildSampleManifestJson(),
+            manifestWithIdentity,
             _tempDir,
             checkFilesExist: false);
+
+        string legacySiteDxf = Path.Combine(_tempDir, "dxf-ref", "KNZ_Ref_SiteMap.dxf");
+        string legacy1fDxf = Path.Combine(_tempDir, "dxf-ref", "KNZ_Ref_GDB_1F.dxf");
 
         KanizuBootstrapExistingDocumentState existingDoc = new()
         {
             IsGeoreferenced = true,
+            ExistingStationUuid = stationUuid,
             ExistingProjectEpsg = 6677,
+            ExistingVerticalDatumEpsg = 6695,
+            ExistingNorthReference = NorthReference.GridNorth,
+            AdoptedAnchor = new AdoptedBootstrapAnchorSnapshot
+            {
+                ProjectEpsg = 6677,
+                VerticalDatumEpsg = 6695,
+                NorthReference = NorthReference.GridNorth,
+                AnchorRevision = 1,
+                Latitude = 35.658034d,
+                Longitude = 139.701636d,
+                EastingMeters = -11912.345d,
+                NorthingMeters = -37930.123d,
+                ElevationTpMeters = 15.20d,
+                TrueNorthAngleDeg = 0.0d,
+            },
             ExistingLevels = new List<ExistingBootstrapLevelSnapshot>
             {
                 new()
                 {
                     ElementId = 101,
+                    UniqueId = "uid-level-1f",
                     Name = "1F",
                     InternalElevationMeters = 0.0d,
                     GisLevelId = "level:1F",
+                    GisShortName = "1F",
+                    GisOrdinal = 0,
                     FloorPlanViewId = 201,
                     FloorPlanViewName = "1F",
                 },
@@ -136,14 +168,14 @@ public sealed class KanizuBootstrapSyncPlannerTests : IDisposable
                 {
                     CadLinkTypeId = 500,
                     FileName = "KNZ_Ref_SiteMap.dxf",
-                    FullPath = Path.Combine(_tempDir, "dxf-ref", "KNZ_Ref_SiteMap.dxf"),
+                    FullPath = legacySiteDxf,
                     IsViewSpecific = false,
                 },
                 new()
                 {
                     CadLinkTypeId = 501,
                     FileName = "KNZ_Ref_GDB_1F.dxf",
-                    FullPath = Path.Combine(_tempDir, "dxf-ref", "KNZ_Ref_GDB_1F.dxf"),
+                    FullPath = legacy1fDxf,
                     IsViewSpecific = true,
                     OwnerViewId = 201,
                 },
@@ -167,25 +199,34 @@ public sealed class KanizuBootstrapSyncPlannerTests : IDisposable
         KanizuBootstrapSyncPlan plan = KanizuBootstrapSyncPlanner.Plan(loaded, options, existingDoc, siteMapWithBuilding);
 
         Assert.Equal(BootstrapTemplateAction.UseExistingDocument, plan.TemplatePlan.Action);
-        Assert.Equal(BootstrapCoordinateAction.UpdateSharedCoordinates, plan.CoordinatePlan.Action);
+        Assert.Equal(BootstrapCoordinateAction.SkipUnchangedAdoptedFrame, plan.CoordinatePlan.Action);
 
-        // B1F is missing -> CreateLevel; 1F exists -> ReuseExistingLevel with existing view
+        // B1F is missing -> CreateLevel; 1F exists -> ReuseExistingLevel with existing view & preserved metadata
         Assert.Equal(BootstrapLevelAction.CreateLevel, plan.Levels[0].Action);
         Assert.True(plan.Levels[0].NeedsFloorPlanView);
         Assert.Equal(BootstrapLevelAction.ReuseExistingLevel, plan.Levels[1].Action);
         Assert.Equal(101, plan.Levels[1].MatchedLevelElementId);
+        Assert.False(plan.Levels[1].WriteGisLevelId);
+        Assert.False(plan.Levels[1].WriteGisShortName);
+        Assert.False(plan.Levels[1].WriteGisOrdinal);
         Assert.False(plan.Levels[1].NeedsFloorPlanView);
         Assert.Equal(201, plan.Levels[1].MatchedFloorPlanViewId);
 
-        // SiteMap and 1F GDB DXFs reload existing CADLinkTypes instead of duplicating!
+        // SiteMap and 1F GDB DXFs reload/migrate existing CADLinkTypes externally instead of duplicating!
         Assert.Equal(BootstrapDxfLinkAction.ReloadExistingLink, plan.SiteMapDxfPlan.Action);
         Assert.Equal(500, plan.SiteMapDxfPlan.ExistingCadLinkTypeId);
+        Assert.True(plan.SiteMapDxfPlan.IsMigrationFromLegacyBundleDir);
+        Assert.Equal(legacySiteDxf, plan.SiteMapDxfPlan.LegacySourcePath);
 
         BootstrapDxfLinkPlan b1fDxf = plan.FloorGdbDxfPlans.Single(p => p.TargetLevelName == "B1F");
         BootstrapDxfLinkPlan f1Dxf = plan.FloorGdbDxfPlans.Single(p => p.TargetLevelName == "1F");
         Assert.Equal(BootstrapDxfLinkAction.CreateNewLink, b1fDxf.Action);
         Assert.Equal(BootstrapDxfLinkAction.ReloadExistingLink, f1Dxf.Action);
         Assert.Equal(501, f1Dxf.ExistingCadLinkTypeId);
+        Assert.True(f1Dxf.IsMigrationFromLegacyBundleDir);
+        Assert.Equal(legacy1fDxf, f1Dxf.LegacySourcePath);
+        Assert.Contains(legacySiteDxf, plan.LegacyFilesForCleanup);
+        Assert.Contains(legacy1fDxf, plan.LegacyFilesForCleanup);
 
         // Context buildings replace existing KNZ_Ref_ContextBuildings_3D in place!
         Assert.Equal(BootstrapContextBuildingsAction.ReplaceExisting, plan.ContextBuildingsPlan.Action);
