@@ -1895,6 +1895,12 @@ internal static class KanizuHandoverV2Executor
 
         summary.Skipped++;
         KanizuSyncBindingEntry? existing = workingBindings.FindBinding(plan.StationUuid, plan.ModelId, item.SyncKey);
+        if (item.Source is ProjectedOpeningElement { Freestanding: false }
+            && existing?.BuildMode == HostedWallCutBuildMode)
+        {
+            summary.Warnings.Add($"Hosted opening '{item.SyncKey}' remains a rectangular wall cut with no door body.");
+        }
+
         IReadOnlyList<string> uids = existing is not null
             ? existing.GetAllBoundUniqueIds()
             : (!string.IsNullOrWhiteSpace(item.ExistingRevitUniqueId)
