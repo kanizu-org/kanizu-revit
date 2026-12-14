@@ -107,9 +107,14 @@ public sealed class ExportPackageService
         // The QGIS project goes beside the files it opens: into the package when there is one,
         // else into the output folder next to the exported files.
         string? qgisProjectPath = null;
+        List<string> qgisArtifactPaths = new();
         if (session.PackageOptions.GenerateQgisArtifacts)
         {
             qgisProjectPath = WriteQgisArtifacts(session, manifest, packageDirectory ?? session.OutputDirectory);
+            qgisArtifactPaths = manifest.Files
+                .Where(file => file.Kind is "qgis-project" or "qgis-style" or "qgis-metadata")
+                .Select(file => file.OutputFilePath)
+                .ToList();
         }
 
         string? manifestPath = null;
@@ -145,7 +150,7 @@ public sealed class ExportPackageService
             File.WriteAllText(manifestPath!, JsonConvert.SerializeObject(manifest, Formatting.Indented));
         }
 
-        return new ExportPackageResult(manifest, packageDirectory, manifestPath, validationResult, qgisProjectPath);
+        return new ExportPackageResult(manifest, packageDirectory, manifestPath, validationResult, qgisProjectPath, qgisArtifactPaths);
     }
 
     private static ExportPackageManifest BuildManifest(
@@ -746,13 +751,15 @@ public sealed class ExportPackageResult
         string? packageDirectory,
         string? manifestPath,
         PackageValidationResult? validationResult,
-        string? qgisProjectPath = null)
+        string? qgisProjectPath = null,
+        IReadOnlyList<string>? qgisArtifactPaths = null)
     {
         Manifest = manifest ?? throw new ArgumentNullException(nameof(manifest));
         PackageDirectory = packageDirectory;
         ManifestPath = manifestPath;
         ValidationResult = validationResult;
         QgisProjectPath = qgisProjectPath;
+        QgisArtifactPaths = qgisArtifactPaths ?? Array.Empty<string>();
     }
 
     public ExportPackageManifest Manifest { get; }
@@ -765,4 +772,7 @@ public sealed class ExportPackageResult
 
     /// <summary>The QGIS project written for this export, or null when none was asked for.</summary>
     public string? QgisProjectPath { get; }
+
+    /// <summary>Every QGIS file written for this export: the project, its layer styles and its layer-group metadata.</summary>
+    public IReadOnlyList<string> QgisArtifactPaths { get; }
 }

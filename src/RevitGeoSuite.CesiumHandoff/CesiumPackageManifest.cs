@@ -375,6 +375,14 @@ public sealed class CesiumPackageGis
     /// </summary>
     public string? Diagnostics { get; set; }
 
+    /// <summary>
+    /// Relative paths of the other files the GIS export wrote into <c>gis/</c> (for example the QGIS
+    /// project, layer styles and <c>gis/layer-groups.json</c>), as the export listed them. Recorded so
+    /// repeat publication owns them. Like <see cref="Diagnostics"/>, they are neither hashed into
+    /// <see cref="CesiumPackageManifest.ContentHash"/> nor pushed to the viewer. Absent when there are none.
+    /// </summary>
+    public List<string>? GeneratedFiles { get; set; }
+
     /// <summary>The category rules and profile the GIS export used, so a reader can tell when they changed between two exports.</summary>
     public CesiumPackageGisRules? Rules { get; set; }
 }

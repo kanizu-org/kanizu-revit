@@ -747,6 +747,220 @@ public sealed class CesiumPublishAndPushSafetyTests : IDisposable
         Assert.Equal(new[] { "floor-a.gpkg", "floor-b.gpkg" }, second.Gis!.Artifacts!.ConvertAll(artifact => artifact.Path));
     }
 
+    // -------------------------------------------------------------------------
+    // R4: files the GIS export generates beside its GeoPackage (a profile with QGIS artifacts on)
+    // are declared from the export's own list, so repeat publication and push keep working
+    // -------------------------------------------------------------------------
+
+    private static readonly string[] GeneratedQgisFiles = { "Station.qgs", "unit.qml", "layer-groups.json" };
+
+    /// <summary>Stages what the headless GIS export writes into gis/ when the profile asks for QGIS artifacts.</summary>
+    private static CesiumPackageLayout StageExportWithGeneratedFiles(
+        CesiumPackageLayoutBuilder builder,
+        string destination,
+        string gpkgContent,
+        out CesiumPackageManifest manifest,
+        bool declareGenerated = true)
+    {
+        CesiumPackageLayout staging = builder.CreateStagingLayout(destination);
+        File.WriteAllText(Path.Combine(staging.TilesDirectory, "tileset.json"), "{\"asset\":{\"version\":\"1.1\"}}");
+        File.WriteAllText(Path.Combine(staging.GisDirectory, "synthetic.gpkg"), gpkgContent);
+        var generated = new List<string>();
+        foreach (string name in GeneratedQgisFiles)
+        {
+            string path = Path.Combine(staging.GisDirectory, name);
+            File.WriteAllText(path, $"generated {name} {gpkgContent}");
+            generated.Add(path);
+        }
+
+        CesiumPackageBuildInputs inputs = CreateFullInputs();
+        inputs.GisGeneratedFilePaths = declareGenerated ? generated : null;
+        manifest = builder.WriteManifest(staging, inputs);
+        return staging;
+    }
+
+    [Fact]
+    public void R4_GeneratedGisFiles_AreDeclaredAndSurviveRepeatPublication()
+    {
+        string dest = Path.Combine(_root, "generated-repeat");
+        var builder = new CesiumPackageLayoutBuilder();
+
+        builder.PublishLayout(StageExportWithGeneratedFiles(builder, dest, "gpkg-1", out CesiumPackageManifest first), dest);
+        Assert.Equal(new[] { "gis/layer-groups.json", "gis/Station.qgs", "gis/unit.qml" }, first.Gis!.GeneratedFiles);
+
+        builder.PublishLayout(StageExportWithGeneratedFiles(builder, dest, "gpkg-2", out _), dest);
+
+        foreach (string name in GeneratedQgisFiles)
+        {
+            Assert.Equal($"generated {name} gpkg-2", File.ReadAllText(Path.Combine(dest, "gis", name)));
+        }
+    }
+
+    [Fact]
+    public void R4_GeneratedGisFiles_LeaveTheContentHashAsWithoutThem()
+    {
+        var builder = new CesiumPackageLayoutBuilder();
+        CesiumPackageLayout withGenerated = StageExportWithGeneratedFiles(
+            builder, Path.Combine(_root, "hash-with"), "gpkg", out CesiumPackageManifest withManifest);
+        CesiumPackageLayout plain = builder.CreateStagingLayout(Path.Combine(_root, "hash-without"));
+        try
+        {
+            File.WriteAllText(Path.Combine(plain.TilesDirectory, "tileset.json"), "{\"asset\":{\"version\":\"1.1\"}}");
+            File.WriteAllText(Path.Combine(plain.GisDirectory, "synthetic.gpkg"), "gpkg");
+            CesiumPackageManifest plainManifest = builder.WriteManifest(plain, CreateFullInputs());
+
+            Assert.Equal(plainManifest.ContentHash, withManifest.ContentHash);
+            Assert.Null(plainManifest.Gis!.GeneratedFiles);
+            Assert.DoesNotContain("generatedFiles", File.ReadAllText(plain.ManifestPath));
+        }
+        finally
+        {
+            builder.DeleteStagingLayout(withGenerated);
+            builder.DeleteStagingLayout(plain);
+        }
+    }
+
+    [Fact]
+    public async Task R4_GeneratedGisFiles_SurvivePushThenRepublishWithoutBeingSent()
+    {
+        string dest = Path.Combine(_root, "generated-push");
+        var builder = new CesiumPackageLayoutBuilder();
+        builder.PublishLayout(StageExportWithGeneratedFiles(builder, dest, "gpkg-1", out CesiumPackageManifest published), dest);
+
+        var calls = new List<CesiumViewerPushRequest>();
+        (CesiumPackageManifest pushed, CesiumViewerPushResult result) = await CesiumPackageFolderComposer.PushFolderAsync(
+            dest, PushInputs(), CountingPush(calls), "offline", null, CancellationToken.None);
+
+        Assert.Equal(CesiumViewerPushStatus.Success, result.Status);
+        Assert.Single(calls);
+        Assert.Equal(published.Gis!.GeneratedFiles, pushed.Gis!.GeneratedFiles);
+        Assert.Equal(published.ContentHash, pushed.ContentHash);
+        Assert.Equal(
+            published.Gis.GeneratedFiles,
+            CesiumPackageManifestSerializer.Deserialize(File.ReadAllText(Path.Combine(dest, "cesium-package.json"))).Gis!.GeneratedFiles);
+
+        builder.PublishLayout(StageExportWithGeneratedFiles(builder, dest, "gpkg-2", out _), dest);
+        foreach (string name in GeneratedQgisFiles)
+        {
+            Assert.Equal($"generated {name} gpkg-2", File.ReadAllText(Path.Combine(dest, "gis", name)));
+        }
+    }
+
+    [Fact]
+    public async Task R4_PushWithStaleGeneratedPaths_KeepsTheDeclaredFiles()
+    {
+        string dest = Path.Combine(_root, "generated-push-stale");
+        var builder = new CesiumPackageLayoutBuilder();
+        CesiumPackageLayout staging = StageExportWithGeneratedFiles(builder, dest, "gpkg-1", out CesiumPackageManifest published);
+        builder.PublishLayout(staging, dest);
+
+        CesiumPackageBuildInputs inputs = PushInputs();
+        inputs.GisGeneratedFilePaths = new List<string> { Path.Combine(staging.GisDirectory, "Station.qgs") };
+        (CesiumPackageManifest pushed, _) = await CesiumPackageFolderComposer.PushFolderAsync(
+            dest, inputs, CountingPush(new List<CesiumViewerPushRequest>()), "offline", null, CancellationToken.None);
+
+        Assert.Equal(published.Gis!.GeneratedFiles, pushed.Gis!.GeneratedFiles);
+        builder.PublishLayout(StageExportWithGeneratedFiles(builder, dest, "gpkg-2", out _), dest);
+    }
+
+    [Fact]
+    public async Task R4_UndeclaredQgisFiles_AreStillRefusedAndKept()
+    {
+        string dest = Path.Combine(_root, "generated-undeclared");
+        var builder = new CesiumPackageLayoutBuilder();
+        builder.PublishLayout(StageExportWithGeneratedFiles(builder, dest, "gpkg-1", out CesiumPackageManifest published, declareGenerated: false), dest);
+        Assert.Null(published.Gis!.GeneratedFiles);
+
+        var calls = new List<CesiumViewerPushRequest>();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => CesiumPackageFolderComposer.PushFolderAsync(
+            dest, PushInputs(), CountingPush(calls), "offline", null, CancellationToken.None));
+        Assert.Empty(calls);
+
+        CesiumPackageLayout staging = StageExportWithGeneratedFiles(builder, dest, "gpkg-2", out _);
+        try
+        {
+            Assert.Throws<InvalidOperationException>(() => builder.PublishLayout(staging, dest));
+        }
+        finally
+        {
+            builder.DeleteStagingLayout(staging);
+        }
+
+        Assert.Equal("generated Station.qgs gpkg-1", File.ReadAllText(Path.Combine(dest, "gis", "Station.qgs")));
+    }
+
+    [Fact]
+    public async Task R4_PushCannotAdoptOperatorFilesAsGenerated()
+    {
+        string dest = Path.Combine(_root, "generated-adopt");
+        var builder = new CesiumPackageLayoutBuilder();
+        builder.PublishLayout(StageExportWithGeneratedFiles(builder, dest, "gpkg-1", out _), dest);
+        string operatorFile = Path.Combine(dest, "gis", "operator.qgs");
+        File.WriteAllText(operatorFile, "operator data");
+
+        CesiumPackageBuildInputs inputs = PushInputs();
+        inputs.GisGeneratedFilePaths = new List<string> { "gis/operator.qgs" };
+        var calls = new List<CesiumViewerPushRequest>();
+        InvalidOperationException refusal = await Assert.ThrowsAsync<InvalidOperationException>(() => CesiumPackageFolderComposer.PushFolderAsync(
+            dest, inputs, CountingPush(calls), "offline", null, CancellationToken.None));
+
+        Assert.Contains("operator.qgs", refusal.Message);
+        Assert.Empty(calls);
+        Assert.Equal("operator data", File.ReadAllText(operatorFile));
+    }
+
+    [Theory]
+    [InlineData("tiles/extra.qgs")]
+    [InlineData("outside.qgs")]
+    [InlineData("../escape.qgs")]
+    public void R4_GeneratedPathsOutsideGis_AreRefused(string relative)
+    {
+        var builder = new CesiumPackageLayoutBuilder();
+        CesiumPackageLayout staging = builder.CreateStagingLayout(Path.Combine(_root, "generated-outside"));
+        try
+        {
+            File.WriteAllText(Path.Combine(staging.TilesDirectory, "tileset.json"), "{\"asset\":{\"version\":\"1.1\"}}");
+            File.WriteAllText(Path.Combine(staging.GisDirectory, "synthetic.gpkg"), "gpkg");
+            string path = Path.GetFullPath(Path.Combine(staging.RootDirectory, relative.Replace('/', Path.DirectorySeparatorChar)));
+            File.WriteAllText(path, "<qgis/>");
+            CesiumPackageBuildInputs inputs = CreateFullInputs();
+            inputs.GisGeneratedFilePaths = new List<string> { path };
+
+            Assert.Throws<InvalidOperationException>(() => builder.WriteManifest(staging, inputs));
+        }
+        finally
+        {
+            builder.DeleteStagingLayout(staging);
+        }
+    }
+
+    [Fact]
+    public void R4_GeneratedPathsThatDoNotExist_AreLeftOut()
+    {
+        var builder = new CesiumPackageLayoutBuilder();
+        CesiumPackageLayout staging = builder.CreateStagingLayout(Path.Combine(_root, "generated-missing"));
+        try
+        {
+            File.WriteAllText(Path.Combine(staging.GisDirectory, "synthetic.gpkg"), "gpkg");
+            File.WriteAllText(Path.Combine(staging.GisDirectory, "Station.qgs"), "<qgis/>");
+            CesiumPackageBuildInputs inputs = CreateFullInputs();
+            inputs.GisGeneratedFilePaths = new List<string>
+            {
+                Path.Combine(staging.GisDirectory, "Station.qgs"),
+                Path.Combine(staging.GisDirectory, "missing.qml"),
+                "gis/Station.qgs",
+            };
+
+            CesiumPackageManifest manifest = builder.WriteManifest(staging, inputs);
+
+            Assert.Equal(new[] { "gis/Station.qgs" }, manifest.Gis!.GeneratedFiles);
+        }
+        finally
+        {
+            builder.DeleteStagingLayout(staging);
+        }
+    }
+
     private sealed class StubHttpMessageHandler : HttpMessageHandler
     {
         private readonly HttpStatusCode _statusCode;

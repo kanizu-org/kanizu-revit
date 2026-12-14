@@ -472,6 +472,7 @@ internal static class StationSend
                 GisLayers = new List<string> { "unit", "detail", "opening", "fixture", "level" },
                 GisRules = gis.Rules,
                 GisDiagnosticsPath = gis.ExportResult.DiagnosticsReportPath,
+                GisGeneratedFilePaths = gis.ExportResult.QgisArtifactPaths.ToList(),
             },
         };
     }

@@ -87,7 +87,10 @@ public static class CesiumPackageFolderComposer
         List<string> payload = CesiumPackagePayloadResolver.Resolve(root, new CesiumPackageManifest { Tiles = tiles, Gis = gis });
         if (managedPayload is not null)
         {
-            RefuseUndeclaredFiles(root, managedPayload, payload.Append(gis?.Diagnostics));
+            RefuseUndeclaredFiles(
+                root,
+                managedPayload,
+                payload.Append(gis?.Diagnostics).Concat(gis?.GeneratedFiles ?? Enumerable.Empty<string>()));
         }
 
         string? modelId = !string.IsNullOrWhiteSpace(previous?.Source?.ModelId)
@@ -321,7 +324,18 @@ public static class CesiumPackageFolderComposer
             }
         }
 
-        string? diagnostics = ResolveExistingDiagnostics(root, inputs.GisDiagnosticsPath, previousGis?.Diagnostics);
+        string? diagnostics = ResolveExistingFile(
+            root,
+            !string.IsNullOrWhiteSpace(inputs.GisDiagnosticsPath) ? inputs.GisDiagnosticsPath : previousGis?.Diagnostics);
+        // The files the package already declares stay declared; a caller may name more.
+        List<string> generatedFiles = (previousGis?.GeneratedFiles ?? new List<string>())
+            .Concat(inputs.GisGeneratedFilePaths ?? new List<string>())
+            .Select(path => ResolveExistingFile(root, path))
+            .Where(path => path is not null)
+            .Select(path => path!)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(path => path, StringComparer.OrdinalIgnoreCase)
+            .ToList();
 
         return new CesiumPackageGis
         {
@@ -337,13 +351,14 @@ public static class CesiumPackageFolderComposer
                 .ToList(),
             PackageManifest = FindRelative(root, "package-manifest.json").FirstOrDefault(),
             Diagnostics = diagnostics,
+            GeneratedFiles = generatedFiles.Count > 0 ? generatedFiles : null,
             Rules = inputs.GisRules ?? previousGis?.Rules,
         };
     }
 
-    private static string? ResolveExistingDiagnostics(string root, string? explicitPath, string? previousPath)
+    /// <summary>The path relative to <paramref name="root"/> of an existing file inside it, else null.</summary>
+    private static string? ResolveExistingFile(string root, string? candidate)
     {
-        string? candidate = !string.IsNullOrWhiteSpace(explicitPath) ? explicitPath : previousPath;
         if (string.IsNullOrWhiteSpace(candidate))
         {
             return null;

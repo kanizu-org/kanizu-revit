@@ -306,6 +306,7 @@ public sealed class CesiumExportRunHandler : IRpcHandler
                 GisLayers = new List<string> { "unit", "detail", "opening", "fixture", "level" },
                 GisRules = gis.Rules,
                 GisDiagnosticsPath = gis.ExportResult.DiagnosticsReportPath,
+                GisGeneratedFilePaths = gis.ExportResult.QgisArtifactPaths.ToList(),
                 Export = tiles.Export,
                 });
 

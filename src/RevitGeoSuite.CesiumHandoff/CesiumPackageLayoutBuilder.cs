@@ -99,6 +99,12 @@ public sealed class CesiumPackageBuildInputs
     /// <summary>Optional path (absolute or package-relative) to the generated GIS diagnostics report (e.g. <c>gis/export-diagnostics.json</c>).</summary>
     public string? GisDiagnosticsPath { get; set; }
 
+    /// <summary>
+    /// Optional paths (absolute or package-relative) of the other files the GIS export wrote into
+    /// <c>gis/</c>, such as its QGIS project and styles; written as <c>gis.generatedFiles</c>.
+    /// </summary>
+    public List<string>? GisGeneratedFilePaths { get; set; }
+
     /// <summary>What the 3D Tiles export covered and how; written as the manifest's <c>export</c>.</summary>
     public CesiumPackageExport? Export { get; set; }
 }
@@ -270,6 +276,11 @@ public sealed class CesiumPackageLayoutBuilder
                     existingManifest.Gis!.Diagnostics!,
                     requiredSectionPrefix: "gis/");
                 ownedGisPaths.Add(declaredDiagnostics);
+            }
+
+            foreach (string generated in existingManifest.Gis?.GeneratedFiles ?? new List<string>())
+            {
+                ownedGisPaths.Add(NormalizeScopedManagedPath(fullRoot, generated, requiredSectionPrefix: "gis/"));
             }
         }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException or ArgumentException or IOException or UnauthorizedAccessException)
@@ -560,28 +571,51 @@ public sealed class CesiumPackageLayoutBuilder
                 .ToList(),
             PackageManifest = packageManifest,
             Diagnostics = diagnostics,
+            GeneratedFiles = ResolveGisGeneratedFiles(layout, inputs.GisGeneratedFilePaths),
             Rules = inputs.GisRules,
         };
     }
 
-    private static string? ResolveGisDiagnosticsPath(CesiumPackageLayout layout, string? explicitPath)
+    private static List<string>? ResolveGisGeneratedFiles(CesiumPackageLayout layout, List<string>? explicitPaths)
+    {
+        List<string> declared = (explicitPaths ?? new List<string>())
+            .Where(path => !string.IsNullOrWhiteSpace(path))
+            .Select(path => ResolveDeclaredGisFile(layout, path, "generated GIS file"))
+            .Where(path => path is not null)
+            .Select(path => path!)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(path => path, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        return declared.Count > 0 ? declared : null;
+    }
+
+    /// <summary>
+    /// The package-relative path of a file the GIS export says it wrote, or null when it is not there.
+    /// Throws when the path lies outside <c>gis/</c> or is a link.
+    /// </summary>
+    private static string? ResolveDeclaredGisFile(CesiumPackageLayout layout, string path, string description)
     {
         string fullRoot = Path.GetFullPath(layout.RootDirectory);
+        string trimmed = path.Trim();
+        string candidateFull = Path.IsPathRooted(trimmed)
+            ? Path.GetFullPath(trimmed)
+            : Path.GetFullPath(Path.Combine(fullRoot, trimmed.Replace('/', Path.DirectorySeparatorChar)));
+
+        string relative = NormalizeScopedManagedFullPath(fullRoot, candidateFull, requiredSectionPrefix: "gis/");
+        if (PathExistsAsAnyEntry(candidateFull) && IsReparsePoint(candidateFull))
+        {
+            throw new InvalidOperationException(
+                $"Refusing to declare {description} '{relative}': it is a symbolic link, junction, or reparse point.");
+        }
+
+        return File.Exists(candidateFull) ? relative : null;
+    }
+
+    private static string? ResolveGisDiagnosticsPath(CesiumPackageLayout layout, string? explicitPath)
+    {
         if (!string.IsNullOrWhiteSpace(explicitPath))
         {
-            string trimmed = explicitPath!.Trim();
-            string candidateFull = Path.IsPathRooted(trimmed)
-                ? Path.GetFullPath(trimmed)
-                : Path.GetFullPath(Path.Combine(fullRoot, trimmed.Replace('/', Path.DirectorySeparatorChar)));
-
-            string relative = NormalizeScopedManagedFullPath(fullRoot, candidateFull, requiredSectionPrefix: "gis/");
-            if (PathExistsAsAnyEntry(candidateFull) && IsReparsePoint(candidateFull))
-            {
-                throw new InvalidOperationException(
-                    $"Refusing to declare GIS diagnostics file '{relative}': it is a symbolic link, junction, or reparse point.");
-            }
-
-            return File.Exists(candidateFull) ? relative : null;
+            return ResolveDeclaredGisFile(layout, explicitPath!, "GIS diagnostics file");
         }
 
         string defaultPath = Path.Combine(layout.GisDirectory, "export-diagnostics.json");

@@ -8,9 +8,9 @@ namespace RevitGeoSuite.FloorPlanExport.Core;
 
 /// <summary>
 /// Reads an import link sidecar only when the file itself states its <c>format</c>, an integer
-/// <c>version</c> and an <c>elements</c> array. The sidecar classes default those members, so
-/// deserializing <c>{}</c> or another program's JSON straight into them would yield an empty,
-/// apparently valid sidecar.
+/// <c>version</c> and an <c>elements</c> array, and holds nothing after that object. The sidecar
+/// classes default those members, so deserializing <c>{}</c> or another program's JSON straight
+/// into them would yield an empty, apparently valid sidecar.
 /// </summary>
 internal static class ImportLinkSidecarJson
 {
@@ -20,6 +20,22 @@ internal static class ImportLinkSidecarJson
         using (var reader = new JsonTextReader(new StringReader(File.ReadAllText(path, Encoding.UTF8))) { DateParseHandling = DateParseHandling.None })
         {
             document = JToken.ReadFrom(reader);
+            // ReadFrom stops after the first value: anything but whitespace after it means the file
+            // is not the sidecar it starts like.
+            bool trailing;
+            try
+            {
+                trailing = reader.Read();
+            }
+            catch (JsonReaderException)
+            {
+                trailing = true;
+            }
+
+            if (trailing)
+            {
+                throw new InvalidDataException($"{path} has content after its JSON document.");
+            }
         }
 
         if (document is not JObject root

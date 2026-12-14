@@ -520,6 +520,65 @@ public sealed class StandaloneImporterAndFileSafetyTests : IDisposable
     }
 
     [Theory]
+    [InlineData("station-shell", "oops")]
+    [InlineData("vertical-circulation", "oops")]
+    [InlineData("station-shell", "\n{\"otherApplication\":\"existing-data\"}")]
+    [InlineData("vertical-circulation", "\n{\"otherApplication\":\"existing-data\"}")]
+    [InlineData("station-shell", " []")]
+    [InlineData("vertical-circulation", "/* trailing */")]
+    public void R4_LoadExistingSidecar_FailsClosedOnContentAfterTheEnvelope(string handoverKind, string trailing)
+    {
+        bool isShell = handoverKind == "station-shell";
+        StandaloneSidecarModelIdentity activeModel = new("model-guid-active", "ActiveStation.rvt", @"C:\Models\ActiveStation.rvt");
+        string format = isShell ? ShellImportLinkFile.Format : VerticalImportLinkFile.Format;
+        string path = Path.Combine(_tempRoot, $"{handoverKind}-trailing.json");
+        File.WriteAllText(path, $"{{\"format\":\"{format}\",\"version\":1,\"elements\":[]}}" + trailing);
+
+        Assert.Throws<InvalidDataException>(() =>
+        {
+            if (isShell)
+            {
+                ShellImportLinkFile.Load(path);
+            }
+            else
+            {
+                VerticalImportLinkFile.Load(path);
+            }
+        });
+        Assert.Throws<InvalidOperationException>(() =>
+        {
+            if (isShell)
+            {
+                StandaloneImportSafety.LoadExistingShellSidecar(path, activeModel, _ => null);
+            }
+            else
+            {
+                StandaloneImportSafety.LoadExistingVerticalSidecar(path, activeModel, _ => null);
+            }
+        });
+    }
+
+    [Theory]
+    [InlineData("station-shell")]
+    [InlineData("vertical-circulation")]
+    public void R4_LoadSidecar_AcceptsTrailingWhitespaceAfterTheEnvelope(string handoverKind)
+    {
+        bool isShell = handoverKind == "station-shell";
+        string format = isShell ? ShellImportLinkFile.Format : VerticalImportLinkFile.Format;
+        string path = Path.Combine(_tempRoot, $"{handoverKind}-whitespace.json");
+        File.WriteAllText(path, $"{{\"format\":\"{format}\",\"version\":1,\"elements\":[]}}\r\n  \n");
+
+        if (isShell)
+        {
+            Assert.Empty(ShellImportLinkFile.Load(path).Elements);
+        }
+        else
+        {
+            Assert.Empty(VerticalImportLinkFile.Load(path).Elements);
+        }
+    }
+
+    [Theory]
     [InlineData("station-shell")]
     [InlineData("vertical-circulation")]
     public void P0_2_TransactionalSidecar_ConsistentAcrossSaveFailureAssimilationFailureAndRetry(string handoverKind)
