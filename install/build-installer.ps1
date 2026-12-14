@@ -13,7 +13,8 @@ param(
     [string]$IsccPath = "",
     [string]$RevitYear = "2024",
     [string]$SourceDirectory = "",
-    [switch]$SkipBuild
+    [switch]$SkipBuild,
+    [switch]$RequireDraco
 )
 
 Set-StrictMode -Version Latest
@@ -94,10 +95,27 @@ if (-not $SkipBuild) {
         $buildReleaseArgs.SourceDirectory = $SourceDirectory
     }
 
+    if ($RequireDraco) {
+        $buildReleaseArgs.RequireDraco = $true
+    }
+
     & $buildReleaseScript @buildReleaseArgs
 }
 
 Assert-RevitPayloadMatchesYear -SourceDirectory $distDir -RevitYear $RevitYear -RequireYearStamp
+$dracoDll = Join-Path $distDir "draco_dec.dll"
+$hasDracoDll = (Test-Path -LiteralPath $dracoDll) -and ((Get-Item -LiteralPath $dracoDll).Length -gt 0)
+if (-not $hasDracoDll) {
+    if ($RequireDraco) {
+        throw "Required native library 'draco_dec.dll' is missing from '$distDir'. Build it with ./native/build-draco.ps1 before compiling a release installer."
+    }
+
+    Write-Warning "draco_dec.dll is missing from '$distDir'. The installer will build without PLATEAU 3D Tiles Draco decoding support (see native/README.md)."
+}
+$dracoLicense = Join-Path $distDir "DRACO-LICENSE.txt"
+if (($RequireDraco -or $hasDracoDll) -and (-not (Test-Path -LiteralPath $dracoLicense) -or (Get-Item -LiteralPath $dracoLicense).Length -le 0)) {
+    throw "Required Google Draco Apache-2.0 license file 'DRACO-LICENSE.txt' is missing from '$distDir'. Run build-release.ps1 before compiling the installer."
+}
 $payloadDll = Join-Path $distDir "RevitGeoSuite.Shell.dll"
 
 if ([string]::IsNullOrWhiteSpace($Version)) {
@@ -124,12 +142,18 @@ Write-Host "  Version: $safeVersion" -ForegroundColor DarkGray
 Write-Host "  Marker:  $versionMarkerPath" -ForegroundColor DarkGray
 Write-Host "  ISCC:    $iscc" -ForegroundColor DarkGray
 
-& $iscc `
-    "/DMyAppVersion=$safeVersion" `
-    "/DRevitYear=$RevitYear" `
-    "/DDistDir=$distDir" `
-    "/DOutputDir=$outputDir" `
-    $issFile
+$isccArgs = @(
+    "/DMyAppVersion=$safeVersion",
+    "/DRevitYear=$RevitYear",
+    "/DDistDir=$distDir",
+    "/DOutputDir=$outputDir"
+)
+if ($RequireDraco) {
+    $isccArgs += "/DRequireDraco=1"
+}
+$isccArgs += $issFile
+
+& $iscc @isccArgs
 if ($LASTEXITCODE -ne 0) {
     throw "Installer compilation failed with exit code $LASTEXITCODE."
 }

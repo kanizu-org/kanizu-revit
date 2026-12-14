@@ -19,7 +19,39 @@ permissions:
   contents: read
 
 jobs:
+  build-draco:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    concurrency:
+      group: dev-release-build-draco
+      cancel-in-progress: true
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Build native draco_dec.dll (x64, static MSVC runtime)
+        shell: pwsh
+        run: |
+          & ./native/build-draco.ps1 `
+            -WorkDirectory (Join-Path $env:RUNNER_TEMP 'draco-src') `
+            -BuildDirectory (Join-Path $env:RUNNER_TEMP 'draco-build') `
+            -OutputPath 'native/build/Release/draco_dec.dll' `
+            -VerifyStaticRuntime
+
+      - name: Upload draco_dec.dll artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: draco-dec-${{ github.sha }}
+          path: native/build/Release/draco_dec.dll
+          if-no-files-found: error
+          retention-days: 1
+
   build-dev-installer-2024:
+    if: github.ref == 'refs/heads/main'
+    needs: build-draco
     runs-on: windows-latest
     concurrency:
       group: dev-release-build-2024
@@ -30,6 +62,12 @@ jobs:
         uses: actions/checkout@v4
         with:
           persist-credentials: false
+
+      - name: Download draco_dec.dll
+        uses: actions/download-artifact@v4
+        with:
+          name: draco-dec-${{ github.sha }}
+          path: native/build/Release
 
       - name: Setup .NET 8
         uses: actions/setup-dotnet@v4
@@ -73,7 +111,16 @@ jobs:
       - name: Build .NET add-in (Revit 2024, unsigned dev)
         run: dotnet build RevitGeoSuite.AddIn.slnf --no-restore --configuration Release -p:RevitYear=2024
 
+      - name: Verify draco_dec.dll staged in Revit 2024 deploy output
+        shell: pwsh
+        run: |
+          if (-not (Test-Path -LiteralPath 'bin/Deploy/2024/draco_dec.dll')) {
+            throw 'draco_dec.dll was not copied into bin/Deploy/2024/'
+          }
+
       - name: Run .NET tests (Revit 2024)
+        env:
+          KANIZU_REQUIRE_DRACO_TESTS: '1'
         run: dotnet test RevitGeoSuite.AddIn.slnf --no-build --configuration Release -p:RevitYear=2024
 
       - name: Ensure Inno Setup 6
@@ -92,7 +139,7 @@ jobs:
         run: |
           $shortSha = $env:GITHUB_SHA.Substring(0, 7)
           $devVersion = "0.1.0-dev.$shortSha"
-          pwsh ./install/build-installer.ps1 -RevitYear 2024 -Version $devVersion
+          pwsh ./install/build-installer.ps1 -RevitYear 2024 -Version $devVersion -RequireDraco
           $built = "install/output/KanizuRevit-Setup-2024-$devVersion.exe"
           $stable = "install/output/KanizuRevit-Setup-2024-dev.exe"
           Move-Item -LiteralPath $built -Destination $stable -Force
@@ -112,6 +159,8 @@ jobs:
           if-no-files-found: error
 
   build-dev-installer-2027:
+    if: github.ref == 'refs/heads/main'
+    needs: build-draco
     runs-on: windows-latest
     concurrency:
       group: dev-release-build-2027
@@ -122,6 +171,12 @@ jobs:
         uses: actions/checkout@v4
         with:
           persist-credentials: false
+
+      - name: Download draco_dec.dll
+        uses: actions/download-artifact@v4
+        with:
+          name: draco-dec-${{ github.sha }}
+          path: native/build/Release
 
       - name: Setup .NET 10
         uses: actions/setup-dotnet@v4
@@ -167,7 +222,16 @@ jobs:
       - name: Build .NET add-in (Revit 2027, unsigned dev)
         run: dotnet build RevitGeoSuite.AddIn.slnf --no-restore --configuration Release -p:RevitYear=2027
 
+      - name: Verify draco_dec.dll staged in Revit 2027 deploy output
+        shell: pwsh
+        run: |
+          if (-not (Test-Path -LiteralPath 'bin/Deploy/2027/draco_dec.dll')) {
+            throw 'draco_dec.dll was not copied into bin/Deploy/2027/'
+          }
+
       - name: Run .NET tests (Revit 2027)
+        env:
+          KANIZU_REQUIRE_DRACO_TESTS: '1'
         run: dotnet test RevitGeoSuite.AddIn.slnf --no-build --configuration Release -p:RevitYear=2027
 
       - name: Ensure Inno Setup 6
@@ -186,7 +250,7 @@ jobs:
         run: |
           $shortSha = $env:GITHUB_SHA.Substring(0, 7)
           $devVersion = "0.1.0-dev.$shortSha"
-          pwsh ./install/build-installer.ps1 -RevitYear 2027 -Version $devVersion
+          pwsh ./install/build-installer.ps1 -RevitYear 2027 -Version $devVersion -RequireDraco
           $built = "install/output/KanizuRevit-Setup-2027-$devVersion.exe"
           $stable = "install/output/KanizuRevit-Setup-2027-dev.exe"
           Move-Item -LiteralPath $built -Destination $stable -Force
@@ -229,6 +293,7 @@ jobs:
       - name: Download dev installers
         uses: actions/download-artifact@v4
         with:
+          pattern: dev-installer-*
           path: release-assets
           merge-multiple: true
 
