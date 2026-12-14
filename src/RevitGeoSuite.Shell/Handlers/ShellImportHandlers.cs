@@ -298,7 +298,7 @@ internal static class ShellImportWork
 
         string linkPath = ShellImportLinkFile.PathFor(request.Path);
         ShellImportLinkFile? existingLink = existingLinkOverride
-            ?? (loadSidecarLinkFile ? TryLoadExistingLinkFile(doc, linkPath, extraWarnings) : null);
+            ?? (loadSidecarLinkFile ? LoadExistingLinkFile(doc, linkPath) : null);
 
         Dictionary<string, ShellImportLinkElement> existingByUniqueId = IndexShellEntriesByUniqueId(existingLink);
 
@@ -494,6 +494,7 @@ internal static class ShellImportWork
         bool persistSidecarFile,
         out ShellImportLinkFile? updatedLinkFile)
     {
+        updatedLinkFile = null;
         ShellImportPlan plan = prepared.Plan;
         List<ShellImportApplyResultItem> results = new();
         List<ShellImportWarning> warnings = new(prepared.ExtraWarnings);
@@ -536,13 +537,22 @@ internal static class ShellImportWork
 
         WarningCollector swallower = new();
 
-        TransactionGroup? ownedGroup = useOuterTransactionGroup ? null : new TransactionGroup(doc, "Import station shell");
-        try
-        {
-            if (ownedGroup is not null && ownedGroup.Start() != TransactionStatus.Started)
+        using TransactionGroup? ownedGroup = useOuterTransactionGroup ? null : new TransactionGroup(doc, "Import station shell");
+        using StandaloneSidecarTransaction? sidecarTransaction = persistSidecarFile
+            ? new StandaloneSidecarTransaction(prepared.LinkFilePath)
+            : null;
+
+        StandaloneImportSafety.ExecuteWithReplacementRollbackGuard(
+            "station-shell",
+            startGroup: () =>
             {
-                throw new InvalidOperationException("Revit failed to start the station shell import transaction group.");
-            }
+                if (ownedGroup is not null && ownedGroup.Start() != TransactionStatus.Started)
+                {
+                    throw new InvalidOperationException("Revit failed to start the station shell import transaction group.");
+                }
+            },
+            runWork: () =>
+            {
 
             // 1. Delete previously linked elements marked for Update (and any upgraded FallbackDirectShape ticket gates).
             // Delete openings and ticket gates before walls so cascading Revit wall->door deletes never cause double-delete errors.
@@ -866,60 +876,50 @@ internal static class ShellImportWork
                 }
             }
 
-            // P0-2: Never assimilate partial destruction when any replacement failed or went missing after pre-delete.
-            StandaloneImportSafety.EnsureReplacementsSucceededAfterPreDelete(
-                "station-shell",
-                new StandaloneReplacementOutcome(preDeletedCanonicalIds, replacedCanonicalIds, failedItemIds));
-
-            if (ownedGroup is not null)
+            return (nextLink, new StandaloneReplacementOutcome(preDeletedCanonicalIds, replacedCanonicalIds, failedItemIds));
+            },
+            assimilateGroup: () =>
             {
-                TransactionStatus assimilateStatus = ownedGroup.Assimilate();
-                if (assimilateStatus != TransactionStatus.Committed)
+                if (ownedGroup is not null)
                 {
-                    throw new InvalidOperationException(
-                        $"Revit did not assimilate the station shell import transaction group (status: {assimilateStatus}).");
+                    TransactionStatus assimilateStatus = ownedGroup.Assimilate();
+                    if (assimilateStatus != TransactionStatus.Committed)
+                    {
+                        throw new InvalidOperationException(
+                            $"Revit did not assimilate the station shell import transaction group (status: {assimilateStatus}).");
+                    }
                 }
-            }
-        }
-        catch (Exception ex)
-        {
-            if (ownedGroup is not null && ownedGroup.GetStatus() == TransactionStatus.Started)
+            },
+            rollBackGroup: () =>
             {
-                TransactionStatus rollbackStatus = ownedGroup.RollBack();
-                if (rollbackStatus != TransactionStatus.RolledBack)
+                if (ownedGroup is null)
                 {
-                    throw new InvalidOperationException(
-                        $"{ex.Message} Additionally, rolling back the station shell import transaction group returned status '{rollbackStatus}'.",
-                        ex);
+                    return true;
                 }
-            }
 
-            throw;
-        }
-        finally
-        {
-            ownedGroup?.Dispose();
-        }
+                TransactionStatus status = ownedGroup.GetStatus();
+                if (status == TransactionStatus.Started)
+                {
+                    return ownedGroup.RollBack() == TransactionStatus.RolledBack;
+                }
+
+                return status == TransactionStatus.RolledBack;
+            },
+            persistSidecar: link =>
+            {
+                sidecarTransaction?.Apply(link.SerializeJson());
+            },
+            rollbackSidecar: () =>
+            {
+                sidecarTransaction?.Rollback();
+            },
+            finalizeSidecar: () =>
+            {
+                sidecarTransaction?.Complete();
+            });
 
         updatedLinkFile = nextLink;
-        string? savedLinkPath = null;
-        if (persistSidecarFile)
-        {
-            try
-            {
-                nextLink.Save(prepared.LinkFilePath);
-                savedLinkPath = prepared.LinkFilePath;
-            }
-            catch (Exception ex)
-            {
-                warnings.Add(new ShellImportWarning(
-                    "SH-LINK-002",
-                    "shellImport.warn.linkSaveFailed",
-                    string.Empty,
-                    VerticalImportWarningSeverity.Warning,
-                    $"Station shell was imported, but the link file could not be written: {ex.Message}"));
-            }
-        }
+        string? savedLinkPath = persistSidecarFile ? prepared.LinkFilePath : null;
 
         if (swallower.WarningCount > 0)
         {
@@ -2444,45 +2444,15 @@ internal static class ShellImportWork
         return matches[0];
     }
 
-    private static ShellImportLinkFile? TryLoadExistingLinkFile(Document doc, string linkPath, List<ShellImportWarning> warnings)
+    private static ShellImportLinkFile? LoadExistingLinkFile(Document doc, string linkPath)
     {
-        if (!File.Exists(linkPath))
-        {
-            return null;
-        }
-
-        ShellImportLinkFile loaded;
-        try
-        {
-            loaded = ShellImportLinkFile.Load(linkPath);
-        }
-        catch (Exception ex) when (ex is JsonException or InvalidDataException or IOException or UnauthorizedAccessException)
-        {
-            warnings.Add(new ShellImportWarning(
-                "SH-LINK-001",
-                "shellImport.warn.linkLoadFailed",
-                string.Empty,
-                VerticalImportWarningSeverity.Warning,
-                $"Existing link file '{Path.GetFileName(linkPath)}' could not be read ({ex.Message}); treating all items as new."));
-            return null;
-        }
-
-        // P0-1: Refuse sidecars belonging to a different Revit model or containing non-owned/numeric-only targets.
-        StandaloneImportSafety.ValidateSidecarModel(
-            "station-shell",
+        // P0-1: Fail closed on unreadable, corrupt, version-2+, different-model, or non-owned sidecars.
+        return StandaloneImportSafety.LoadExistingShellSidecar(
             linkPath,
-            new StandaloneSidecarModelIdentity(loaded.Model?.ModelId, loaded.Model?.Title, loaded.Model?.Path),
             ReadActiveModelIdentity(doc),
-            loaded.Elements.Count);
-
-        StandaloneImportSafety.ValidateShellSidecarLinks(
-            loaded,
-            linkPath,
             uid => doc.GetElement(uid) is { IsValidObject: true } element
                 ? KanizuBootstrapSyncCoordinator.DescribeLiveElement(element)
                 : null);
-
-        return loaded;
     }
 
     private static StandaloneSidecarModelIdentity ReadActiveModelIdentity(Document doc) =>

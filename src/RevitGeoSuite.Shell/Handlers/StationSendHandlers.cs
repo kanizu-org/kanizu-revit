@@ -471,6 +471,7 @@ internal static class StationSend
                 LevelMap = gis.LevelMap,
                 GisLayers = new List<string> { "unit", "detail", "opening", "fixture", "level" },
                 GisRules = gis.Rules,
+                GisDiagnosticsPath = gis.ExportResult.DiagnosticsReportPath,
             },
         };
     }

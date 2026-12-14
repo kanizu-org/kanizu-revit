@@ -290,13 +290,17 @@ internal static class UnitFloorsWork
                     continue;
                 }
 
-                List<CurveLoop> loops = new();
-                foreach (NtsPolygon polygon in unit.Polygons)
+                UnitFloorRingPreparation ringPrep = UnitFloorPlanner.PrepareCreationRings(unit);
+                if (!ringPrep.IsComplete)
                 {
-                    loops.AddRange(ToCurveLoops(polygon, prepared.Reference, level.ProjectElevation));
+                    failedUnits.Add(unit);
+                    unplaced.Add(new UnitFloorsUnit { Key = unit.Unit.Key, Status = "Failed", AreaSquareMetres = Math.Round(unit.Area, 2) });
+                    link.Skipped.Add(new UnitFloorLinkSkipped { Key = unit.Unit.Key, Reason = "IncompleteGeometry" });
+                    continue;
                 }
 
-                Floor? floor = TryCreate(doc, loops, typeId, level.Id);
+                List<CurveLoop>? loops = TryBuildCurveLoops(ringPrep.Rings, prepared.Reference, level.ProjectElevation);
+                Floor? floor = loops is not null ? TryCreate(doc, loops, typeId, level.Id) : null;
                 if (floor is null)
                 {
                     failedUnits.Add(unit);
@@ -435,21 +439,38 @@ internal static class UnitFloorsWork
         }
     }
 
-    private static IEnumerable<CurveLoop> ToCurveLoops(NtsPolygon polygon, PlateauImportReferenceContext reference, double elevationFeet)
+    private static List<CurveLoop>? TryBuildCurveLoops(
+        IReadOnlyList<IReadOnlyList<(double X, double Y)>> rings,
+        PlateauImportReferenceContext reference,
+        double elevationFeet)
     {
-        foreach (IReadOnlyList<(double X, double Y)> ring in UnitFloorRings.FromPolygon(polygon))
+        try
         {
-            List<XYZ> points = ring
-                .Select(point => PlateauReferenceFrame.ToLocalFeet(point.X, point.Y, reference))
-                .Select(local => new XYZ(local.XFeet, local.YFeet, elevationFeet))
-                .ToList();
-            CurveLoop loop = new();
-            for (int i = 0; i < points.Count; i++)
+            List<CurveLoop> loops = new(rings.Count);
+            foreach (IReadOnlyList<(double X, double Y)> ring in rings)
             {
-                loop.Append(Line.CreateBound(points[i], points[(i + 1) % points.Count]));
+                List<XYZ> points = ring
+                    .Select(point => PlateauReferenceFrame.ToLocalFeet(point.X, point.Y, reference))
+                    .Select(local => new XYZ(local.XFeet, local.YFeet, elevationFeet))
+                    .ToList();
+                CurveLoop loop = new();
+                for (int i = 0; i < points.Count; i++)
+                {
+                    loop.Append(Line.CreateBound(points[i], points[(i + 1) % points.Count]));
+                }
+
+                loops.Add(loop);
             }
 
-            yield return loop;
+            return loops.Count == rings.Count ? loops : null;
+        }
+        catch (Autodesk.Revit.Exceptions.ApplicationException)
+        {
+            return null;
+        }
+        catch (ArgumentException)
+        {
+            return null;
         }
     }
 

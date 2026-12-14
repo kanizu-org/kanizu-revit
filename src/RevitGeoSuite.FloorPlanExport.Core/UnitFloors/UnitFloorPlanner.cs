@@ -127,6 +127,27 @@ public sealed class HostFloorCoverage
     public bool Replaceable { get; }
 }
 
+public sealed class UnitFloorRingPreparation
+{
+    public UnitFloorRingPreparation(
+        IReadOnlyList<IReadOnlyList<(double X, double Y)>> rings,
+        IReadOnlyList<Polygon> survivingPolygons,
+        IReadOnlyList<Polygon> droppedPolygons)
+    {
+        Rings = rings ?? throw new ArgumentNullException(nameof(rings));
+        SurvivingPolygons = survivingPolygons ?? throw new ArgumentNullException(nameof(survivingPolygons));
+        DroppedPolygons = droppedPolygons ?? throw new ArgumentNullException(nameof(droppedPolygons));
+    }
+
+    public IReadOnlyList<IReadOnlyList<(double X, double Y)>> Rings { get; }
+
+    public IReadOnlyList<Polygon> SurvivingPolygons { get; }
+
+    public IReadOnlyList<Polygon> DroppedPolygons { get; }
+
+    public bool IsComplete => SurvivingPolygons.Count > 0 && DroppedPolygons.Count == 0;
+}
+
 public sealed class UnitFloorPlan
 {
     public UnitFloorPlan(IReadOnlyList<PlannedUnitFloor> units, IReadOnlyList<HostFloorCoverage> hosts)
@@ -235,9 +256,50 @@ public static class UnitFloorPlanner
     }
 
     /// <summary>
-    /// Computes host-floor deletion eligibility strictly from the geometric union of actually created
-    /// unit floors, and guarantees that any host floor with any failed unit floor (either assigned to
-    /// that host or overlapping its outline) is never eligible for deletion (P0-3).
+    /// Converts every polygon part of <paramref name="unit"/> to Revit floor rings via
+    /// <see cref="UnitFloorRings.FromPolygon"/>, tracking which polygon parts survived and which
+    /// collapsed so callers can reject incomplete multipart geometry instead of counting dropped
+    /// parts toward host-floor replacement coverage (P0-3).
+    /// </summary>
+    public static UnitFloorRingPreparation PrepareCreationRings(
+        PlannedUnitFloor unit,
+        double minSegmentMetres = UnitFloorRings.DefaultMinSegmentMetres)
+    {
+        if (unit is null)
+        {
+            throw new ArgumentNullException(nameof(unit));
+        }
+
+        List<IReadOnlyList<(double X, double Y)>> allRings = new();
+        List<Polygon> survivingPolygons = new();
+        List<Polygon> droppedPolygons = new();
+
+        foreach (Polygon polygon in unit.Polygons)
+        {
+            if (polygon is null || polygon.IsEmpty)
+            {
+                continue;
+            }
+
+            IReadOnlyList<IReadOnlyList<(double X, double Y)>> rings = UnitFloorRings.FromPolygon(polygon, minSegmentMetres);
+            if (rings.Count == 0)
+            {
+                droppedPolygons.Add(polygon);
+                continue;
+            }
+
+            allRings.AddRange(rings);
+            survivingPolygons.Add(polygon);
+        }
+
+        return new UnitFloorRingPreparation(allRings, survivingPolygons, droppedPolygons);
+    }
+
+    /// <summary>
+    /// Computes host-floor deletion eligibility strictly from the geometric union of surviving
+    /// ring-convertible polygon parts of actually created unit floors, and guarantees that any host
+    /// floor with any failed or incomplete unit floor (either assigned to that host or overlapping
+    /// its outline) is never eligible for deletion (P0-3).
     /// </summary>
     public static IReadOnlyList<HostFloorCoverage> EvaluateDeletionEligibility(
         UnitFloorPlan plan,
@@ -262,10 +324,22 @@ public static class UnitFloorPlanner
 
         options ??= new UnitFloorPlanOptions();
 
-        List<Polygon> createdPolygons = createdUnits
-            .Where(unit => unit is not null)
-            .SelectMany(unit => unit.Polygons)
-            .ToList();
+        List<Polygon> createdPolygons = new();
+        List<PlannedUnitFloor> incompleteCreatedUnits = new();
+        foreach (PlannedUnitFloor unit in createdUnits)
+        {
+            if (unit is null)
+            {
+                continue;
+            }
+
+            UnitFloorRingPreparation ringPrep = PrepareCreationRings(unit);
+            createdPolygons.AddRange(ringPrep.SurvivingPolygons);
+            if (!ringPrep.IsComplete)
+            {
+                incompleteCreatedUnits.Add(unit);
+            }
+        }
 
         List<HostFloorCoverage> evaluated = new(plan.Hosts.Count);
         foreach (HostFloorCoverage hostCoverage in plan.Hosts)
@@ -275,11 +349,13 @@ public static class UnitFloorPlanner
             int createdUnitCount = createdUnits.Count(unit =>
                 unit is not null && IsSameHost(unit.Host, host));
 
-            bool hasFailedUnit = failedUnits.Any(unit =>
-                unit is not null && AffectsHost(unit, host, outline));
+            bool hasFailedOrIncompleteUnit = failedUnits.Any(unit =>
+                unit is not null && AffectsHost(unit, host, outline))
+                || incompleteCreatedUnits.Any(unit =>
+                    AffectsHost(unit, host, outline));
 
             double share = ComputeCoveredShare(outline, createdPolygons);
-            bool replaceable = !hasFailedUnit && share >= options.ReplaceCoverage;
+            bool replaceable = !hasFailedOrIncompleteUnit && share >= options.ReplaceCoverage;
             evaluated.Add(new HostFloorCoverage(host, createdUnitCount, share, replaceable));
         }
 

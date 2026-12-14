@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using NetTopologySuite.Geometries;
 using RevitGeoSuite.FloorPlanExport.Core.Bootstrap;
 using RevitGeoSuite.FloorPlanExport.Core.Gis;
@@ -385,6 +386,383 @@ public sealed class StandaloneImporterAndFileSafetyTests : IDisposable
 
         Assert.Contains("stair-1", ex.Message);
         Assert.Contains("rolling back", ex.Message);
+    }
+
+    [Fact]
+    public void P0_2_ForcedSidecarSaveFailure_RollsBackInsteadOfAssimilating()
+    {
+        bool assimilated = false;
+        bool rolledBack = false;
+        bool saved = false;
+
+        IOException ex = Assert.Throws<IOException>(() =>
+            StandaloneImportSafety.ExecuteWithReplacementRollbackGuard(
+                "station-shell",
+                startGroup: () => { },
+                runWork: () => ("ok", new StandaloneReplacementOutcome(
+                    preDeletedCanonicalIds: new[] { "wall-1" },
+                    replacedCanonicalIds: new[] { "wall-1" },
+                    failedItemIds: Array.Empty<string>())),
+                assimilateGroup: () => assimilated = true,
+                rollBackGroup: () =>
+                {
+                    rolledBack = true;
+                    return true;
+                },
+                persistSidecar: _ => throw new IOException("Simulated disk full while saving sidecar")));
+
+        Assert.Contains("Simulated disk full", ex.Message);
+        Assert.False(assimilated);
+        Assert.True(rolledBack);
+        Assert.False(saved);
+    }
+
+    [Theory]
+    [InlineData("station-shell")]
+    [InlineData("vertical-circulation")]
+    public void P0_1_LoadExistingSidecar_FailsClosedOnCorruptVersion2DifferentModelOrDirectory(string handoverKind)
+    {
+        bool isShell = handoverKind == "station-shell";
+        StandaloneSidecarModelIdentity activeModel = new("model-guid-active", "ActiveStation.rvt", @"C:\Models\ActiveStation.rvt");
+
+        // 1. Absent file -> returns null cleanly.
+        string absentPath = Path.Combine(_tempRoot, $"{handoverKind}-absent.json");
+        if (isShell)
+        {
+            Assert.Null(StandaloneImportSafety.LoadExistingShellSidecar(absentPath, activeModel, _ => null));
+        }
+        else
+        {
+            Assert.Null(StandaloneImportSafety.LoadExistingVerticalSidecar(absentPath, activeModel, _ => null));
+        }
+
+        // 2. Corrupt JSON -> fails closed (never treated as absent).
+        string corruptPath = Path.Combine(_tempRoot, $"{handoverKind}-corrupt.json");
+        File.WriteAllText(corruptPath, "{ not valid json");
+        Assert.Throws<InvalidOperationException>(() =>
+        {
+            if (isShell)
+            {
+                StandaloneImportSafety.LoadExistingShellSidecar(corruptPath, activeModel, _ => null);
+            }
+            else
+            {
+                StandaloneImportSafety.LoadExistingVerticalSidecar(corruptPath, activeModel, _ => null);
+            }
+        });
+
+        // 3. Version-2 sidecar from a different model -> fails closed (never treated as absent).
+        string v2DifferentModelPath = Path.Combine(_tempRoot, $"{handoverKind}-v2-other-model.json");
+        string format = isShell ? ShellImportLinkFile.Format : VerticalImportLinkFile.Format;
+        File.WriteAllText(
+            v2DifferentModelPath,
+            $"{{\"format\":\"{format}\",\"version\":2,\"model\":{{\"modelId\":\"model-guid-other\",\"title\":\"Other.rvt\",\"path\":\"C:\\\\Other.rvt\"}},\"elements\":[]}}");
+        InvalidOperationException v2Ex = Assert.Throws<InvalidOperationException>(() =>
+        {
+            if (isShell)
+            {
+                StandaloneImportSafety.LoadExistingShellSidecar(v2DifferentModelPath, activeModel, _ => null);
+            }
+            else
+            {
+                StandaloneImportSafety.LoadExistingVerticalSidecar(v2DifferentModelPath, activeModel, _ => null);
+            }
+        });
+        Assert.Contains("version 2", v2Ex.Message);
+
+        // 4. Directory at sidecar path -> fails closed.
+        string dirPath = Path.Combine(_tempRoot, $"{handoverKind}-dir.json");
+        Directory.CreateDirectory(dirPath);
+        Assert.Throws<InvalidOperationException>(() =>
+        {
+            if (isShell)
+            {
+                StandaloneImportSafety.LoadExistingShellSidecar(dirPath, activeModel, _ => null);
+            }
+            else
+            {
+                StandaloneImportSafety.LoadExistingVerticalSidecar(dirPath, activeModel, _ => null);
+            }
+        });
+
+        // 5. Valid same-model sidecar -> loads cleanly.
+        string validPath = Path.Combine(_tempRoot, $"{handoverKind}-valid.json");
+        if (isShell)
+        {
+            new ShellImportLinkFile
+            {
+                Model = new ShellImportLinkModel
+                {
+                    ModelId = "model-guid-active",
+                    Title = "ActiveStation.rvt",
+                    Path = @"C:\Models\ActiveStation.rvt",
+                },
+            }.Save(validPath);
+            ShellImportLinkFile? loaded = StandaloneImportSafety.LoadExistingShellSidecar(validPath, activeModel, _ => null);
+            Assert.NotNull(loaded);
+            Assert.Equal("model-guid-active", loaded!.Model.ModelId);
+        }
+        else
+        {
+            new VerticalImportLinkFile
+            {
+                Model = new VerticalImportLinkModel
+                {
+                    ModelId = "model-guid-active",
+                    Title = "ActiveStation.rvt",
+                    Path = @"C:\Models\ActiveStation.rvt",
+                },
+            }.Save(validPath);
+            VerticalImportLinkFile? loaded = StandaloneImportSafety.LoadExistingVerticalSidecar(validPath, activeModel, _ => null);
+            Assert.NotNull(loaded);
+            Assert.Equal("model-guid-active", loaded!.Model.ModelId);
+        }
+    }
+
+    [Theory]
+    [InlineData("station-shell")]
+    [InlineData("vertical-circulation")]
+    public void P0_2_TransactionalSidecar_ConsistentAcrossSaveFailureAssimilationFailureAndRetry(string handoverKind)
+    {
+        // Case A: Forced sidecar save failure (path blocked by directory) -> group rolled back, not assimilated, retry succeeds once cleared.
+        string blockedPath = Path.Combine(_tempRoot, $"{handoverKind}-blocked.json");
+        Directory.CreateDirectory(blockedPath);
+
+        string groupState = "Uninitialized";
+        using (StandaloneSidecarTransaction blockedTx = new(blockedPath))
+        {
+            Assert.Throws<IOException>(() =>
+                StandaloneImportSafety.ExecuteWithReplacementRollbackGuard(
+                    handoverKind,
+                    startGroup: () => groupState = "Started",
+                    runWork: () => ("{\"v\":1}", new StandaloneReplacementOutcome(
+                        new[] { "item-1" },
+                        new[] { "item-1" },
+                        Array.Empty<string>())),
+                    assimilateGroup: () => groupState = "Committed",
+                    rollBackGroup: () =>
+                    {
+                        groupState = "RolledBack";
+                        return true;
+                    },
+                    persistSidecar: json => blockedTx.Apply(json),
+                    rollbackSidecar: blockedTx.Rollback,
+                    finalizeSidecar: blockedTx.Complete));
+        }
+
+        Assert.Equal("RolledBack", groupState);
+
+        // Clear blocker and retry -> commits cleanly and writes sidecar.
+        Directory.Delete(blockedPath);
+        groupState = "Uninitialized";
+        using (StandaloneSidecarTransaction retryNewTx = new(blockedPath))
+        {
+            StandaloneImportSafety.ExecuteWithReplacementRollbackGuard(
+                handoverKind,
+                startGroup: () => groupState = "Started",
+                runWork: () => ("{\"v\":1}", new StandaloneReplacementOutcome(
+                    new[] { "item-1" },
+                    new[] { "item-1" },
+                    Array.Empty<string>())),
+                assimilateGroup: () => groupState = "Committed",
+                rollBackGroup: () =>
+                {
+                    groupState = "RolledBack";
+                    return true;
+                },
+                persistSidecar: json => retryNewTx.Apply(json),
+                rollbackSidecar: retryNewTx.Rollback,
+                finalizeSidecar: retryNewTx.Complete);
+        }
+
+        Assert.Equal("Committed", groupState);
+        Assert.Equal("{\"v\":1}", File.ReadAllText(blockedPath));
+
+        // Case B: Assimilation fails AFTER persisting updated sidecar -> Revit rolls back AND previous sidecar is restored byte-for-byte; retry succeeds.
+        string existingPath = Path.Combine(_tempRoot, $"{handoverKind}-existing.json");
+        const string originalJson = "{\"v\":\"original\"}";
+        File.WriteAllText(existingPath, originalJson);
+
+        groupState = "Uninitialized";
+        using (StandaloneSidecarTransaction failAssimilateTx = new(existingPath))
+        {
+            Assert.Throws<InvalidOperationException>(() =>
+                StandaloneImportSafety.ExecuteWithReplacementRollbackGuard(
+                    handoverKind,
+                    startGroup: () => groupState = "Started",
+                    runWork: () => ("{\"v\":\"updated\"}", new StandaloneReplacementOutcome(
+                        new[] { "item-1" },
+                        new[] { "item-1" },
+                        Array.Empty<string>())),
+                    assimilateGroup: () => throw new InvalidOperationException("Simulated Revit Assimilate failure"),
+                    rollBackGroup: () =>
+                    {
+                        groupState = "RolledBack";
+                        return true;
+                    },
+                    persistSidecar: json => failAssimilateTx.Apply(json),
+                    rollbackSidecar: failAssimilateTx.Rollback,
+                    finalizeSidecar: failAssimilateTx.Complete));
+        }
+
+        Assert.Equal("RolledBack", groupState);
+        Assert.Equal(originalJson, File.ReadAllText(existingPath));
+        Assert.Empty(Directory.EnumerateFiles(_tempRoot, $"{handoverKind}-existing.json.bak.*"));
+
+        // Retry after assimilation failure succeeds cleanly.
+        groupState = "Uninitialized";
+        using (StandaloneSidecarTransaction retryExistingTx = new(existingPath))
+        {
+            StandaloneImportSafety.ExecuteWithReplacementRollbackGuard(
+                handoverKind,
+                startGroup: () => groupState = "Started",
+                runWork: () => ("{\"v\":\"updated\"}", new StandaloneReplacementOutcome(
+                    new[] { "item-1" },
+                    new[] { "item-1" },
+                    Array.Empty<string>())),
+                assimilateGroup: () => groupState = "Committed",
+                rollBackGroup: () =>
+                {
+                    groupState = "RolledBack";
+                    return true;
+                },
+                persistSidecar: json => retryExistingTx.Apply(json),
+                rollbackSidecar: retryExistingTx.Rollback,
+                finalizeSidecar: retryExistingTx.Complete);
+        }
+
+        Assert.Equal("Committed", groupState);
+        Assert.Equal("{\"v\":\"updated\"}", File.ReadAllText(existingPath));
+        Assert.Empty(Directory.EnumerateFiles(_tempRoot, $"{handoverKind}-existing.json.bak.*"));
+
+        // Case C: First-time import (no prior sidecar) fails during assimilation -> newly written sidecar is removed cleanly.
+        string freshPath = Path.Combine(_tempRoot, $"{handoverKind}-fresh.json");
+        groupState = "Uninitialized";
+        using (StandaloneSidecarTransaction freshFailTx = new(freshPath))
+        {
+            Assert.Throws<InvalidOperationException>(() =>
+                StandaloneImportSafety.ExecuteWithReplacementRollbackGuard(
+                    handoverKind,
+                    startGroup: () => groupState = "Started",
+                    runWork: () => ("{\"v\":\"first\"}", new StandaloneReplacementOutcome(
+                        Array.Empty<string>(),
+                        Array.Empty<string>(),
+                        Array.Empty<string>())),
+                    assimilateGroup: () => throw new InvalidOperationException("Simulated Revit Assimilate failure on fresh import"),
+                    rollBackGroup: () =>
+                    {
+                        groupState = "RolledBack";
+                        return true;
+                    },
+                    persistSidecar: json => freshFailTx.Apply(json),
+                    rollbackSidecar: freshFailTx.Rollback,
+                    finalizeSidecar: freshFailTx.Complete));
+        }
+
+        Assert.Equal("RolledBack", groupState);
+        Assert.False(File.Exists(freshPath));
+    }
+
+    [Fact]
+    public void P0_3_PrepareCreationRings_RejectsIncompleteMultipartGeometryInSyntheticHandlerFlow()
+    {
+        Polygon survivingPart = Box(0, 0, 10, 10);
+        Polygon collapsingPart = Box(20, 0, 15020, 0.001);
+        MultiPolygon geometry = Factory.CreateMultiPolygon(new[] { survivingPart, collapsingPart });
+
+        HostFloorOutline host = new("host-uid-handler", 402, 1, "Concourse", geometry);
+        UnitFloorSource multipartUnit = new("u-multi-handler", geometry);
+        UnitFloorPlan plan = UnitFloorPlanner.Plan(new[] { multipartUnit }, new[] { host });
+        PlannedUnitFloor planned = Assert.Single(plan.Units);
+
+        // Synthetic UnitFloorsHandlers.Create loop using UnitFloorPlanner.PrepareCreationRings.
+        List<PlannedUnitFloor> createdUnits = new();
+        List<PlannedUnitFloor> failedUnits = new();
+        UnitFloorRingPreparation ringPrep = UnitFloorPlanner.PrepareCreationRings(planned);
+        Assert.False(ringPrep.IsComplete);
+        Assert.Single(ringPrep.SurvivingPolygons);
+        Assert.Single(ringPrep.DroppedPolygons);
+
+        if (!ringPrep.IsComplete)
+        {
+            failedUnits.Add(planned);
+        }
+        else
+        {
+            createdUnits.Add(planned);
+        }
+
+        IReadOnlyList<HostFloorCoverage> evaluated = UnitFloorPlanner.EvaluateDeletionEligibility(
+            plan,
+            createdUnits,
+            failedUnits);
+        HostFloorCoverage hostResult = Assert.Single(evaluated);
+        Assert.Equal(0d, hostResult.CoveredShare, 6);
+        Assert.False(hostResult.Replaceable);
+    }
+
+    [Fact]
+    public void P0_1_P0_2_HandlersFailClosedOnUnreadableOrVersion2SidecarAndSidecarSaveFailure()
+    {
+        string repoRoot = FindRepoRoot();
+        string shellHandler = File.ReadAllText(Path.Combine(repoRoot, "src", "RevitGeoSuite.Shell", "Handlers", "ShellImportHandlers.cs"));
+        string verticalHandler = File.ReadAllText(Path.Combine(repoRoot, "src", "RevitGeoSuite.Shell", "Handlers", "VerticalImportHandlers.cs"));
+
+        // Blocker 1: Handlers must NOT catch sidecar load exceptions and treat an existing unreadable/v2 sidecar as absent.
+        Assert.DoesNotContain("treating all items as new", shellHandler, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("treating all items as new", verticalHandler, StringComparison.OrdinalIgnoreCase);
+
+        // Blocker 2: Handlers must NOT swallow sidecar save failure into a warning after committing the transaction group.
+        Assert.DoesNotContain("link file could not be written", shellHandler, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("link file could not be written", verticalHandler, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void P0_3_MultipartUnitLosingPartOnRingConversion_UsesSurvivingCoverageAndIsNotReplaceable()
+    {
+        // Host floor covers two disjoint parts: 10m x 10m (100 m^2) + 15000m x 0.001m (15 m^2) = 115 m^2 total.
+        // Part 2 has area 15 m^2 >= MinPartArea (0.05 m^2), so UnitFloorPlanner.Plan keeps it,
+        // yet its 1 mm width is narrower than UnitFloorRings.DefaultMinSegmentMetres (2 mm), so ring conversion drops Part 2!
+        // Surviving coverage is 100 / 115 = 86.9565% (< 95%), so the host floor MUST NOT be reported as 100% replaceable.
+        Polygon survivingPart = Box(0, 0, 10, 10);
+        Polygon collapsingPart = Box(20, 0, 15020, 0.001);
+        Assert.Empty(UnitFloorRings.FromPolygon(collapsingPart));
+
+        MultiPolygon geometry = Factory.CreateMultiPolygon(new[] { survivingPart, collapsingPart });
+        HostFloorOutline host = new("host-uid-multi", 401, 1, "Concourse", geometry);
+        UnitFloorSource multipartUnit = new("u-multi", geometry);
+
+        UnitFloorPlan plan = UnitFloorPlanner.Plan(new[] { multipartUnit }, new[] { host });
+        PlannedUnitFloor planned = Assert.Single(plan.Units);
+        Assert.Equal(2, planned.Polygons.Count);
+
+        IReadOnlyList<HostFloorCoverage> evaluated = UnitFloorPlanner.EvaluateDeletionEligibility(
+            plan,
+            createdUnits: new[] { planned },
+            failedUnits: Array.Empty<PlannedUnitFloor>());
+
+        HostFloorCoverage result = Assert.Single(evaluated);
+        Assert.InRange(result.CoveredShare, 0.869d, 0.870d);
+        Assert.False(result.Replaceable);
+    }
+
+    private static string FindRepoRoot([CallerFilePath] string sourceFilePath = "")
+    {
+        foreach (string start in new[] { Path.GetDirectoryName(sourceFilePath) ?? string.Empty, AppContext.BaseDirectory, Directory.GetCurrentDirectory() })
+        {
+            string? dir = start;
+            while (!string.IsNullOrEmpty(dir))
+            {
+                if (File.Exists(Path.Combine(dir, "RevitGeoSuite.sln")))
+                {
+                    return dir;
+                }
+
+                dir = Path.GetDirectoryName(dir);
+            }
+        }
+
+        throw new InvalidOperationException("Could not locate RevitGeoSuite.sln.");
     }
 
     // -------------------------------------------------------------------------

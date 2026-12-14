@@ -65,9 +65,9 @@ public sealed class ShellImportLinkFile
             throw new InvalidDataException($"{path} is not a station shell import link file.");
         }
 
-        if (file.Version > CurrentVersion)
+        if (file.Version < 1 || file.Version > CurrentVersion)
         {
-            throw new InvalidDataException($"{path} has version {file.Version}; this build reads up to {CurrentVersion}.");
+            throw new InvalidDataException($"{path} has version {file.Version}; this build reads versions 1..{CurrentVersion}.");
         }
 
         return file;
@@ -88,6 +88,9 @@ public sealed class ShellImportLinkFile
         return map;
     }
 
+    /// <summary>Serializes this link sidecar to canonical indented JSON.</summary>
+    public string SerializeJson() => JsonConvert.SerializeObject(this, Formatting.Indented);
+
     /// <summary>Atomic write through a temporary file + replace/move so readers never observe partial JSON.</summary>
     public void Save(string path)
     {
@@ -102,16 +105,35 @@ public sealed class ShellImportLinkFile
             Directory.CreateDirectory(directory!);
         }
 
-        string json = JsonConvert.SerializeObject(this, Formatting.Indented);
-        string temp = path + ".tmp";
-        File.WriteAllText(temp, json, new UTF8Encoding(false));
-        if (File.Exists(path))
+        string json = SerializeJson();
+        string temp = $"{path}.{Guid.NewGuid():N}.tmp";
+        try
         {
-            File.Replace(temp, path, null);
+            File.WriteAllText(temp, json, new UTF8Encoding(false));
+            if (File.Exists(path))
+            {
+                File.Replace(temp, path, null);
+            }
+            else
+            {
+                File.Move(temp, path);
+            }
         }
-        else
+        finally
         {
-            File.Move(temp, path);
+            if (File.Exists(temp))
+            {
+                try
+                {
+                    File.Delete(temp);
+                }
+                catch (IOException)
+                {
+                }
+                catch (UnauthorizedAccessException)
+                {
+                }
+            }
         }
     }
 

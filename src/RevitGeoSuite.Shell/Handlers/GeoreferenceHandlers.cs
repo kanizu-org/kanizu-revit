@@ -543,8 +543,9 @@ public sealed class GeoreferenceRevertHandler : IRpcHandler
             }
 
             GeoreferenceUndoStorage.ValidateForRestore(snapshot);
-            bool capturedLocationStillExists = !snapshot.HasProjectLocationIdentity()
-                || (document.GetElement(snapshot.ProjectLocationUniqueId!) is ProjectLocation capturedLocation && capturedLocation.IsValidObject);
+            bool capturedLocationStillExists = snapshot.HasProjectLocationIdentity()
+                && document.GetElement(snapshot.ProjectLocationUniqueId!) is ProjectLocation capturedLocation
+                && capturedLocation.IsValidObject;
             GeoreferenceUndoStorage.ValidateTargetProjectLocation(
                 snapshot,
                 projectLocation.UniqueId,
@@ -552,12 +553,10 @@ public sealed class GeoreferenceRevertHandler : IRpcHandler
                 capturedLocationStillExists,
                 document.SiteLocation?.UniqueId);
 
-            // Target the exact verified ProjectLocation element rather than trusting an unchecked active site.
-            ProjectLocation targetLocation = snapshot.HasProjectLocationIdentity()
-                ? (document.GetElement(snapshot.ProjectLocationUniqueId!) as ProjectLocation
-                    ?? throw new InvalidOperationException(
-                        $"Cannot revert georeference: target ProjectLocation '{snapshot.ProjectLocationUniqueId}' could not be resolved."))
-                : projectLocation;
+            // Target the exact verified ProjectLocation element strictly by UniqueId (never fall back to unchecked active site).
+            ProjectLocation targetLocation = document.GetElement(snapshot.ProjectLocationUniqueId!) as ProjectLocation
+                ?? throw new InvalidOperationException(
+                    $"Cannot revert georeference: target ProjectLocation '{snapshot.ProjectLocationUniqueId}' could not be resolved.");
             double normalizedAngleRadians = GeoreferenceUndoStorage.NormalizeAngleRadians(snapshot.AngleRadians);
 
             using Transaction tx = new Transaction(document, "Revert Georeference");

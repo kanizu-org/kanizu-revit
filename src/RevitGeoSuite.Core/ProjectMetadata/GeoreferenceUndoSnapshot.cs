@@ -93,37 +93,31 @@ public sealed class GeoreferenceUndoSnapshot
             ? activeUid
             : activeProjectLocationName!.Trim();
 
-        if (snapshot.HasProjectLocationIdentity())
+        if (!snapshot.HasProjectLocationIdentity())
         {
-            string expectedUid = snapshot.ProjectLocationUniqueId!.Trim();
-            string expectedLabel = string.IsNullOrWhiteSpace(snapshot.ProjectLocationName)
-                ? expectedUid
-                : snapshot.ProjectLocationName!.Trim();
-
-            if (!capturedLocationStillExists)
-            {
-                throw new InvalidOperationException(
-                    $"Cannot revert georeference: the originally modified site '{expectedLabel}' (UniqueId '{expectedUid}') " +
-                    "no longer exists in this model. Refusing to write to a different active site.");
-            }
-
-            if (!string.Equals(expectedUid, activeUid, StringComparison.Ordinal))
-            {
-                throw new InvalidOperationException(
-                    $"Cannot revert georeference: the active site '{activeLabel}' (UniqueId '{activeUid}') does not match " +
-                    $"the site '{expectedLabel}' (UniqueId '{expectedUid}') recorded in the undo snapshot. " +
-                    $"Switch back to '{expectedLabel}' before reverting.");
-            }
+            throw new InvalidOperationException(
+                "Cannot revert georeference: this legacy undo snapshot does not record a verifiable ProjectLocation UniqueId. " +
+                "Refusing to revert against an unverified active site.");
         }
-        else if (!string.IsNullOrWhiteSpace(snapshot.ProjectLocationName))
+
+        string expectedUid = snapshot.ProjectLocationUniqueId!.Trim();
+        string expectedLabel = string.IsNullOrWhiteSpace(snapshot.ProjectLocationName)
+            ? expectedUid
+            : snapshot.ProjectLocationName!.Trim();
+
+        if (!capturedLocationStillExists)
         {
-            string expectedName = snapshot.ProjectLocationName!.Trim();
-            if (!string.Equals(expectedName, activeProjectLocationName?.Trim(), StringComparison.OrdinalIgnoreCase))
-            {
-                throw new InvalidOperationException(
-                    $"Cannot revert georeference: the active site '{activeLabel}' does not match " +
-                    $"the site '{expectedName}' recorded in the undo snapshot.");
-            }
+            throw new InvalidOperationException(
+                $"Cannot revert georeference: the originally modified site '{expectedLabel}' (UniqueId '{expectedUid}') " +
+                "no longer exists in this model. Refusing to write to a different active site.");
+        }
+
+        if (!string.Equals(expectedUid, activeUid, StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException(
+                $"Cannot revert georeference: the active site '{activeLabel}' (UniqueId '{activeUid}') does not match " +
+                $"the site '{expectedLabel}' (UniqueId '{expectedUid}') recorded in the undo snapshot. " +
+                $"Switch back to '{expectedLabel}' before reverting.");
         }
 
         if (!string.IsNullOrWhiteSpace(snapshot.SiteLocationUniqueId)

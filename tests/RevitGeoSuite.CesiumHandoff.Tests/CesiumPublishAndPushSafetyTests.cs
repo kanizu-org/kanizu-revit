@@ -211,7 +211,279 @@ public sealed class CesiumPublishAndPushSafetyTests : IDisposable
             builder.DeleteStagingLayout(staging);
         }
     }
+
+    [Fact]
+    public void P1_4_PublishLayout_RefusesSymlinkedDestinationAncestor()
+    {
+        string externalTarget = Path.Combine(_root, "ancestor-external-target");
+        Directory.CreateDirectory(externalTarget);
+        string linkedParent = Path.Combine(_root, "linked-parent");
+        try
+        {
+            Directory.CreateSymbolicLink(linkedParent, externalTarget);
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or PlatformNotSupportedException)
+        {
+            return;
+        }
+
+        string destThroughSymlink = Path.Combine(linkedParent, "nested", "package-dest");
+        var builder = new CesiumPackageLayoutBuilder();
+
+        Assert.Throws<InvalidOperationException>(() => builder.ValidatePublishDestination(destThroughSymlink));
+        Assert.Throws<InvalidOperationException>(() => builder.CreateStagingLayout(destThroughSymlink));
+
+        // Even with a staging layout prepared elsewhere, PublishLayout must refuse the symlinked ancestor.
+        string safeScratchDest = Path.Combine(_root, "safe-scratch-dest");
+        CesiumPackageLayout staging = CreateStagedValidPackage(builder, safeScratchDest);
+        try
+        {
+            InvalidOperationException ex = Assert.Throws<InvalidOperationException>(() =>
+                builder.PublishLayout(staging, destThroughSymlink));
+            Assert.Contains("symbolic link", ex.Message);
+            Assert.Empty(Directory.EnumerateFileSystemEntries(externalTarget));
+        }
+        finally
+        {
+            builder.DeleteStagingLayout(staging);
+        }
+    }
 #endif
+
+    [Fact]
+    public void P1_4_PublishLayout_RefusesManifestMissingSchemaOrVersion()
+    {
+        var builder = new CesiumPackageLayoutBuilder();
+
+        string missingSchemaDest = Path.Combine(_root, "missing-schema");
+        Directory.CreateDirectory(Path.Combine(missingSchemaDest, "tiles"));
+        string tilesFile1 = Path.Combine(missingSchemaDest, "tiles", "tileset.json");
+        File.WriteAllText(tilesFile1, "{\"asset\":{\"version\":\"1.1\"}}");
+        File.WriteAllText(
+            Path.Combine(missingSchemaDest, "cesium-package.json"),
+            "{\"version\":1,\"packageId\":\"pkg-1\",\"tiles\":{\"tileset\":\"tiles/tileset.json\"}}");
+
+        CesiumPackageLayout staging1 = CreateStagedValidPackage(builder, missingSchemaDest);
+        try
+        {
+            Assert.Throws<InvalidOperationException>(() => builder.PublishLayout(staging1, missingSchemaDest));
+            Assert.Equal("{\"asset\":{\"version\":\"1.1\"}}", File.ReadAllText(tilesFile1));
+        }
+        finally
+        {
+            builder.DeleteStagingLayout(staging1);
+        }
+
+        string missingVersionDest = Path.Combine(_root, "missing-version");
+        Directory.CreateDirectory(Path.Combine(missingVersionDest, "tiles"));
+        string tilesFile2 = Path.Combine(missingVersionDest, "tiles", "tileset.json");
+        File.WriteAllText(tilesFile2, "{\"asset\":{\"version\":\"1.1\"}}");
+        File.WriteAllText(
+            Path.Combine(missingVersionDest, "cesium-package.json"),
+            "{\"schema\":\"revitgeosuite.cesium-package\",\"packageId\":\"pkg-2\",\"tiles\":{\"tileset\":\"tiles/tileset.json\"}}");
+
+        CesiumPackageLayout staging2 = CreateStagedValidPackage(builder, missingVersionDest);
+        try
+        {
+            Assert.Throws<InvalidOperationException>(() => builder.PublishLayout(staging2, missingVersionDest));
+            Assert.Equal("{\"asset\":{\"version\":\"1.1\"}}", File.ReadAllText(tilesFile2));
+        }
+        finally
+        {
+            builder.DeleteStagingLayout(staging2);
+        }
+    }
+
+    [Fact]
+    public void P1_4_PublishLayout_RefusesUndeclaredNestedManifestAndPreservesUnrelatedFiles()
+    {
+        string dest = Path.Combine(_root, "undeclared-nested-manifest");
+        var builder = new CesiumPackageLayoutBuilder();
+        CesiumPackageLayout initial = builder.CreateLayout(dest);
+        File.WriteAllText(Path.Combine(initial.TilesDirectory, "tileset.json"), "{\"asset\":{\"version\":\"1.1\"}}");
+        File.WriteAllText(Path.Combine(initial.GisDirectory, "synthetic.gpkg"), "old-gpkg");
+        builder.WriteManifest(initial, CreateFullInputs());
+
+        // Plant an unrelated user file in tiles/ and an undeclared nested handoff-package-* manifest
+        // attempting to claim ownership of that unrelated file via ".." traversal.
+        string unrelatedInTiles = Path.Combine(initial.TilesDirectory, "unrelated-user.txt");
+        File.WriteAllText(unrelatedInTiles, "preserve-me-tiles");
+        string unrelatedInGis = Path.Combine(initial.GisDirectory, "unrelated-gis.txt");
+        File.WriteAllText(unrelatedInGis, "preserve-me-gis");
+
+        string nestedDir = Path.Combine(initial.GisDirectory, "handoff-package-20261214-000000");
+        Directory.CreateDirectory(nestedDir);
+        File.WriteAllText(
+            Path.Combine(nestedDir, "package-manifest.json"),
+            "{\"files\":[{\"relativePath\":\"../../tiles/unrelated-user.txt\"},{\"relativePath\":\"../unrelated-gis.txt\"}]}");
+
+        CesiumPackageLayout staging = CreateStagedValidPackage(builder, dest);
+        try
+        {
+            Assert.Throws<InvalidOperationException>(() => builder.PublishLayout(staging, dest));
+            Assert.Equal("preserve-me-tiles", File.ReadAllText(unrelatedInTiles));
+            Assert.Equal("preserve-me-gis", File.ReadAllText(unrelatedInGis));
+            Assert.Equal("old-gpkg", File.ReadAllText(Path.Combine(initial.GisDirectory, "synthetic.gpkg")));
+        }
+        finally
+        {
+            builder.DeleteStagingLayout(staging);
+        }
+    }
+
+    [Fact]
+    public void P1_4_RepeatDefaultCesiumPublication_WithExportDiagnostics_SucceedsAndPreservesRootUnrelatedFiles()
+    {
+        string dest = Path.Combine(_root, "repeat-default-publish");
+        Directory.CreateDirectory(dest);
+        string unrelatedRootFile = Path.Combine(dest, "operator-notes.txt");
+        File.WriteAllText(unrelatedRootFile, "do-not-touch");
+
+        var builder = new CesiumPackageLayoutBuilder();
+
+        // First real default publication (includes gis/export-diagnostics.json, gis/gis-fields.json, tileset + glb + levels).
+        CesiumPackageLayout staging1 = builder.CreateStagingLayout(dest);
+        File.WriteAllText(
+            Path.Combine(staging1.TilesDirectory, "tileset.json"),
+            "{\"asset\":{\"version\":\"1.1\"},\"root\":{\"content\":{\"uri\":\"model.glb\"}}}");
+        File.WriteAllText(Path.Combine(staging1.TilesDirectory, "model.glb"), "glb-v1");
+        File.WriteAllText(Path.Combine(staging1.TilesDirectory, "levels.json"), "{\"levels\":[]}");
+        File.WriteAllText(Path.Combine(staging1.GisDirectory, "synthetic.gpkg"), "gpkg-v1");
+        File.WriteAllText(Path.Combine(staging1.GisDirectory, "gis-fields.json"), "{\"fields\":[]}");
+        File.WriteAllText(Path.Combine(staging1.GisDirectory, "export-diagnostics.json"), "{\"run\":1}");
+        CesiumPackageManifest manifest1 = builder.WriteManifest(staging1, CreateFullInputs());
+        CesiumPackageLayout published1 = builder.PublishLayout(staging1, dest);
+
+        Assert.True(File.Exists(Path.Combine(published1.GisDirectory, "export-diagnostics.json")));
+        Assert.Equal("do-not-touch", File.ReadAllText(unrelatedRootFile));
+
+        // Second real default publication to the same output folder MUST succeed!
+        CesiumPackageLayout staging2 = builder.CreateStagingLayout(dest);
+        File.WriteAllText(
+            Path.Combine(staging2.TilesDirectory, "tileset.json"),
+            "{\"asset\":{\"version\":\"1.1\"},\"root\":{\"content\":{\"uri\":\"model.glb\"}}}");
+        File.WriteAllText(Path.Combine(staging2.TilesDirectory, "model.glb"), "glb-v2");
+        File.WriteAllText(Path.Combine(staging2.TilesDirectory, "levels.json"), "{\"levels\":[]}");
+        File.WriteAllText(Path.Combine(staging2.GisDirectory, "synthetic.gpkg"), "gpkg-v2");
+        File.WriteAllText(Path.Combine(staging2.GisDirectory, "gis-fields.json"), "{\"fields\":[]}");
+        File.WriteAllText(Path.Combine(staging2.GisDirectory, "export-diagnostics.json"), "{\"run\":2}");
+        CesiumPackageManifest manifest2 = builder.WriteManifest(staging2, CreateFullInputs());
+        CesiumPackageLayout published2 = builder.PublishLayout(staging2, dest);
+
+        Assert.NotEqual(manifest1.PackageId, manifest2.PackageId);
+        Assert.Equal("gis/export-diagnostics.json", manifest1.Gis!.Diagnostics);
+        Assert.Equal("gis/export-diagnostics.json", manifest2.Gis!.Diagnostics);
+        Assert.Equal("glb-v2", File.ReadAllText(Path.Combine(published2.TilesDirectory, "model.glb")));
+        Assert.Equal("gpkg-v2", File.ReadAllText(Path.Combine(published2.GisDirectory, "synthetic.gpkg")));
+        Assert.Equal("{\"run\":2}", File.ReadAllText(Path.Combine(published2.GisDirectory, "export-diagnostics.json")));
+        Assert.Equal("do-not-touch", File.ReadAllText(unrelatedRootFile));
+    }
+
+    [Fact]
+    public void P1_4_PublishLayout_RefusesUndeclaredExportDiagnosticsAndPackageManifestTraversal()
+    {
+        var builder = new CesiumPackageLayoutBuilder();
+
+        // Case 1: gis/export-diagnostics.json exists on disk, but cesium-package.json did NOT declare it.
+        string undeclaredDiagDest = Path.Combine(_root, "undeclared-diagnostics");
+        CesiumPackageLayout initial1 = builder.CreateLayout(undeclaredDiagDest);
+        File.WriteAllText(Path.Combine(initial1.TilesDirectory, "tileset.json"), "{\"asset\":{\"version\":\"1.1\"}}");
+        File.WriteAllText(Path.Combine(initial1.GisDirectory, "synthetic.gpkg"), "old-gpkg");
+        CesiumPackageManifest manifest1 = builder.WriteManifest(initial1, CreateFullInputs());
+        Assert.Null(manifest1.Gis!.Diagnostics);
+        string plantedDiagnostics = Path.Combine(initial1.GisDirectory, "export-diagnostics.json");
+        File.WriteAllText(plantedDiagnostics, "{\"user\":\"custom\"}");
+
+        CesiumPackageLayout staging1 = CreateStagedValidPackage(builder, undeclaredDiagDest);
+        try
+        {
+            Assert.Throws<InvalidOperationException>(() => builder.PublishLayout(staging1, undeclaredDiagDest));
+            Assert.Equal("{\"user\":\"custom\"}", File.ReadAllText(plantedDiagnostics));
+        }
+        finally
+        {
+            builder.DeleteStagingLayout(staging1);
+        }
+
+        // Case 2: declared gis/package-manifest.json tries to escape into ../tiles/unrelated.txt.
+        string traversalDest = Path.Combine(_root, "manifest-traversal");
+        CesiumPackageLayout initial2 = builder.CreateLayout(traversalDest);
+        File.WriteAllText(Path.Combine(initial2.TilesDirectory, "tileset.json"), "{\"asset\":{\"version\":\"1.1\"}}");
+        string unrelatedInTiles = Path.Combine(initial2.TilesDirectory, "unrelated.txt");
+        File.WriteAllText(unrelatedInTiles, "keep-tiles-unrelated");
+        File.WriteAllText(Path.Combine(initial2.GisDirectory, "synthetic.gpkg"), "old-gpkg");
+        File.WriteAllText(
+            Path.Combine(initial2.GisDirectory, "package-manifest.json"),
+            "{\"files\":[{\"relativePath\":\"../tiles/unrelated.txt\"}]}");
+        File.WriteAllText(
+            initial2.ManifestPath,
+            "{\"schema\":\"revitgeosuite.cesium-package\",\"version\":1,\"packageId\":\"pkg-t\",\"tiles\":{\"tileset\":\"tiles/tileset.json\"},\"gis\":{\"format\":\"geopackage\",\"artifacts\":[{\"path\":\"gis/synthetic.gpkg\"}],\"packageManifest\":\"gis/package-manifest.json\"}}");
+
+        CesiumPackageLayout staging2 = CreateStagedValidPackage(builder, traversalDest);
+        try
+        {
+            Assert.Throws<InvalidOperationException>(() => builder.PublishLayout(staging2, traversalDest));
+            Assert.Equal("keep-tiles-unrelated", File.ReadAllText(unrelatedInTiles));
+        }
+        finally
+        {
+            builder.DeleteStagingLayout(staging2);
+        }
+    }
+
+    [Fact]
+    public async Task P1_4_ExplicitGisDiagnosticsPath_SurvivesPushAndThirdRepeatPublication()
+    {
+        string dest = Path.Combine(_root, "explicit-diag-push-repeat");
+        var builder = new CesiumPackageLayoutBuilder();
+
+        // Publication 1 with explicit GisDiagnosticsPath (mirroring CesiumExportHandlers).
+        CesiumPackageLayout staging1 = builder.CreateStagingLayout(dest);
+        File.WriteAllText(Path.Combine(staging1.TilesDirectory, "tileset.json"), "{\"asset\":{\"version\":\"1.1\"}}");
+        File.WriteAllText(Path.Combine(staging1.GisDirectory, "synthetic.gpkg"), "gpkg-1");
+        string diagPath1 = Path.Combine(staging1.GisDirectory, "export-diagnostics.json");
+        File.WriteAllText(diagPath1, "{\"exportedAtUtc\":\"2026-12-14T00:00:00Z\"}");
+        CesiumPackageBuildInputs inputs1 = CreateFullInputs("doc-key-diag");
+        inputs1.GisDiagnosticsPath = diagPath1;
+        CesiumPackageManifest m1 = builder.WriteManifest(staging1, inputs1);
+        Assert.Equal("gis/export-diagnostics.json", m1.Gis!.Diagnostics);
+        builder.PublishLayout(staging1, dest);
+
+        // Push to viewer rewrites cesium-package.json and MUST preserve gis.diagnostics.
+        var handler = new StubHttpMessageHandler(HttpStatusCode.OK, "{\"ok\":true}");
+        using HttpClient okHttp = new(handler);
+        using CesiumViewerPushClient pushClient = new(okHttp);
+        (CesiumPackageManifest pushedManifest, CesiumViewerPushResult pushResult) = await CesiumPackageFolderComposer.PushFolderAsync(
+            dest,
+            new CesiumPackageBuildInputs
+            {
+                BuildingId = "synthetic-building",
+                BuildingName = "Synthetic Building",
+                SourceModel = "Synthetic.rvt",
+                DocumentKey = "doc-key-diag",
+                ModelId = "8d7f3c1e-2b4a-4f1e-9a51-0d3c2e1f4b6a",
+                GeneratorVersion = "1.0.0",
+            },
+            pushClient.PushAsync,
+            "http://localhost:8080",
+            token: null,
+            CancellationToken.None);
+        Assert.Equal(CesiumViewerPushStatus.Success, pushResult.Status);
+        Assert.Equal("gis/export-diagnostics.json", pushedManifest.Gis!.Diagnostics);
+
+        // Publication 2 after push MUST still succeed, and ContentHash stays identical when only diagnostics timestamp changes.
+        CesiumPackageLayout staging2 = builder.CreateStagingLayout(dest);
+        File.WriteAllText(Path.Combine(staging2.TilesDirectory, "tileset.json"), "{\"asset\":{\"version\":\"1.1\"}}");
+        File.WriteAllText(Path.Combine(staging2.GisDirectory, "synthetic.gpkg"), "gpkg-1");
+        string diagPath2 = Path.Combine(staging2.GisDirectory, "export-diagnostics.json");
+        File.WriteAllText(diagPath2, "{\"exportedAtUtc\":\"2026-12-14T01:00:00Z\"}");
+        CesiumPackageBuildInputs inputs2 = CreateFullInputs("doc-key-diag");
+        inputs2.GisDiagnosticsPath = diagPath2;
+        CesiumPackageManifest m2 = builder.WriteManifest(staging2, inputs2);
+        Assert.Equal(m1.ContentHash, m2.ContentHash);
+        CesiumPackageLayout published2 = builder.PublishLayout(staging2, dest);
+        Assert.Equal("{\"exportedAtUtc\":\"2026-12-14T01:00:00Z\"}", File.ReadAllText(Path.Combine(published2.GisDirectory, "export-diagnostics.json")));
+    }
 
     // -------------------------------------------------------------------------
     // P1-5: cesium.push preserves CRS & Anchor and does NOT mutate manifest before push succeeds

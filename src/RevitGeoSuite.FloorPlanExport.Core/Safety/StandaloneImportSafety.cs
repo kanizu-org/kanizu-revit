@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Text;
+using Newtonsoft.Json;
 using RevitGeoSuite.FloorPlanExport.Core.Bootstrap;
 using RevitGeoSuite.FloorPlanExport.Core.ShellImport;
 using RevitGeoSuite.FloorPlanExport.Core.VerticalImport;
@@ -56,13 +58,338 @@ public sealed class StandaloneReplacementOutcome
 }
 
 /// <summary>
+/// Manages atomic, recoverable persistence of a standalone import link sidecar across a Revit
+/// <c>TransactionGroup</c> assimilation boundary (P0-2): writes and installs the new sidecar with a
+/// same-directory backup BEFORE assimilation so save failures roll back Revit cleanly, restores the
+/// exact pre-import sidecar (or deletes a newly created one) if assimilation fails, and cleans up the
+/// backup once assimilation commits.
+/// </summary>
+public sealed class StandaloneSidecarTransaction : IDisposable
+{
+    private byte[]? _originalBytes;
+    private bool _completed;
+
+    public StandaloneSidecarTransaction(string targetPath)
+    {
+        if (string.IsNullOrWhiteSpace(targetPath))
+        {
+            throw new ArgumentException("Sidecar path is required.", nameof(targetPath));
+        }
+
+        TargetPath = Path.GetFullPath(targetPath);
+    }
+
+    public string TargetPath { get; }
+
+    public string? BackupPath { get; private set; }
+
+    public bool HadPreviousFile { get; private set; }
+
+    public bool Applied { get; private set; }
+
+    /// <summary>
+    /// Atomically installs <paramref name="jsonContent"/> at <see cref="TargetPath"/>, retaining a
+    /// backup of any existing file so <see cref="Rollback"/> can restore it if assimilation fails.
+    /// </summary>
+    public void Apply(string jsonContent)
+    {
+        if (jsonContent is null)
+        {
+            throw new ArgumentNullException(nameof(jsonContent));
+        }
+
+        if (Directory.Exists(TargetPath))
+        {
+            throw new IOException($"Cannot write sidecar '{TargetPath}': path exists as a directory.");
+        }
+
+        string? directory = Path.GetDirectoryName(TargetPath);
+        if (!string.IsNullOrWhiteSpace(directory))
+        {
+            Directory.CreateDirectory(directory!);
+        }
+
+        if (File.Exists(TargetPath))
+        {
+            _originalBytes = File.ReadAllBytes(TargetPath);
+            HadPreviousFile = true;
+            BackupPath = $"{TargetPath}.bak.{Guid.NewGuid():N}";
+        }
+        else
+        {
+            _originalBytes = null;
+            HadPreviousFile = false;
+            BackupPath = null;
+        }
+
+        string tempPath = $"{TargetPath}.tmp.{Guid.NewGuid():N}";
+        try
+        {
+            File.WriteAllText(tempPath, jsonContent, new UTF8Encoding(false));
+            if (HadPreviousFile)
+            {
+                File.Replace(tempPath, TargetPath, BackupPath, ignoreMetadataErrors: true);
+            }
+            else
+            {
+                File.Move(tempPath, TargetPath);
+            }
+
+            Applied = true;
+        }
+        finally
+        {
+            TryDeleteFile(tempPath);
+        }
+    }
+
+    /// <summary>Finalizes the sidecar update after Revit assimilation commits by removing the backup.</summary>
+    public void Complete()
+    {
+        _completed = true;
+        if (!string.IsNullOrWhiteSpace(BackupPath))
+        {
+            TryDeleteFile(BackupPath!);
+        }
+    }
+
+    /// <summary>
+    /// Restores <see cref="TargetPath"/> to its exact pre-import state after Revit rollback:
+    /// restores the previous file from backup (or in-memory bytes), or deletes a newly created file.
+    /// </summary>
+    public void Rollback()
+    {
+        if (!Applied)
+        {
+            return;
+        }
+
+        if (HadPreviousFile)
+        {
+            if (!string.IsNullOrWhiteSpace(BackupPath) && File.Exists(BackupPath))
+            {
+                if (File.Exists(TargetPath))
+                {
+                    File.Replace(BackupPath!, TargetPath, null, ignoreMetadataErrors: true);
+                }
+                else
+                {
+                    File.Move(BackupPath!, TargetPath);
+                }
+            }
+            else if (_originalBytes is not null)
+            {
+                string restoreTemp = $"{TargetPath}.restore.{Guid.NewGuid():N}.tmp";
+                try
+                {
+                    File.WriteAllBytes(restoreTemp, _originalBytes);
+                    if (File.Exists(TargetPath))
+                    {
+                        File.Replace(restoreTemp, TargetPath, null, ignoreMetadataErrors: true);
+                    }
+                    else
+                    {
+                        File.Move(restoreTemp, TargetPath);
+                    }
+                }
+                finally
+                {
+                    TryDeleteFile(restoreTemp);
+                }
+            }
+            else
+            {
+                throw new IOException($"Cannot restore previous sidecar '{TargetPath}': no backup is available.");
+            }
+        }
+        else if (File.Exists(TargetPath))
+        {
+            File.Delete(TargetPath);
+        }
+
+        Applied = false;
+    }
+
+    public void Dispose()
+    {
+        if (_completed && !string.IsNullOrWhiteSpace(BackupPath))
+        {
+            TryDeleteFile(BackupPath!);
+        }
+    }
+
+    private static void TryDeleteFile(string path)
+    {
+        if (!File.Exists(path))
+        {
+            return;
+        }
+
+        try
+        {
+            File.Delete(path);
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
+    }
+}
+
+/// <summary>
 /// Pure safety guards for standalone station-shell and vertical-circulation imports (P0-1 and P0-2):
-/// validates sidecar model identity on load, rejects numeric-only or non-owned element targets, and
-/// enforces atomic rollback instead of assimilating partial destruction when any replacement fails
-/// after pre-delete.
+/// validates sidecar model identity on load, fails closed on unreadable/unsupported existing sidecars,
+/// rejects numeric-only or non-owned element targets, and enforces atomic rollback + recoverable
+/// sidecar persistence across Revit assimilation boundaries.
 /// </summary>
 public static class StandaloneImportSafety
 {
+    /// <summary>
+    /// Loads and validates an existing station-shell sidecar, failing closed whenever a sidecar entry
+    /// exists on disk but cannot be read, has an unsupported version/format, belongs to a different
+    /// model, or references invalid/non-owned elements (P0-1). Returns null ONLY when absent.
+    /// </summary>
+    public static ShellImportLinkFile? LoadExistingShellSidecar(
+        string sidecarPath,
+        StandaloneSidecarModelIdentity activeModel,
+        Func<string, LiveRevitElementDescriptor?> resolveLiveByUniqueId)
+    {
+        if (activeModel is null)
+        {
+            throw new ArgumentNullException(nameof(activeModel));
+        }
+
+        if (resolveLiveByUniqueId is null)
+        {
+            throw new ArgumentNullException(nameof(resolveLiveByUniqueId));
+        }
+
+        if (!ProbeExistingSidecar("station-shell", sidecarPath))
+        {
+            return null;
+        }
+
+        ShellImportLinkFile loaded;
+        try
+        {
+            loaded = ShellImportLinkFile.Load(sidecarPath);
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidDataException or IOException or UnauthorizedAccessException)
+        {
+            string sidecarLabel = string.IsNullOrWhiteSpace(sidecarPath)
+                ? "station-shell link sidecar"
+                : $"'{Path.GetFileName(sidecarPath)}'";
+            throw new InvalidOperationException(
+                $"Refusing to ignore existing station-shell link sidecar {sidecarLabel}: it could not be read or validated ({ex.Message}). " +
+                "Fix or remove the sidecar before retrying.",
+                ex);
+        }
+
+        ValidateSidecarModel(
+            "station-shell",
+            sidecarPath,
+            new StandaloneSidecarModelIdentity(loaded.Model?.ModelId, loaded.Model?.Title, loaded.Model?.Path),
+            activeModel,
+            loaded.Elements.Count);
+
+        ValidateShellSidecarLinks(loaded, sidecarPath, resolveLiveByUniqueId);
+        return loaded;
+    }
+
+    /// <summary>
+    /// Loads and validates an existing vertical-circulation sidecar, failing closed whenever a sidecar
+    /// entry exists on disk but cannot be read, has an unsupported version/format, belongs to a
+    /// different model, or references invalid/non-owned elements (P0-1). Returns null ONLY when absent.
+    /// </summary>
+    public static VerticalImportLinkFile? LoadExistingVerticalSidecar(
+        string sidecarPath,
+        StandaloneSidecarModelIdentity activeModel,
+        Func<string, LiveRevitElementDescriptor?> resolveLiveByUniqueId)
+    {
+        if (activeModel is null)
+        {
+            throw new ArgumentNullException(nameof(activeModel));
+        }
+
+        if (resolveLiveByUniqueId is null)
+        {
+            throw new ArgumentNullException(nameof(resolveLiveByUniqueId));
+        }
+
+        if (!ProbeExistingSidecar("vertical-circulation", sidecarPath))
+        {
+            return null;
+        }
+
+        VerticalImportLinkFile loaded;
+        try
+        {
+            loaded = VerticalImportLinkFile.Load(sidecarPath);
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidDataException or IOException or UnauthorizedAccessException)
+        {
+            string sidecarLabel = string.IsNullOrWhiteSpace(sidecarPath)
+                ? "vertical-circulation link sidecar"
+                : $"'{Path.GetFileName(sidecarPath)}'";
+            throw new InvalidOperationException(
+                $"Refusing to ignore existing vertical-circulation link sidecar {sidecarLabel}: it could not be read or validated ({ex.Message}). " +
+                "Fix or remove the sidecar before retrying.",
+                ex);
+        }
+
+        ValidateSidecarModel(
+            "vertical-circulation",
+            sidecarPath,
+            new StandaloneSidecarModelIdentity(loaded.Model?.ModelId, loaded.Model?.Title, loaded.Model?.Path),
+            activeModel,
+            loaded.Elements.Count);
+
+        ValidateVerticalSidecarLinks(loaded, sidecarPath, resolveLiveByUniqueId);
+        return loaded;
+    }
+
+    private static bool ProbeExistingSidecar(string handoverKind, string sidecarPath)
+    {
+        if (string.IsNullOrWhiteSpace(sidecarPath))
+        {
+            return false;
+        }
+
+        string sidecarLabel = $"'{Path.GetFileName(sidecarPath)}'";
+        if (Directory.Exists(sidecarPath))
+        {
+            throw new InvalidOperationException(
+                $"Refusing to ignore existing {handoverKind} link sidecar {sidecarLabel}: the sidecar path exists as a directory.");
+        }
+
+        if (File.Exists(sidecarPath))
+        {
+            return true;
+        }
+
+        try
+        {
+            // Distinguish genuine absence from inaccessible paths or broken symlinks (which File.Exists reports as false).
+            _ = File.GetAttributes(sidecarPath);
+            return true;
+        }
+        catch (FileNotFoundException)
+        {
+            return false;
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return false;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new InvalidOperationException(
+                $"Refusing to ignore existing {handoverKind} link sidecar {sidecarLabel}: path could not be accessed ({ex.Message}).",
+                ex);
+        }
+    }
     /// <summary>
     /// Verifies that a loaded sidecar's recorded <c>Model</c> matches the active Revit document (P0-1).
     /// Throws <see cref="InvalidOperationException"/> when the sidecar belongs to a different model or
@@ -321,9 +648,11 @@ public static class StandaloneImportSafety
     }
 
     /// <summary>
-    /// Executes a standalone import transaction-group lifecycle with P0-2 rollback discipline:
-    /// runs the import work, verifies replacements after any pre-delete, assimilates ONLY on full
-    /// replacement success, and rolls back cleanly (skipping sidecar persistence) on any failure.
+    /// Executes a standalone import transaction-group lifecycle with P0-2 rollback and recoverable
+    /// sidecar persistence discipline: runs the import work, verifies replacements after any
+    /// pre-delete, persists the sidecar BEFORE assimilating so save failures roll back Revit cleanly,
+    /// assimilates ONLY after persistence succeeds, restores the sidecar if assimilation fails after
+    /// Revit rollback, and finalizes the sidecar once assimilation commits.
     /// </summary>
     public static TResult ExecuteWithReplacementRollbackGuard<TResult>(
         string handoverKind,
@@ -331,7 +660,9 @@ public static class StandaloneImportSafety
         Func<(TResult Result, StandaloneReplacementOutcome Outcome)> runWork,
         Action assimilateGroup,
         Func<bool> rollBackGroup,
-        Action<TResult> persistSidecar)
+        Action<TResult> persistSidecar,
+        Action? rollbackSidecar = null,
+        Action? finalizeSidecar = null)
     {
         if (startGroup is null)
         {
@@ -359,11 +690,14 @@ public static class StandaloneImportSafety
         }
 
         startGroup();
+        bool sidecarPersisted = false;
         TResult result;
         try
         {
             (TResult workResult, StandaloneReplacementOutcome outcome) = runWork();
             EnsureReplacementsSucceededAfterPreDelete(handoverKind, outcome);
+            persistSidecar(workResult);
+            sidecarPersisted = true;
             assimilateGroup();
             result = workResult;
         }
@@ -381,18 +715,54 @@ public static class StandaloneImportSafety
                 rollbackError = rbEx;
             }
 
+            Exception? sidecarRollbackError = null;
+            if (sidecarPersisted && rolledBack && rollbackSidecar is not null)
+            {
+                try
+                {
+                    rollbackSidecar();
+                }
+                catch (Exception scEx)
+                {
+                    sidecarRollbackError = scEx;
+                }
+            }
+
             if (!rolledBack)
             {
                 string rollbackDetail = rollbackError?.Message ?? "TransactionGroup.RollBack() did not report RolledBack.";
+                string sidecarNote = sidecarPersisted
+                    ? " The staged sidecar update and any backup were left intact for recovery."
+                    : string.Empty;
                 throw new InvalidOperationException(
-                    $"{ex.Message} Additionally, rolling back the {handoverKind} transaction group failed: {rollbackDetail}",
+                    $"{ex.Message} Additionally, rolling back the {handoverKind} transaction group failed: {rollbackDetail}{sidecarNote}",
                     rollbackError ?? ex);
+            }
+
+            if (sidecarRollbackError is not null)
+            {
+                throw new InvalidOperationException(
+                    $"{ex.Message} The {handoverKind} transaction group was rolled back, but restoring the previous link sidecar failed: {sidecarRollbackError.Message}",
+                    sidecarRollbackError);
             }
 
             throw;
         }
 
-        persistSidecar(result);
+        if (finalizeSidecar is not null)
+        {
+            try
+            {
+                finalizeSidecar();
+            }
+            catch (IOException)
+            {
+            }
+            catch (UnauthorizedAccessException)
+            {
+            }
+        }
+
         return result;
     }
 

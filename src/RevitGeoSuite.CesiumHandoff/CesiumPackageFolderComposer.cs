@@ -294,6 +294,8 @@ public static class CesiumPackageFolderComposer
             }
         }
 
+        string? diagnostics = ResolveExistingDiagnostics(root, inputs.GisDiagnosticsPath, previousGis?.Diagnostics);
+
         return new CesiumPackageGis
         {
             Format = gpkg.Count > 0 ? "geopackage" : "shapefile",
@@ -307,8 +309,31 @@ public static class CesiumPackageFolderComposer
                 })
                 .ToList(),
             PackageManifest = FindRelative(root, "package-manifest.json").FirstOrDefault(),
+            Diagnostics = diagnostics,
             Rules = inputs.GisRules ?? previousGis?.Rules,
         };
+    }
+
+    private static string? ResolveExistingDiagnostics(string root, string? explicitPath, string? previousPath)
+    {
+        string? candidate = !string.IsNullOrWhiteSpace(explicitPath) ? explicitPath : previousPath;
+        if (string.IsNullOrWhiteSpace(candidate))
+        {
+            return null;
+        }
+
+        string fullRoot = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        string trimmed = candidate!.Trim();
+        string fullCandidate = Path.IsPathRooted(trimmed)
+            ? Path.GetFullPath(trimmed)
+            : Path.GetFullPath(Path.Combine(fullRoot, trimmed.Replace('/', Path.DirectorySeparatorChar)));
+        string prefix = fullRoot + Path.DirectorySeparatorChar;
+        if (!fullCandidate.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) || !File.Exists(fullCandidate))
+        {
+            return null;
+        }
+
+        return fullCandidate.Substring(prefix.Length).Replace(Path.DirectorySeparatorChar, '/');
     }
 
     private static List<string> FindRelative(string root, string pattern)

@@ -163,18 +163,35 @@ public sealed class StandaloneFileSafetyTests
     }
 
     [Fact]
-    public void P1_2_ValidateTargetProjectLocation_AllowsLegacySnapshotWithoutRecordedLocationId()
+    public void P1_2_ValidateTargetProjectLocation_RefusesLegacySnapshotWithoutVerifiableLocationIdentity()
     {
-        GeoreferenceUndoSnapshot legacy = new()
+        GeoreferenceUndoSnapshot legacyBlank = new()
         {
-            Summary = "Legacy snapshot",
+            Summary = "Legacy snapshot without location identity",
         };
 
-        Assert.False(legacy.HasProjectLocationIdentity());
-        GeoreferenceUndoSnapshot.ValidateTargetProjectLocation(
-            legacy,
-            activeProjectLocationUniqueId: "loc-uid-any",
-            activeProjectLocationName: "Internal",
-            capturedLocationStillExists: true);
+        Assert.False(legacyBlank.HasProjectLocationIdentity());
+        InvalidOperationException blankEx = Assert.Throws<InvalidOperationException>(() =>
+            GeoreferenceUndoSnapshot.ValidateTargetProjectLocation(
+                legacyBlank,
+                activeProjectLocationUniqueId: "loc-uid-any",
+                activeProjectLocationName: "Internal",
+                capturedLocationStillExists: true));
+        Assert.Contains("ProjectLocation", blankEx.Message);
+
+        GeoreferenceUndoSnapshot legacyNameOnly = new()
+        {
+            ProjectLocationName = "Internal",
+            Summary = "Legacy snapshot with display name only",
+        };
+
+        Assert.False(legacyNameOnly.HasProjectLocationIdentity());
+        InvalidOperationException nameOnlyEx = Assert.Throws<InvalidOperationException>(() =>
+            GeoreferenceUndoSnapshot.ValidateTargetProjectLocation(
+                legacyNameOnly,
+                activeProjectLocationUniqueId: "loc-uid-any",
+                activeProjectLocationName: "Internal",
+                capturedLocationStillExists: true));
+        Assert.Contains("ProjectLocation", nameOnlyEx.Message);
     }
 }

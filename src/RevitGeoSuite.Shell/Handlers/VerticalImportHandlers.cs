@@ -252,7 +252,7 @@ internal static class VerticalImportWork
 
         string linkPath = VerticalImportLinkFile.PathFor(request.Path);
         VerticalImportLinkFile? existingLink = existingLinkOverride
-            ?? (loadSidecarLinkFile ? TryLoadExistingLinkFile(doc, linkPath, extraWarnings) : null);
+            ?? (loadSidecarLinkFile ? LoadExistingLinkFile(doc, linkPath) : null);
 
         Dictionary<string, VerticalImportLinkElement> existingByUniqueId = IndexVerticalEntriesByUniqueId(existingLink);
 
@@ -450,6 +450,7 @@ internal static class VerticalImportWork
         bool persistSidecarFile,
         out VerticalImportLinkFile? updatedLinkFile)
     {
+        updatedLinkFile = null;
         VerticalImportPlan plan = prepared.Plan;
         List<VerticalImportApplyResultItem> results = new();
         List<VerticalImportWarning> warnings = new(prepared.ExtraWarnings);
@@ -494,13 +495,22 @@ internal static class VerticalImportWork
 
         WarningCollector swallower = new();
 
-        TransactionGroup? ownedGroup = useOuterTransactionGroup ? null : new TransactionGroup(doc, "Import vertical circulation");
-        try
-        {
-            if (ownedGroup is not null && ownedGroup.Start() != TransactionStatus.Started)
+        using TransactionGroup? ownedGroup = useOuterTransactionGroup ? null : new TransactionGroup(doc, "Import vertical circulation");
+        using StandaloneSidecarTransaction? sidecarTransaction = persistSidecarFile
+            ? new StandaloneSidecarTransaction(prepared.LinkFilePath)
+            : null;
+
+        StandaloneImportSafety.ExecuteWithReplacementRollbackGuard(
+            "vertical-circulation",
+            startGroup: () =>
             {
-                throw new InvalidOperationException("Revit failed to start the vertical circulation import transaction group.");
-            }
+                if (ownedGroup is not null && ownedGroup.Start() != TransactionStatus.Started)
+                {
+                    throw new InvalidOperationException("Revit failed to start the vertical circulation import transaction group.");
+                }
+            },
+            runWork: () =>
+            {
 
             // 1. Delete previously linked elements marked for Update (and any upgraded FallbackDirectShape families).
             HashSet<string> updateCanonicalIds = CollectIdsToDeleteBeforeCreate(doc, plan, previousById);
@@ -889,60 +899,50 @@ internal static class VerticalImportWork
                 }
             }
 
-            // P0-2: Never assimilate partial destruction when any replacement failed or went missing after pre-delete.
-            StandaloneImportSafety.EnsureReplacementsSucceededAfterPreDelete(
-                "vertical-circulation",
-                new StandaloneReplacementOutcome(preDeletedCanonicalIds, replacedCanonicalIds, failedItemIds));
-
-            if (ownedGroup is not null)
+            return (nextLink, new StandaloneReplacementOutcome(preDeletedCanonicalIds, replacedCanonicalIds, failedItemIds));
+            },
+            assimilateGroup: () =>
             {
-                TransactionStatus assimilateStatus = ownedGroup.Assimilate();
-                if (assimilateStatus != TransactionStatus.Committed)
+                if (ownedGroup is not null)
                 {
-                    throw new InvalidOperationException(
-                        $"Revit did not assimilate the vertical circulation import transaction group (status: {assimilateStatus}).");
+                    TransactionStatus assimilateStatus = ownedGroup.Assimilate();
+                    if (assimilateStatus != TransactionStatus.Committed)
+                    {
+                        throw new InvalidOperationException(
+                            $"Revit did not assimilate the vertical circulation import transaction group (status: {assimilateStatus}).");
+                    }
                 }
-            }
-        }
-        catch (Exception ex)
-        {
-            if (ownedGroup is not null && ownedGroup.GetStatus() == TransactionStatus.Started)
+            },
+            rollBackGroup: () =>
             {
-                TransactionStatus rollbackStatus = ownedGroup.RollBack();
-                if (rollbackStatus != TransactionStatus.RolledBack)
+                if (ownedGroup is null)
                 {
-                    throw new InvalidOperationException(
-                        $"{ex.Message} Additionally, rolling back the vertical circulation import transaction group returned status '{rollbackStatus}'.",
-                        ex);
+                    return true;
                 }
-            }
 
-            throw;
-        }
-        finally
-        {
-            ownedGroup?.Dispose();
-        }
+                TransactionStatus status = ownedGroup.GetStatus();
+                if (status == TransactionStatus.Started)
+                {
+                    return ownedGroup.RollBack() == TransactionStatus.RolledBack;
+                }
+
+                return status == TransactionStatus.RolledBack;
+            },
+            persistSidecar: link =>
+            {
+                sidecarTransaction?.Apply(link.SerializeJson());
+            },
+            rollbackSidecar: () =>
+            {
+                sidecarTransaction?.Rollback();
+            },
+            finalizeSidecar: () =>
+            {
+                sidecarTransaction?.Complete();
+            });
 
         updatedLinkFile = nextLink;
-        string? savedLinkPath = null;
-        if (persistSidecarFile)
-        {
-            try
-            {
-                nextLink.Save(prepared.LinkFilePath);
-                savedLinkPath = prepared.LinkFilePath;
-            }
-            catch (Exception ex)
-            {
-                warnings.Add(new VerticalImportWarning(
-                    "VI-LINK-002",
-                    "verticalImport.warn.linkSaveFailed",
-                    string.Empty,
-                    VerticalImportWarningSeverity.Warning,
-                    $"Vertical circulation was imported, but the link file could not be written: {ex.Message}"));
-            }
-        }
+        string? savedLinkPath = persistSidecarFile ? prepared.LinkFilePath : null;
 
         if (swallower.WarningCount > 0)
         {
@@ -2680,45 +2680,15 @@ internal static class VerticalImportWork
         return parts;
     }
 
-    private static VerticalImportLinkFile? TryLoadExistingLinkFile(Document doc, string linkPath, List<VerticalImportWarning> warnings)
+    private static VerticalImportLinkFile? LoadExistingLinkFile(Document doc, string linkPath)
     {
-        if (!File.Exists(linkPath))
-        {
-            return null;
-        }
-
-        VerticalImportLinkFile loaded;
-        try
-        {
-            loaded = VerticalImportLinkFile.Load(linkPath);
-        }
-        catch (Exception ex) when (ex is JsonException or InvalidDataException or IOException or UnauthorizedAccessException)
-        {
-            warnings.Add(new VerticalImportWarning(
-                "VI-LINK-001",
-                "verticalImport.warn.linkLoadFailed",
-                string.Empty,
-                VerticalImportWarningSeverity.Warning,
-                $"Existing link file '{Path.GetFileName(linkPath)}' could not be read ({ex.Message}); treating all items as new."));
-            return null;
-        }
-
-        // P0-1: Refuse sidecars belonging to a different Revit model or containing non-owned/numeric-only targets.
-        StandaloneImportSafety.ValidateSidecarModel(
-            "vertical-circulation",
+        // P0-1: Fail closed on unreadable, corrupt, version-2+, different-model, or non-owned sidecars.
+        return StandaloneImportSafety.LoadExistingVerticalSidecar(
             linkPath,
-            new StandaloneSidecarModelIdentity(loaded.Model?.ModelId, loaded.Model?.Title, loaded.Model?.Path),
             ReadActiveModelIdentity(doc),
-            loaded.Elements.Count);
-
-        StandaloneImportSafety.ValidateVerticalSidecarLinks(
-            loaded,
-            linkPath,
             uid => doc.GetElement(uid) is { IsValidObject: true } element
                 ? KanizuBootstrapSyncCoordinator.DescribeLiveElement(element)
                 : null);
-
-        return loaded;
     }
 
     private static StandaloneSidecarModelIdentity ReadActiveModelIdentity(Document doc) =>
