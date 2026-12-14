@@ -18,6 +18,11 @@ public sealed class GeoProjectInfoStorage : IGeoProjectInfoStore
 
     public void Save(IDocumentHandle document, GeoProjectInfo info)
     {
+        Save(document, info, carryForwardIdentity: true);
+    }
+
+    public void Save(IDocumentHandle document, GeoProjectInfo info, bool carryForwardIdentity)
+    {
         if (info is null)
         {
             throw new ArgumentNullException(nameof(info));
@@ -25,11 +30,10 @@ public sealed class GeoProjectInfoStorage : IGeoProjectInfoStore
 
         RevitDocumentHandle handle = RequireRevitDocumentHandle(document);
         RevitExtensibleStorageGuard.EnsureWriteAllowed(handle.Document);
-        if (info.NeedsIdentityCarriedForward())
-        {
-            // Re-georeferencing builds a fresh GeoProjectInfo; the model's identity must survive it.
-            info.CarryForwardIdentity(Load(document));
-        }
+        // Re-georeferencing builds a fresh GeoProjectInfo and relies on carryForwardIdentity=true;
+        // explicit clear operations (such as ForgetStationFolder) pass carryForwardIdentity=false
+        // so cleared fields are persisted rather than restored from storage (P1-1).
+        info.PrepareIdentityForSave(() => Load(document), carryForwardIdentity);
 
         Schema schema = GetOrCreateSchema();
         info.SchemaVersion = SchemaVersion.Current;

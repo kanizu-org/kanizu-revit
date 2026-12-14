@@ -19,18 +19,19 @@ public sealed class CesiumPackageContentHasherTests : IDisposable
     /// Writes the payload a package manifest can describe. Call this again after
     /// <see cref="CesiumPackageLayoutBuilder.CreateLayout"/>, which clears tiles/ and gis/.
     /// </summary>
-    private void SeedPackageContent()
+    private void SeedPackageContent(string? rootDirectory = null)
     {
-        Directory.CreateDirectory(Path.Combine(_root, "tiles"));
-        Directory.CreateDirectory(Path.Combine(_root, "gis"));
+        string targetRoot = rootDirectory ?? _root;
+        Directory.CreateDirectory(Path.Combine(targetRoot, "tiles"));
+        Directory.CreateDirectory(Path.Combine(targetRoot, "gis"));
         // The tileset must reference content.glb: the payload resolver walks $..content to
         // decide which files the content hash covers, so an empty tileset would leave the
         // glb out of the hash entirely.
         File.WriteAllText(
-            Path.Combine(_root, "tiles", "tileset.json"),
+            Path.Combine(targetRoot, "tiles", "tileset.json"),
             "{\"asset\":{\"version\":\"1.1\"},\"root\":{\"content\":{\"uri\":\"content.glb\"}}}");
-        File.WriteAllText(Path.Combine(_root, "tiles", "content.glb"), "GLB-BYTES");
-        File.WriteAllText(Path.Combine(_root, "gis", "tower.gpkg"), "GPKG-BYTES");
+        File.WriteAllText(Path.Combine(targetRoot, "tiles", "content.glb"), "GLB-BYTES");
+        File.WriteAllText(Path.Combine(targetRoot, "gis", "tower.gpkg"), "GPKG-BYTES");
     }
 
     public void Dispose()
@@ -89,8 +90,9 @@ public sealed class CesiumPackageContentHasherTests : IDisposable
     public void WriteManifest_PopulatesContentHash()
     {
         var builder = new CesiumPackageLayoutBuilder();
-        CesiumPackageLayout layout = builder.CreateLayout(_root);
-        SeedPackageContent();
+        string packageRoot = Path.Combine(_root, "manifest-hash-pkg");
+        CesiumPackageLayout layout = builder.CreateLayout(packageRoot);
+        SeedPackageContent(packageRoot);
         CesiumPackageManifest manifest = builder.WriteManifest(layout, new CesiumPackageBuildInputs
         {
             BuildingId = "tower",
@@ -109,7 +111,7 @@ public sealed class CesiumPackageContentHasherTests : IDisposable
         });
         Assert.Equal(manifest.ContentHash, again.ContentHash);
 
-        File.WriteAllText(Path.Combine(_root, "tiles", "content.glb"), "DIFFERENT");
+        File.WriteAllText(Path.Combine(packageRoot, "tiles", "content.glb"), "DIFFERENT");
         CesiumPackageManifest changed = builder.WriteManifest(layout, new CesiumPackageBuildInputs
         {
             BuildingId = "tower",
@@ -123,8 +125,9 @@ public sealed class CesiumPackageContentHasherTests : IDisposable
     public void WriteManifest_IncludesVerticalCirculationSidecarInContentHash()
     {
         var builder = new CesiumPackageLayoutBuilder();
-        CesiumPackageLayout layout = builder.CreateLayout(_root);
-        SeedPackageContent();
+        string packageRoot = Path.Combine(_root, "manifest-sidecar-pkg");
+        CesiumPackageLayout layout = builder.CreateLayout(packageRoot);
+        SeedPackageContent(packageRoot);
 
         CesiumPackageManifest withoutSidecar = builder.WriteManifest(layout, new CesiumPackageBuildInputs
         {

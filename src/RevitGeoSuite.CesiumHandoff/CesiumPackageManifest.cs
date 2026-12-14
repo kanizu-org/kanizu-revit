@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 using Newtonsoft.Json.Serialization;
 
 namespace RevitGeoSuite.CesiumHandoff;
@@ -366,6 +367,22 @@ public sealed class CesiumPackageGis
 
     public string? PackageManifest { get; set; }
 
+    /// <summary>
+    /// Relative path to the generated GIS diagnostics report (for example <c>gis/export-diagnostics.json</c>)
+    /// when emitted by the export. Recorded explicitly for package ownership verification on repeat
+    /// publication; excluded from <see cref="CesiumPackageManifest.ContentHash"/> because diagnostics
+    /// include per-run timestamps and phase timings.
+    /// </summary>
+    public string? Diagnostics { get; set; }
+
+    /// <summary>
+    /// Relative paths of the other files the GIS export wrote into <c>gis/</c> (for example the QGIS
+    /// project, layer styles and <c>gis/layer-groups.json</c>), as the export listed them. Recorded so
+    /// repeat publication owns them. Like <see cref="Diagnostics"/>, they are neither hashed into
+    /// <see cref="CesiumPackageManifest.ContentHash"/> nor pushed to the viewer. Absent when there are none.
+    /// </summary>
+    public List<string>? GeneratedFiles { get; set; }
+
     /// <summary>The category rules and profile the GIS export used, so a reader can tell when they changed between two exports.</summary>
     public CesiumPackageGisRules? Rules { get; set; }
 }
@@ -447,22 +464,44 @@ public static class CesiumPackageManifestSerializer
             throw new ArgumentException("Manifest JSON is required.", nameof(json));
         }
 
-        CesiumPackageManifest? manifest = JsonConvert.DeserializeObject<CesiumPackageManifest>(json, Settings);
+        JToken token = JToken.Parse(json);
+        if (token is not JObject rawObject)
+        {
+            throw new InvalidOperationException("The manifest JSON root must be a JSON object.");
+        }
+
+        JToken? schemaToken = rawObject.GetValue("schema", StringComparison.Ordinal);
+        if (schemaToken is null || schemaToken.Type != JTokenType.String)
+        {
+            throw new InvalidOperationException(
+                $"Manifest is missing required string property 'schema' (expected '{CesiumPackageManifest.SchemaId}').");
+        }
+
+        string rawSchema = schemaToken.Value<string>() ?? string.Empty;
+        if (!string.Equals(rawSchema, CesiumPackageManifest.SchemaId, StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException(
+                $"Unexpected manifest schema '{rawSchema}'. Expected '{CesiumPackageManifest.SchemaId}'.");
+        }
+
+        JToken? versionToken = rawObject.GetValue("version", StringComparison.Ordinal);
+        if (versionToken is null || versionToken.Type != JTokenType.Integer)
+        {
+            throw new InvalidOperationException(
+                $"Manifest is missing required integer property 'version' (supported: 1..{CesiumPackageManifest.CurrentVersion}).");
+        }
+
+        int rawVersion = versionToken.Value<int>();
+        if (rawVersion < 1 || rawVersion > CesiumPackageManifest.CurrentVersion)
+        {
+            throw new InvalidOperationException(
+                $"Manifest version {rawVersion} is outside supported versions 1..{CesiumPackageManifest.CurrentVersion}.");
+        }
+
+        CesiumPackageManifest? manifest = rawObject.ToObject<CesiumPackageManifest>(JsonSerializer.Create(Settings));
         if (manifest is null)
         {
             throw new InvalidOperationException("The manifest JSON deserialized to null.");
-        }
-
-        if (!string.Equals(manifest.Schema, CesiumPackageManifest.SchemaId, StringComparison.Ordinal))
-        {
-            throw new InvalidOperationException(
-                $"Unexpected manifest schema '{manifest.Schema}'. Expected '{CesiumPackageManifest.SchemaId}'.");
-        }
-
-        if (manifest.Version > CesiumPackageManifest.CurrentVersion)
-        {
-            throw new InvalidOperationException(
-                $"Manifest version {manifest.Version} is newer than the supported version {CesiumPackageManifest.CurrentVersion}.");
         }
 
         return manifest;

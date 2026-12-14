@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using NetTopologySuite.Geometries;
+using NetTopologySuite.Operation.Union;
 using NtsGeometry = NetTopologySuite.Geometries.Geometry;
 using Polygon = NetTopologySuite.Geometries.Polygon;
 
@@ -126,6 +127,27 @@ public sealed class HostFloorCoverage
     public bool Replaceable { get; }
 }
 
+public sealed class UnitFloorRingPreparation
+{
+    public UnitFloorRingPreparation(
+        IReadOnlyList<IReadOnlyList<(double X, double Y)>> rings,
+        IReadOnlyList<Polygon> emittedPolygons,
+        IReadOnlyList<Polygon> droppedPolygons)
+    {
+        Rings = rings ?? throw new ArgumentNullException(nameof(rings));
+        EmittedPolygons = emittedPolygons ?? throw new ArgumentNullException(nameof(emittedPolygons));
+        DroppedPolygons = droppedPolygons ?? throw new ArgumentNullException(nameof(droppedPolygons));
+    }
+
+    public IReadOnlyList<IReadOnlyList<(double X, double Y)>> Rings { get; }
+
+    public IReadOnlyList<Polygon> EmittedPolygons { get; }
+
+    public IReadOnlyList<Polygon> DroppedPolygons { get; }
+
+    public bool IsComplete => EmittedPolygons.Count > 0 && DroppedPolygons.Count == 0;
+}
+
 public sealed class UnitFloorPlan
 {
     public UnitFloorPlan(IReadOnlyList<PlannedUnitFloor> units, IReadOnlyList<HostFloorCoverage> hosts)
@@ -221,26 +243,239 @@ public static class UnitFloorPlanner
                 : new PlannedUnitFloor(unit, UnitFloorStatus.NoHost, polygons, null, bestShare));
         }
 
-        List<Polygon> created = planned.Where(unit => unit.WillCreate).SelectMany(unit => unit.Polygons).ToList();
-        List<HostFloorCoverage> coverage = new(cleanHosts.Count);
-        foreach ((HostFloorOutline host, NtsGeometry outline) in cleanHosts)
-        {
-            int unitCount = planned.Count(unit => ReferenceEquals(unit.Host, host));
-            double covered = 0;
-            foreach (Polygon polygon in created)
-            {
-                if (polygon.EnvelopeInternal.Intersects(outline.EnvelopeInternal))
-                {
-                    covered += SafeIntersectionArea(outline, polygon);
-                }
-            }
-
-            double hostArea = outline.Area;
-            double share = hostArea > 0 ? Math.Min(1, covered / hostArea) : 0;
-            coverage.Add(new HostFloorCoverage(host, unitCount, share, share >= options.ReplaceCoverage));
-        }
+        IReadOnlyList<HostFloorCoverage> coverage = EvaluateHosts(
+            cleanHosts,
+            planned.Where(unit => unit.WillCreate).ToList(),
+            Array.Empty<PlannedUnitFloor>(),
+            options);
 
         return new UnitFloorPlan(planned, coverage);
+    }
+
+    /// <summary>
+    /// Converts every polygon part of <paramref name="unit"/> to Revit floor rings via
+    /// <see cref="UnitFloorRings.FromPolygon"/>. Each part's emitted polygon is rebuilt from the
+    /// rings the floor sketch will actually get, so coverage is measured on what Revit receives.
+    /// A part is dropped when its shell collapses, when it loses a hole, or when the simplified
+    /// rings no longer form a valid polygon; callers treat any dropped part as an incomplete unit
+    /// (P0-3).
+    /// </summary>
+    public static UnitFloorRingPreparation PrepareCreationRings(
+        PlannedUnitFloor unit,
+        double minSegmentMetres = UnitFloorRings.DefaultMinSegmentMetres)
+    {
+        if (unit is null)
+        {
+            throw new ArgumentNullException(nameof(unit));
+        }
+
+        List<IReadOnlyList<(double X, double Y)>> allRings = new();
+        List<Polygon> emittedPolygons = new();
+        List<Polygon> droppedPolygons = new();
+
+        foreach (Polygon polygon in unit.Polygons)
+        {
+            if (polygon is null || polygon.IsEmpty)
+            {
+                continue;
+            }
+
+            IReadOnlyList<IReadOnlyList<(double X, double Y)>> rings = UnitFloorRings.FromPolygon(polygon, minSegmentMetres);
+            Polygon? emitted = rings.Count == 1 + polygon.NumInteriorRings ? EmittedPolygon(polygon.Factory, rings) : null;
+            if (emitted is null)
+            {
+                droppedPolygons.Add(polygon);
+                continue;
+            }
+
+            allRings.AddRange(rings);
+            emittedPolygons.Add(emitted);
+        }
+
+        return new UnitFloorRingPreparation(allRings, emittedPolygons, droppedPolygons);
+    }
+
+    /// <summary>The polygon the sketch rings describe, or null when they do not form a valid one.</summary>
+    private static Polygon? EmittedPolygon(GeometryFactory factory, IReadOnlyList<IReadOnlyList<(double X, double Y)>> rings)
+    {
+        LinearRing[] closed = rings
+            .Select(ring => factory.CreateLinearRing(ring
+                .Append(ring[0])
+                .Select(point => new Coordinate(point.X, point.Y))
+                .ToArray()))
+            .ToArray();
+        Polygon emitted = factory.CreatePolygon(closed[0], closed.Skip(1).ToArray());
+        return emitted.IsValid ? emitted : null;
+    }
+
+    /// <summary>
+    /// Computes host-floor deletion eligibility strictly from the geometric union of surviving
+    /// ring-convertible polygon parts of actually created unit floors, and guarantees that any host
+    /// floor with any failed or incomplete unit floor (either assigned to that host or overlapping
+    /// its outline) is never eligible for deletion (P0-3).
+    /// </summary>
+    public static IReadOnlyList<HostFloorCoverage> EvaluateDeletionEligibility(
+        UnitFloorPlan plan,
+        IReadOnlyCollection<PlannedUnitFloor> createdUnits,
+        IReadOnlyCollection<PlannedUnitFloor> failedUnits,
+        UnitFloorPlanOptions? options = null)
+    {
+        if (plan is null)
+        {
+            throw new ArgumentNullException(nameof(plan));
+        }
+
+        if (createdUnits is null)
+        {
+            throw new ArgumentNullException(nameof(createdUnits));
+        }
+
+        if (failedUnits is null)
+        {
+            throw new ArgumentNullException(nameof(failedUnits));
+        }
+
+        return EvaluateHosts(
+            plan.Hosts.Select(coverage => (coverage.Host, Clean(coverage.Host.Outline))).ToList(),
+            createdUnits,
+            failedUnits,
+            options ?? new UnitFloorPlanOptions());
+    }
+
+    /// <summary>
+    /// Host coverage from the emitted sketch polygons of <paramref name="createdUnits"/>. A host is
+    /// never replaceable while a failed or incomplete unit lies on it.
+    /// </summary>
+    private static IReadOnlyList<HostFloorCoverage> EvaluateHosts(
+        IReadOnlyList<(HostFloorOutline Host, NtsGeometry Outline)> hosts,
+        IReadOnlyCollection<PlannedUnitFloor> createdUnits,
+        IReadOnlyCollection<PlannedUnitFloor> failedUnits,
+        UnitFloorPlanOptions options)
+    {
+        List<Polygon> createdPolygons = new();
+        List<PlannedUnitFloor> incompleteCreatedUnits = new();
+        foreach (PlannedUnitFloor unit in createdUnits)
+        {
+            if (unit is null)
+            {
+                continue;
+            }
+
+            UnitFloorRingPreparation ringPrep = PrepareCreationRings(unit);
+            createdPolygons.AddRange(ringPrep.EmittedPolygons);
+            if (!ringPrep.IsComplete)
+            {
+                incompleteCreatedUnits.Add(unit);
+            }
+        }
+
+        List<HostFloorCoverage> evaluated = new(hosts.Count);
+        foreach ((HostFloorOutline host, NtsGeometry outline) in hosts)
+        {
+            int createdUnitCount = createdUnits.Count(unit =>
+                unit is not null && IsSameHost(unit.Host, host));
+
+            bool hasFailedOrIncompleteUnit = failedUnits.Any(unit =>
+                unit is not null && AffectsHost(unit, host, outline))
+                || incompleteCreatedUnits.Any(unit =>
+                    AffectsHost(unit, host, outline));
+
+            double share = ComputeCoveredShare(outline, createdPolygons);
+            bool replaceable = !hasFailedOrIncompleteUnit && share >= options.ReplaceCoverage;
+            evaluated.Add(new HostFloorCoverage(host, createdUnitCount, share, replaceable));
+        }
+
+        return evaluated;
+    }
+
+    private static bool IsSameHost(HostFloorOutline? candidate, HostFloorOutline target)
+    {
+        if (candidate is null)
+        {
+            return false;
+        }
+
+        return ReferenceEquals(candidate, target)
+            || (!string.IsNullOrWhiteSpace(candidate.UniqueId)
+                && string.Equals(candidate.UniqueId, target.UniqueId, StringComparison.Ordinal));
+    }
+
+    private static bool AffectsHost(PlannedUnitFloor unit, HostFloorOutline host, NtsGeometry cleanHostOutline)
+    {
+        if (IsSameHost(unit.Host, host))
+        {
+            return true;
+        }
+
+        if (cleanHostOutline.IsEmpty || unit.Polygons.Count == 0)
+        {
+            return false;
+        }
+
+        foreach (Polygon polygon in unit.Polygons)
+        {
+            if (polygon is not null
+                && !polygon.IsEmpty
+                && polygon.EnvelopeInternal.Intersects(cleanHostOutline.EnvelopeInternal)
+                && SafeIntersectionArea(cleanHostOutline, polygon) > 1e-6d)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static double ComputeCoveredShare(NtsGeometry hostOutline, IReadOnlyList<Polygon> coveringPolygons)
+    {
+        double hostArea = hostOutline.Area;
+        if (hostArea <= 0d || coveringPolygons.Count == 0)
+        {
+            return 0d;
+        }
+
+        List<NtsGeometry> candidates = new();
+        foreach (Polygon polygon in coveringPolygons)
+        {
+            if (polygon is not null
+                && !polygon.IsEmpty
+                && polygon.EnvelopeInternal.Intersects(hostOutline.EnvelopeInternal))
+            {
+                candidates.Add(polygon);
+            }
+        }
+
+        if (candidates.Count == 0)
+        {
+            return 0d;
+        }
+
+        NtsGeometry union = SafeUnion(candidates);
+        if (union.IsEmpty)
+        {
+            return 0d;
+        }
+
+        double covered = SafeIntersectionArea(hostOutline, union);
+        return Math.Min(1d, Math.Max(0d, covered / hostArea));
+    }
+
+    private static NtsGeometry SafeUnion(IReadOnlyList<NtsGeometry> geometries)
+    {
+        if (geometries.Count == 1)
+        {
+            return geometries[0];
+        }
+
+        try
+        {
+            return UnaryUnionOp.Union(geometries);
+        }
+        catch (TopologyException)
+        {
+            List<NtsGeometry> cleaned = geometries.Select(geometry => geometry.Buffer(0)).ToList();
+            return UnaryUnionOp.Union(cleaned);
+        }
     }
 
     /// <summary>

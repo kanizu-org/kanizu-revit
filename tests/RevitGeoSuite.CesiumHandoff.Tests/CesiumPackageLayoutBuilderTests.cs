@@ -71,14 +71,17 @@ public sealed class CesiumPackageLayoutBuilderTests : IDisposable
     [Fact]
     public void CreateLayout_RemovesManagedArtifactsFromPreviousRun()
     {
-        Directory.CreateDirectory(Path.Combine(_root, "tiles"));
-        Directory.CreateDirectory(Path.Combine(_root, "gis"));
-        File.WriteAllText(Path.Combine(_root, "tiles", "stale.glb"), "stale");
-        File.WriteAllText(Path.Combine(_root, "gis", "stale.gpkg"), "stale");
-        File.WriteAllText(Path.Combine(_root, "cesium-package.json"), "stale");
+        var builder = new CesiumPackageLayoutBuilder();
+        CesiumPackageLayout previous = builder.CreateLayout(_root);
+        File.WriteAllText(
+            Path.Combine(previous.TilesDirectory, "tileset.json"),
+            "{\"asset\":{\"version\":\"1.1\"},\"root\":{\"content\":{\"uri\":\"stale.glb\"}}}");
+        File.WriteAllText(Path.Combine(previous.TilesDirectory, "stale.glb"), "stale");
+        File.WriteAllText(Path.Combine(previous.GisDirectory, "stale.gpkg"), "stale");
+        builder.WriteManifest(previous, CreateInputs());
         File.WriteAllText(Path.Combine(_root, "keep.txt"), "keep");
 
-        CesiumPackageLayout layout = new CesiumPackageLayoutBuilder().CreateLayout(_root);
+        CesiumPackageLayout layout = builder.CreateLayout(_root);
 
         Assert.Empty(Directory.EnumerateFiles(layout.TilesDirectory));
         Assert.Empty(Directory.EnumerateFiles(layout.GisDirectory));
@@ -108,14 +111,16 @@ public sealed class CesiumPackageLayoutBuilderTests : IDisposable
     [Fact]
     public void PublishLayout_ReplacesManagedPackageAndPreservesOtherFiles()
     {
-        Directory.CreateDirectory(Path.Combine(_root, "tiles"));
-        Directory.CreateDirectory(Path.Combine(_root, "gis"));
-        File.WriteAllText(Path.Combine(_root, "tiles", "old.glb"), "old");
-        File.WriteAllText(Path.Combine(_root, "gis", "old.gpkg"), "old");
-        File.WriteAllText(Path.Combine(_root, "cesium-package.json"), "old");
+        var builder = new CesiumPackageLayoutBuilder();
+        CesiumPackageLayout previous = builder.CreateLayout(_root);
+        File.WriteAllText(
+            Path.Combine(previous.TilesDirectory, "tileset.json"),
+            "{\"asset\":{\"version\":\"1.1\"},\"root\":{\"content\":{\"uri\":\"old.glb\"}}}");
+        File.WriteAllText(Path.Combine(previous.TilesDirectory, "old.glb"), "old");
+        File.WriteAllText(Path.Combine(previous.GisDirectory, "old.gpkg"), "old");
+        builder.WriteManifest(previous, CreateInputs());
         File.WriteAllText(Path.Combine(_root, "keep.txt"), "keep");
 
-        var builder = new CesiumPackageLayoutBuilder();
         CesiumPackageLayout staging = builder.CreateStagingLayout(_root);
         File.WriteAllText(Path.Combine(staging.TilesDirectory, "tileset.json"), "{}");
         File.WriteAllText(Path.Combine(staging.GisDirectory, "new.gpkg"), "new");
@@ -135,13 +140,14 @@ public sealed class CesiumPackageLayoutBuilderTests : IDisposable
     [Fact]
     public void PublishLayout_RestoresPreviousPackageWhenInstallationFails()
     {
-        Directory.CreateDirectory(Path.Combine(_root, "tiles"));
-        Directory.CreateDirectory(Path.Combine(_root, "gis"));
-        File.WriteAllText(Path.Combine(_root, "tiles", "tileset.json"), "old-tiles");
-        File.WriteAllText(Path.Combine(_root, "gis", "old.gpkg"), "old-gis");
-        File.WriteAllText(Path.Combine(_root, "cesium-package.json"), "old-manifest");
-
         var builder = new CesiumPackageLayoutBuilder();
+        CesiumPackageLayout previous = builder.CreateLayout(_root);
+        const string oldTileset = "{\"asset\":{\"version\":\"1.1\"}}";
+        File.WriteAllText(Path.Combine(previous.TilesDirectory, "tileset.json"), oldTileset);
+        File.WriteAllText(Path.Combine(previous.GisDirectory, "old.gpkg"), "old-gis");
+        builder.WriteManifest(previous, CreateInputs());
+        string oldManifestJson = File.ReadAllText(previous.ManifestPath);
+
         CesiumPackageLayout staging = builder.CreateStagingLayout(_root);
         // Must be a parseable tileset: WriteManifest walks it to resolve content references.
         File.WriteAllText(
@@ -153,9 +159,9 @@ public sealed class CesiumPackageLayoutBuilderTests : IDisposable
 
         Assert.ThrowsAny<Exception>(() => builder.PublishLayout(staging, _root));
 
-        Assert.Equal("old-tiles", File.ReadAllText(Path.Combine(_root, "tiles", "tileset.json")));
+        Assert.Equal(oldTileset, File.ReadAllText(Path.Combine(_root, "tiles", "tileset.json")));
         Assert.Equal("old-gis", File.ReadAllText(Path.Combine(_root, "gis", "old.gpkg")));
-        Assert.Equal("old-manifest", File.ReadAllText(Path.Combine(_root, "cesium-package.json")));
+        Assert.Equal(oldManifestJson, File.ReadAllText(Path.Combine(_root, "cesium-package.json")));
     }
 
     [Fact]
