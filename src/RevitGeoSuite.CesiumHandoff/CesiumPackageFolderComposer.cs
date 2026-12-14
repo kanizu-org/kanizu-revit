@@ -74,6 +74,7 @@ public static class CesiumPackageFolderComposer
                 $"'{root}' is inside the station version '{enclosingVersion}'. Send the version folder itself.");
         }
 
+        HashSet<string>? managedPayload = CesiumPackageLayoutBuilder.ResolveManagedPackagePayload(root);
         CesiumPackageManifest? previous = ReadPreviousManifestOfSameModel(root, inputs);
         CesiumPackageTiles? tiles = FindTiles(root);
         CesiumPackageGis? gis = FindGis(root, inputs, previous?.Gis);
@@ -81,6 +82,12 @@ public static class CesiumPackageFolderComposer
         {
             throw new InvalidOperationException(
                 $"'{root}' contains neither a tileset.json nor GIS artifacts (.gpkg/.shp); nothing to send.");
+        }
+
+        List<string> payload = CesiumPackagePayloadResolver.Resolve(root, new CesiumPackageManifest { Tiles = tiles, Gis = gis });
+        if (managedPayload is not null)
+        {
+            RefuseUndeclaredFiles(root, managedPayload, payload.Append(gis?.Diagnostics));
         }
 
         string? modelId = !string.IsNullOrWhiteSpace(previous?.Source?.ModelId)
@@ -112,10 +119,30 @@ public static class CesiumPackageFolderComposer
             Gis = gis,
             LevelMap = inputs.LevelMap is { Count: > 0 } ? inputs.LevelMap : previous?.LevelMap,
             Export = tiles is null ? null : inputs.Export ?? previous?.Export,
-            ContentHash = CesiumPackageContentHasher.Compute(
-                root,
-                CesiumPackagePayloadResolver.Resolve(root, new CesiumPackageManifest { Tiles = tiles, Gis = gis })),
+            ContentHash = CesiumPackageContentHasher.Compute(root, payload),
         };
+    }
+
+    /// <summary>
+    /// A managed package (the combined export's <c>tiles/</c>, <c>gis/</c> and manifest) is replaced
+    /// wholesale by its next publication. Describing a file its manifest does not already declare
+    /// would hand that file to the publication to delete, and to the viewer to upload.
+    /// </summary>
+    private static void RefuseUndeclaredFiles(string root, HashSet<string> declared, IEnumerable<string?> described)
+    {
+        List<string> undeclared = described
+            .Where(path => !string.IsNullOrWhiteSpace(path) && !declared.Contains(path!))
+            .Select(path => path!)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(path => path, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (undeclared.Count > 0)
+        {
+            throw new InvalidOperationException(
+                $"Refusing to send the Cesium package in '{root}': its 'cesium-package.json' does not declare " +
+                $"{string.Join(", ", undeclared.Select(path => $"'{path}'"))}. Move those files out of the package " +
+                "folder, or export the package again.");
+        }
     }
 
     /// <summary>Atomically persists <paramref name="manifest"/> to <c>cesium-package.json</c> in <paramref name="folder"/>.</summary>

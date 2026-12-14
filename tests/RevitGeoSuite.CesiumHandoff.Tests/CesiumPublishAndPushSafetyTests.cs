@@ -619,6 +619,134 @@ public sealed class CesiumPublishAndPushSafetyTests : IDisposable
         Assert.Equal("1.0.1", saved.Generator!.Version);
     }
 
+    // -------------------------------------------------------------------------
+    // R3: a push never adopts files into a managed package, so a later publish cannot delete them
+    // -------------------------------------------------------------------------
+
+    private static CesiumPackageBuildInputs PushInputs(string documentKey = "doc-key-1") => new()
+    {
+        BuildingId = "synthetic-building",
+        BuildingName = "Synthetic Building",
+        SourceModel = "Synthetic.rvt",
+        DocumentKey = documentKey,
+        ModelId = "8d7f3c1e-2b4a-4f1e-9a51-0d3c2e1f4b6a",
+        GeneratorVersion = "1.0.0",
+    };
+
+    private static Func<CesiumViewerPushRequest, CancellationToken, Task<CesiumViewerPushResult>> CountingPush(List<CesiumViewerPushRequest> calls) =>
+        (request, _) =>
+        {
+            calls.Add(request);
+            return Task.FromResult(new CesiumViewerPushResult(CesiumViewerPushStatus.Success, "ok"));
+        };
+
+    [Theory]
+    [InlineData("gis/personal.gpkg", null)]
+    [InlineData("gis/notes.txt", "gis/package-manifest.json")]
+    [InlineData("tiles/tileset-extra/tileset.json", null)]
+    public async Task R3_PushToManagedPackage_RefusesUndeclaredFilesBeforePushAndNextPublishKeepsThem(
+        string unexpectedRelative,
+        string? nestedManifestRelative)
+    {
+        string dest = Path.Combine(_root, "managed-push-undeclared");
+        var builder = new CesiumPackageLayoutBuilder();
+        builder.PublishLayout(CreateStagedValidPackage(builder, dest), dest);
+        string manifestBefore = File.ReadAllText(Path.Combine(dest, "cesium-package.json"));
+
+        string unexpected = Path.Combine(dest, unexpectedRelative.Replace('/', Path.DirectorySeparatorChar));
+        Directory.CreateDirectory(Path.GetDirectoryName(unexpected)!);
+        File.WriteAllText(unexpected, "operator data");
+        if (nestedManifestRelative is not null)
+        {
+            File.WriteAllText(
+                Path.Combine(dest, nestedManifestRelative.Replace('/', Path.DirectorySeparatorChar)),
+                "{\"files\":[{\"relativePath\":\"notes.txt\"}]}");
+        }
+
+        var calls = new List<CesiumViewerPushRequest>();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => CesiumPackageFolderComposer.PushFolderAsync(
+            dest, PushInputs(), CountingPush(calls), "offline", null, CancellationToken.None));
+        Assert.Throws<InvalidOperationException>(() => CesiumPackageFolderComposer.ComposeFromFolder(dest, PushInputs()));
+
+        Assert.Empty(calls);
+        Assert.Equal(manifestBefore, File.ReadAllText(Path.Combine(dest, "cesium-package.json")));
+
+        CesiumPackageLayout staging = CreateStagedValidPackage(builder, dest);
+        try
+        {
+            Assert.Throws<InvalidOperationException>(() => builder.PublishLayout(staging, dest));
+        }
+        finally
+        {
+            builder.DeleteStagingLayout(staging);
+        }
+
+        Assert.Equal("operator data", File.ReadAllText(unexpected));
+    }
+
+    [Fact]
+    public async Task R3_PushToManagedPackage_RefusesToAdoptArtifactsOutsideItsSections()
+    {
+        string dest = Path.Combine(_root, "managed-push-root-artifact");
+        var builder = new CesiumPackageLayoutBuilder();
+        builder.PublishLayout(CreateStagedValidPackage(builder, dest), dest);
+        string strayGpkg = Path.Combine(dest, "operator-copy.gpkg");
+        File.WriteAllText(strayGpkg, "operator data");
+
+        var calls = new List<CesiumViewerPushRequest>();
+        InvalidOperationException refusal = await Assert.ThrowsAsync<InvalidOperationException>(() => CesiumPackageFolderComposer.PushFolderAsync(
+            dest, PushInputs(), CountingPush(calls), "offline", null, CancellationToken.None));
+
+        Assert.Contains("operator-copy.gpkg", refusal.Message);
+        Assert.Empty(calls);
+        Assert.True(File.Exists(strayGpkg));
+    }
+
+    [Fact]
+    public async Task R3_PushToManagedPackage_SendsExactlyTheDeclaredPayloadAndAllowsRepublish()
+    {
+        string dest = Path.Combine(_root, "managed-push-ok");
+        var builder = new CesiumPackageLayoutBuilder();
+        CesiumPackageLayout staging = builder.CreateStagingLayout(dest);
+        File.WriteAllText(Path.Combine(staging.TilesDirectory, "tileset.json"), "{\"asset\":{\"version\":\"1.1\"}}");
+        File.WriteAllText(Path.Combine(staging.GisDirectory, "synthetic.gpkg"), "gpkg");
+        File.WriteAllText(Path.Combine(staging.GisDirectory, "gis-fields.json"), "{}");
+        File.WriteAllText(Path.Combine(staging.GisDirectory, "export-diagnostics.json"), "{}");
+        File.WriteAllText(Path.Combine(staging.GisDirectory, "package-manifest.json"), "{\"files\":[{\"relativePath\":\"synthetic.gpkg\"}]}");
+        CesiumPackageManifest published = builder.WriteManifest(staging, CreateFullInputs());
+        builder.PublishLayout(staging, dest);
+
+        var calls = new List<CesiumViewerPushRequest>();
+        (CesiumPackageManifest pushed, CesiumViewerPushResult result) = await CesiumPackageFolderComposer.PushFolderAsync(
+            dest, PushInputs(), CountingPush(calls), "offline", null, CancellationToken.None);
+
+        Assert.Equal(CesiumViewerPushStatus.Success, result.Status);
+        Assert.Single(calls);
+        Assert.Equal(published.ContentHash, pushed.ContentHash);
+        Assert.Equal("gis/export-diagnostics.json", pushed.Gis!.Diagnostics);
+        Assert.Equal("gis/package-manifest.json", pushed.Gis.PackageManifest);
+        Assert.Equal(published.Source!.ModelId, pushed.Source!.ModelId);
+        builder.ValidatePublishDestination(dest);
+        builder.PublishLayout(CreateStagedValidPackage(builder, dest), dest);
+    }
+
+    [Fact]
+    public async Task R3_PushToUnmanagedFolder_StillDescribesNewArtifacts()
+    {
+        string folder = Path.Combine(_root, "unmanaged-export");
+        Directory.CreateDirectory(folder);
+        File.WriteAllText(Path.Combine(folder, "floor-a.gpkg"), "a");
+        var calls = new List<CesiumViewerPushRequest>();
+        await CesiumPackageFolderComposer.PushFolderAsync(folder, PushInputs(), CountingPush(calls), "offline", null, CancellationToken.None);
+
+        File.WriteAllText(Path.Combine(folder, "floor-b.gpkg"), "b");
+        (CesiumPackageManifest second, _) = await CesiumPackageFolderComposer.PushFolderAsync(
+            folder, PushInputs(), CountingPush(calls), "offline", null, CancellationToken.None);
+
+        Assert.Equal(2, calls.Count);
+        Assert.Equal(new[] { "floor-a.gpkg", "floor-b.gpkg" }, second.Gis!.Artifacts!.ConvertAll(artifact => artifact.Path));
+    }
+
     private sealed class StubHttpMessageHandler : HttpMessageHandler
     {
         private readonly HttpStatusCode _statusCode;

@@ -140,6 +140,25 @@ public sealed class CesiumPackageLayoutBuilder
     /// </summary>
     public void ValidatePublishDestination(string destinationRootDirectory)
     {
+        ValidateDestinationAndResolveOwnedPayload(destinationRootDirectory);
+    }
+
+    /// <summary>
+    /// The payload the manifest of the managed package at <paramref name="rootDirectory"/> declares,
+    /// after every <see cref="ValidatePublishDestination"/> check has passed; null when the folder
+    /// holds no managed package (no <c>cesium-package.json</c> beside a <c>tiles</c> or <c>gis</c> entry).
+    /// </summary>
+    internal static HashSet<string>? ResolveManagedPackagePayload(string rootDirectory)
+    {
+        var layout = new CesiumPackageLayout(Path.GetFullPath(rootDirectory));
+        bool managed = PathExistsAsAnyEntry(layout.ManifestPath)
+            && (PathExistsAsAnyEntry(layout.TilesDirectory) || PathExistsAsAnyEntry(layout.GisDirectory));
+        return managed ? ValidateDestinationAndResolveOwnedPayload(layout.RootDirectory) : null;
+    }
+
+    /// <returns>The owned payload paths, or null when the destination holds none of <c>tiles</c>, <c>gis</c> and the manifest.</returns>
+    private static HashSet<string>? ValidateDestinationAndResolveOwnedPayload(string destinationRootDirectory)
+    {
         var destination = new CesiumPackageLayout(Path.GetFullPath(destinationRootDirectory));
         string fullRoot = destination.RootDirectory;
 
@@ -202,7 +221,7 @@ public sealed class CesiumPackageLayoutBuilder
 
         if (!tilesEntryExists && !gisEntryExists && !manifestEntryExists)
         {
-            return;
+            return null;
         }
 
         if (!manifestEntryExists)
@@ -269,6 +288,9 @@ public sealed class CesiumPackageLayoutBuilder
         {
             ValidateManagedSubtree(fullRoot, destination.GisDirectory, ownedGisPaths);
         }
+
+        ownedTilesPaths.UnionWith(ownedGisPaths);
+        return ownedTilesPaths;
     }
 
     public CesiumPackageLayout CreateStagingLayout(string destinationRootDirectory)
