@@ -577,7 +577,6 @@ public static class ProjectedHandoverV2Planner
         string normStation = plans[0].StationUuid;
         string normModel = plans[0].ModelId;
 
-        Dictionary<string, string> ownerKeyByUid = new(StringComparer.Ordinal);
         Dictionary<string, HashSet<string>> allOwnerKeysByUid = new(StringComparer.Ordinal);
         Dictionary<string, KanizuSyncBindingEntry> bindingByKey = new(StringComparer.Ordinal);
         foreach (KanizuSyncBindingEntry binding in bindings.Bindings)
@@ -592,29 +591,12 @@ public static class ProjectedHandoverV2Planner
             bindingByKey[key] = binding;
             foreach (string uid in binding.GetAllBoundUniqueIds())
             {
-                ownerKeyByUid[uid] = key;
                 if (!allOwnerKeysByUid.TryGetValue(uid, out HashSet<string>? owners))
                 {
                     allOwnerKeysByUid[uid] = owners = new HashSet<string>(StringComparer.Ordinal);
                 }
 
                 owners.Add(key);
-            }
-        }
-
-        // An element replaces only what its own binding owns. A UniqueId another binding also claims (a stale or
-        // cross-kind mapping) belongs to an element this key does not deliver.
-        foreach (PlannedProjectedV2Element element in plans.SelectMany(p => p.Elements))
-        {
-            foreach (string uid in element.PreviousUniqueIdsToDelete)
-            {
-                if (allOwnerKeysByUid.TryGetValue(uid, out HashSet<string>? owners)
-                    && owners.Any(o => !string.Equals(o, element.SyncKey, StringComparison.Ordinal)))
-                {
-                    throw new KanizuBootstrapPreflightException(
-                        "BS-SYNC-CROSS-BINDING",
-                        $"Replacing {element.Kind} '{element.SyncKey}' would delete element '{uid}', which is also bound to '{string.Join("', '", owners.Where(o => !string.Equals(o, element.SyncKey, StringComparison.Ordinal)).OrderBy(o => o, StringComparer.Ordinal))}'.");
-                }
             }
         }
 
@@ -652,13 +634,21 @@ public static class ProjectedHandoverV2Planner
                             continue;
                         }
 
-                        if (!ownerKeyByUid.TryGetValue(dependentUid, out string? ownerKey))
+                        if (!allOwnerKeysByUid.TryGetValue(dependentUid, out HashSet<string>? dependentOwners))
                         {
                             throw new KanizuBootstrapPreflightException(
                                 "BS-SYNC-CASCADE-UNOWNED",
                                 $"Replacing {host.Kind} '{host.SyncKey}' would make Revit delete element '{dependentUid}', which no Kanizu sync binding owns.");
                         }
 
+                        if (dependentOwners.Count != 1)
+                        {
+                            throw new KanizuBootstrapPreflightException(
+                                "BS-SYNC-CROSS-BINDING",
+                                $"Replacing {host.Kind} '{host.SyncKey}' would delete dependent '{dependentUid}' claimed by multiple bindings: {string.Join(", ", dependentOwners.OrderBy(o => o, StringComparer.Ordinal))}.");
+                        }
+
+                        string ownerKey = dependentOwners.Single();
                         if (!incoming.TryGetValue(ownerKey, out (int Plan, int Index) slot))
                         {
                             throw new KanizuBootstrapPreflightException(
@@ -682,6 +672,22 @@ public static class ProjectedHandoverV2Planner
                 if (changed)
                 {
                     break;
+                }
+            }
+        }
+
+        // Validate the final deletion set. Replacing a host can promote an unchanged
+        // dependent and bring all of that binding's other element IDs into the plan.
+        foreach (PlannedProjectedV2Element element in elements.SelectMany(list => list))
+        {
+            foreach (string uid in element.PreviousUniqueIdsToDelete)
+            {
+                if (allOwnerKeysByUid.TryGetValue(uid, out HashSet<string>? owners)
+                    && owners.Any(o => !string.Equals(o, element.SyncKey, StringComparison.Ordinal)))
+                {
+                    throw new KanizuBootstrapPreflightException(
+                        "BS-SYNC-CROSS-BINDING",
+                        $"Replacing {element.Kind} '{element.SyncKey}' would delete element '{uid}', which is also bound to '{string.Join("', '", owners.Where(o => !string.Equals(o, element.SyncKey, StringComparison.Ordinal)).OrderBy(o => o, StringComparer.Ordinal))}'.");
                 }
             }
         }

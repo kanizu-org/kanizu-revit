@@ -116,6 +116,30 @@ public sealed partial class ProjectedHandoverV2Tests
         Assert.Contains("wall:w2", ex.Message);
     }
 
+    [Fact]
+    public void ReplacingHostCannotDeleteDependentClaimedByAnotherBinding()
+    {
+        var (bindings, live) = ApplyInitialFullPair();
+        GiveDependents("r1:wall:w1", live, "r1:void:vd1");
+        var (shell, vertical) = BuildFullTwelveKindPair(
+            SyntheticModelId, 2, level1FAdopts: "revit-level-uid-1f", wall1ShiftEastM: 0.5d);
+        var partial = BuildSignedDocument(
+            ProjectedHandoverV2Contract.StationShellSchema, "Synthetic Station",
+            SyntheticModelId, 2, SyntheticEpsg, complete: false,
+            new[] { "wall" }, new[] { Element(shell, "wall:w1") });
+        bindings.FindBinding(SyntheticStationUuid, SyntheticModelId, "wall:w2")!
+            .AdditionalUniqueIds.Add("r1:void:vd1");
+
+        // The void is unchanged until Revit's host deletion makes it a replacement.
+        var ex = Assert.Throws<KanizuBootstrapPreflightException>(() => ProjectedHandoverV2Planner.PlanAll(
+            new[] { (ParseShell(partial), true), (ParseVertical(vertical), true) },
+            SyntheticStationUuid, SyntheticModelId, SyntheticTransform(),
+            BuildSyntheticTargetLevels(), bindings, Resolver(live)));
+        Assert.Equal("BS-SYNC-CROSS-BINDING", ex.Code);
+        Assert.Contains("r1:void:vd1", ex.Message);
+        Assert.Contains("wall:w2", ex.Message);
+    }
+
     // -------------------------------------------------------------------------
     // Failure 2: an assembly endpoint naming one floor resolved to another
     // -------------------------------------------------------------------------
