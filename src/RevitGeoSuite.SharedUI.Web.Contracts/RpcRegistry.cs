@@ -2,8 +2,13 @@ using System;
 using RevitGeoSuite.SharedUI.Web.Contracts;
 
 // Typed RPC registry. The contracts generator turns these into `RpcMethods` / `RpcEvents` TS maps so
-// the frontend's request()/on() are typed by method name. Add an entry when a method/event gets a
-// typed contract; methods without an entry still work through the loose request()/on() fallback.
+// the frontend's request()/on() are typed by method name. Every production IRpcHandler method must
+// have a matching entry here (enforced by RpcRegistryDriftTests). EchoHandler ("echo") is a test-only
+// WebRpcBridge fixture never registered in production and is intentionally omitted.
+[assembly: RpcMethod("window.close", typeof(WindowEmptyRequest), typeof(void))]
+[assembly: RpcMethod("window.minimize", typeof(WindowEmptyRequest), typeof(void))]
+[assembly: RpcMethod("window.maximize", typeof(WindowEmptyRequest), typeof(void))]
+[assembly: RpcMethod("window.resize", typeof(WindowResizeRequest), typeof(void))]
 [assembly: RpcMethod("window.navigate", typeof(NavigateRequest), typeof(void))]
 [assembly: RpcMethod("job.cancel", typeof(JobCancelRequest), typeof(JobCancelResponse))]
 [assembly: RpcMethod("dialog.openFolder", typeof(DialogOpenFolderRequest), typeof(DialogOpenFolderResponse))]
@@ -12,6 +17,11 @@ using RevitGeoSuite.SharedUI.Web.Contracts;
 [assembly: RpcMethod("mesh.getOverlay", typeof(MeshOverlayRequest), typeof(MeshOverlayResponse))]
 [assembly: RpcMethod("plateau.scanFolder", typeof(PlateauScanRequest), typeof(JobStarted))]
 [assembly: RpcMethod("plateau.importTiles", typeof(PlateauImportRequest), typeof(JobStarted))]
+[assembly: RpcMethod("plateau.importGround", typeof(PlateauGroundImportRequest), typeof(JobStarted))]
+[assembly: RpcMethod("plateau.ckanCatalog", typeof(PlateauCkanCatalogRequest), typeof(JobStarted))]
+[assembly: RpcMethod("plateau.ckanResources", typeof(PlateauCkanResourcesRequest), typeof(PlateauCkanResourcesResponse))]
+[assembly: RpcMethod("plateau.ckanDownloadCheck", typeof(PlateauCkanDownloadCheckRequest), typeof(PlateauCkanDownloadCheckResponse))]
+[assembly: RpcMethod("plateau.ckanDownload", typeof(PlateauCkanDownloadRequest), typeof(JobStarted))]
 [assembly: RpcMethod("gis.exportOptions", typeof(GisExportOptionsRequest), typeof(GisExportOptionsResponse))]
 [assembly: RpcMethod("gis.export", typeof(GisExportRequest), typeof(JobStarted))]
 [assembly: RpcMethod("unitFloors.inspect", typeof(UnitFloorsInspectRequest), typeof(UnitFloorsInspectResponse))]
@@ -23,6 +33,8 @@ using RevitGeoSuite.SharedUI.Web.Contracts;
 [assembly: RpcMethod("shellImport.inspect", typeof(ShellImportInspectRequest), typeof(ShellImportInspectResponse))]
 [assembly: RpcMethod("shellImport.preview", typeof(ShellImportPlanRequest), typeof(ShellImportPreviewResponse))]
 [assembly: RpcMethod("shellImport.apply", typeof(ShellImportPlanRequest), typeof(ShellImportApplyResponse))]
+[assembly: RpcMethod("bootstrapSync.inspect", typeof(BootstrapSyncRequest), typeof(BootstrapSyncInspectResponse))]
+[assembly: RpcMethod("bootstrapSync.run", typeof(BootstrapSyncRequest), typeof(BootstrapSyncRunResponse))]
 [assembly: RpcMethod("plateau.areaLocation", typeof(PlateauAreaLocationRequest), typeof(PlateauAreaLocationResponse))]
 [assembly: RpcMethod("plateau.onlineCatalog", typeof(PlateauOnlineCatalogRequest), typeof(JobStarted))]
 [assembly: RpcMethod("plateau.onlineGrids", typeof(PlateauOnlineGridsRequest), typeof(JobStarted))]

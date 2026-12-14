@@ -24,6 +24,54 @@ public sealed class PlateauImportRequest
     public string? DocumentId { get; set; }
 }
 
+/// <summary>Payload of the <c>plateau.importGround</c> request.</summary>
+[TsExport]
+public sealed class PlateauGroundImportRequest
+{
+    /// <summary>"local" (default) reads Relief (dem) from a local PLATEAU folder; "online" fetches Cesium Ion PLATEAU terrain.</summary>
+    public string? Source { get; set; }
+
+    /// <summary>Local PLATEAU folder path (required when <see cref="Source"/> is "local").</summary>
+    public string? Path { get; set; }
+
+    /// <summary>Selected tile IDs to read DEM surfaces from (required non-empty when <see cref="Source"/> is "local").</summary>
+    public string[]? TileIds { get; set; }
+
+    /// <summary>Grid sampling spacing in metres (defaults to 5 m).</summary>
+    public double? GridSpacingMeters { get; set; }
+
+    /// <summary>Sampling radius in metres around the anchor when <see cref="Source"/> is "online" (defaults to 600 m).</summary>
+    public double? RadiusMeters { get; set; }
+
+    /// <summary>Optional manual geoid height offset in metres for online ellipsoidal terrain; omits to use EGM2008.</summary>
+    public double? GeoidOffsetMeters { get; set; }
+
+    /// <summary>Optional Cesium Ion access token for online terrain; falls back to environment variables.</summary>
+    public string? IonToken { get; set; }
+
+    /// <summary>Optional active document identity captured before starting the import.</summary>
+    public string? DocumentId { get; set; }
+}
+
+/// <summary>Result payload emitted by the <c>plateau.importGround</c> job.</summary>
+[TsExport]
+public sealed class PlateauGroundImportResponse
+{
+    public string Mode { get; set; } = "ground";
+
+    public long SurfaceId { get; set; }
+
+    public int PointCount { get; set; }
+
+    public int Replaced { get; set; }
+
+    public double SpacingMeters { get; set; }
+
+    public string Summary { get; set; } = string.Empty;
+
+    public string[] Warnings { get; set; } = Array.Empty<string>();
+}
+
 /// <summary>Payload of the <c>gis.export</c> request.</summary>
 [TsExport]
 public sealed class GisExportRequest
@@ -269,6 +317,12 @@ public sealed class PlateauCkanArea
     public Dictionary<string, string> SlugByYear { get; set; } = new();
 }
 
+/// <summary>Payload of the <c>plateau.ckanCatalog</c> request.</summary>
+[TsExport]
+public sealed class PlateauCkanCatalogRequest
+{
+}
+
 /// <summary>Result payload emitted by the <c>plateau.ckanCatalog</c> job.</summary>
 [TsExport]
 public sealed class PlateauCkanCatalogResponse
@@ -313,17 +367,32 @@ public sealed class PlateauCkanResourcesResponse
 public sealed class PlateauCkanDownloadRequest
 {
     public string Code { get; set; } = string.Empty;
-    public string Year { get; set; } = string.Empty;
+    public string? Year { get; set; }
     public string[] ResourceUrls { get; set; } = Array.Empty<string>();
 
     /// <summary>Optional root folder to save into; empty uses the default app-data downloads folder.</summary>
-    public string DestinationFolder { get; set; } = string.Empty;
+    public string? DestinationFolder { get; set; }
 
     /// <summary>Optional romanized area name appended to the package folder, e.g. "Sumida-ku".</summary>
-    public string AreaName { get; set; } = string.Empty;
+    public string? AreaName { get; set; }
 
     /// <summary>When true, re-download and overwrite resources already present on disk.</summary>
-    public bool Force { get; set; }
+    public bool? Force { get; set; }
+}
+
+/// <summary>Payload of the <c>plateau.ckanDownloadCheck</c> request.</summary>
+[TsExport]
+public sealed class PlateauCkanDownloadCheckRequest
+{
+    public string Code { get; set; } = string.Empty;
+    public string? Year { get; set; }
+    public string[] ResourceUrls { get; set; } = Array.Empty<string>();
+
+    /// <summary>Optional root folder to check; empty uses the default app-data downloads folder.</summary>
+    public string? DestinationFolder { get; set; }
+
+    /// <summary>Optional romanized area name appended to the package folder, e.g. "Sumida-ku".</summary>
+    public string? AreaName { get; set; }
 }
 
 /// <summary>Result of <c>plateau.ckanDownloadCheck</c>: which selected resources already exist locally.</summary>

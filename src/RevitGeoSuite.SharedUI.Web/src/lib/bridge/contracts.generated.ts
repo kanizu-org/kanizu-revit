@@ -8,6 +8,118 @@ export interface AvailableCrsResponse {
   groups: CrsOptionGroup[]
 }
 
+export interface BootstrapSyncContextBuildingsPlan {
+  action: string
+  buildingCount: number
+  elementName: string
+  skippedByCap: number
+}
+
+export interface BootstrapSyncFloorGdbDxfPlan {
+  action: string
+  fileName: string
+  isMigrationFromLegacyBundleDir: boolean
+  legacySourcePath?: string
+  levelName?: string
+  outputPath: string
+  thisViewOnly: boolean
+}
+
+export interface BootstrapSyncInspectResponse {
+  anchorRevision?: number
+  contextBuildings3D: BootstrapSyncContextBuildingsPlan
+  coordinateAction: string
+  dxfOutputDirectory: string
+  floorGdbDxfs: BootstrapSyncFloorGdbDxfPlan[]
+  legacyFilesForCleanup: string[]
+  levels: BootstrapSyncLevelPlanItem[]
+  modelId?: string
+  northReference?: string
+  orderedSteps: string[]
+  projectEpsg: number
+  shellImportAction: string
+  siteMapDxf: BootstrapSyncSiteMapDxfPlan
+  stationId: string
+  stationName: string
+  stationNameJa?: string
+  stationUuid?: string
+  verticalDatumEpsg?: number
+  verticalImportAction: string
+  warnings: string[]
+}
+
+export interface BootstrapSyncLevelPlanItem {
+  action: string
+  elevationTpM: number
+  id: string
+  internalElevationM: number
+  matchMethod: string
+  name: string
+  needsFloorPlanView: boolean
+  ordinal: number
+}
+
+export interface BootstrapSyncRequest {
+  allowCrsChange?: boolean
+  allowLevelMetadataOverwrite?: boolean
+  allowProjectAdoption?: boolean
+  allowReanchor?: boolean
+  contextBuildingsMaxCount?: number
+  contextBuildingsMaxRadiusMeters?: number
+  contextBuildingsMinAreaSqMeters?: number
+  dxfOutputDirectory?: string
+  includeContextBuildings3D?: boolean
+  includeFloorGdbDxfs?: boolean
+  includeShellImport?: boolean
+  includeSiteMapDxf?: boolean
+  includeVerticalImport?: boolean
+  manifestPath: string
+}
+
+export interface BootstrapSyncRunResponse {
+  contextBuildingsExtruded: number
+  contextBuildingsReplaced: boolean
+  documentTitle: string
+  dxfLinksCreated: number
+  dxfLinksReloaded: number
+  dxfOutputDirectory: string
+  failureReason?: string
+  floorPlanViewsCreated: number
+  legacyFilesForCleanup: string[]
+  levelsCreated: number
+  levelsReused: number
+  modelId?: string
+  preservedDxfBackupDirectory?: string
+  projectEpsg: number
+  savedRvtPath?: string
+  shellElementsCreated: number
+  shellElementsUpdated: number
+  stationId: string
+  stationName: string
+  stationUuid?: string
+  steps: BootstrapSyncStepSummary[]
+  succeeded: boolean
+  verticalElementsCreated: number
+  verticalElementsUpdated: number
+  warnings: string[]
+}
+
+export interface BootstrapSyncSiteMapDxfPlan {
+  action: string
+  fileName: string
+  isMigrationFromLegacyBundleDir: boolean
+  legacySourcePath?: string
+  outputPath: string
+  thisViewOnly: boolean
+}
+
+export interface BootstrapSyncStepSummary {
+  detail: string
+  status: string
+  stepId: string
+  title: string
+}
+
 export interface CesiumExportRunRequest {
   documentKey: string
   floorPlanProfileName: string
@@ -892,9 +1004,20 @@ export interface PlateauCkanArea {
   years: string[]
 }
 
+export interface PlateauCkanCatalogRequest {
+}
+
 export interface PlateauCkanCatalogResponse {
   areaCount: number
   areas: PlateauCkanArea[]
+}
+
+export interface PlateauCkanDownloadCheckRequest {
+  areaName?: string
+  code: string
+  destinationFolder?: string
+  resourceUrls: string[]
+  year?: string
 }
 
 export interface PlateauCkanDownloadCheckResponse {
@@ -902,12 +1025,12 @@ export interface PlateauCkanDownloadCheckResponse {
 }
 
 export interface PlateauCkanDownloadRequest {
-  areaName: string
+  areaName?: string
   code: string
-  destinationFolder: string
-  force: boolean
+  destinationFolder?: string
+  force?: boolean
   resourceUrls: string[]
-  year: string
+  year?: string
 }
 
 export interface PlateauCkanDownloadResponse {
@@ -979,6 +1102,27 @@ export interface PlateauContextExportResponse {
   filePaths: string[]
   files: number
   summary: string
+  warnings: string[]
+}
+
+export interface PlateauGroundImportRequest {
+  documentId?: string
+  geoidOffsetMeters?: number
+  gridSpacingMeters?: number
+  ionToken?: string
+  path?: string
+  radiusMeters?: number
+  source?: string
+  tileIds?: string[]
+}
+
+export interface PlateauGroundImportResponse {
+  mode: string
+  pointCount: number
+  replaced: number
+  spacingMeters: number
+  summary: string
+  surfaceId: number
   warnings: string[]
 }
 
@@ -1754,7 +1898,16 @@ export interface VerticalImportWarningItem {
   severity: string
 }
 
+export interface WindowEmptyRequest {
+}
+
+export interface WindowResizeRequest {
+  direction: string
+}
+
 export interface RpcMethods {
+  'bootstrapSync.inspect': { request: BootstrapSyncRequest; response: BootstrapSyncInspectResponse }
+  'bootstrapSync.run': { request: BootstrapSyncRequest; response: BootstrapSyncRunResponse }
   'cesium.export.getState': { request: CesiumExportStateRequest; response: CesiumExportStateResponse }
   'cesium.export.run': { request: CesiumExportRunRequest; response: JobStarted }
   'cesium.push': { request: CesiumPushRequest; response: JobStarted }
@@ -1816,8 +1969,13 @@ export interface RpcMethods {
   'mesh.getOverlay': { request: MeshOverlayRequest; response: MeshOverlayResponse }
   'osm.importBuildings': { request: OsmBuildingsImportRequest; response: JobStarted }
   'plateau.areaLocation': { request: PlateauAreaLocationRequest; response: PlateauAreaLocationResponse }
+  'plateau.ckanCatalog': { request: PlateauCkanCatalogRequest; response: JobStarted }
+  'plateau.ckanDownload': { request: PlateauCkanDownloadRequest; response: JobStarted }
+  'plateau.ckanDownloadCheck': { request: PlateauCkanDownloadCheckRequest; response: PlateauCkanDownloadCheckResponse }
+  'plateau.ckanResources': { request: PlateauCkanResourcesRequest; response: PlateauCkanResourcesResponse }
   'plateau.exportContext': { request: PlateauContextExportRequest; response: JobStarted }
   'plateau.exportContext.prepare': { request: PlateauContextExportRequest; response: JobStarted }
+  'plateau.importGround': { request: PlateauGroundImportRequest; response: JobStarted }
   'plateau.importTiles': { request: PlateauImportRequest; response: JobStarted }
   'plateau.onlineCatalog': { request: PlateauOnlineCatalogRequest; response: JobStarted }
   'plateau.onlineGrids': { request: PlateauOnlineGridsRequest; response: JobStarted }
@@ -1838,7 +1996,11 @@ export interface RpcMethods {
   'verticalImport.apply': { request: VerticalImportPlanRequest; response: VerticalImportApplyResponse }
   'verticalImport.inspect': { request: VerticalImportInspectRequest; response: VerticalImportInspectResponse }
   'verticalImport.preview': { request: VerticalImportPlanRequest; response: VerticalImportPreviewResponse }
+  'window.close': { request: WindowEmptyRequest; response: void }
+  'window.maximize': { request: WindowEmptyRequest; response: void }
+  'window.minimize': { request: WindowEmptyRequest; response: void }
   'window.navigate': { request: NavigateRequest; response: void }
+  'window.resize': { request: WindowResizeRequest; response: void }
 }
 
 export interface RpcEvents {
