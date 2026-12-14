@@ -52,9 +52,10 @@ public sealed class PlateauContextDxfImporter
     /// <summary>
     /// Writes the model-frame DXF for <paramref name="plan"/> to <paramref name="dxfPath"/>. This is
     /// pure file IO (no Revit API), so callers run it on a background job thread; only
-    /// <see cref="ImportDxf"/> needs the Revit API thread.
+    /// <see cref="ImportDxf"/> needs the Revit API thread. With <paramref name="fileFrame"/> the file is
+    /// written in that frame instead, for a link placed by shared coordinates.
     /// </summary>
-    public DxfBuildResult WriteModelDxf(ContextImportPlan plan, string dxfPath)
+    public DxfBuildResult WriteModelDxf(ContextImportPlan plan, string dxfPath, PlateauLinkedDxfFrame? fileFrame = null, double internalElevationMetres = 0.0d)
     {
         if (plan is null) throw new ArgumentNullException(nameof(plan));
         if (string.IsNullOrWhiteSpace(dxfPath)) throw new ArgumentException("A DXF path is required.", nameof(dxfPath));
@@ -83,12 +84,22 @@ public sealed class PlateauContextDxfImporter
             return new DxfBuildResult(0, 0, 0, warnings);
         }
 
-        return WriteOutlineDxf(outlines, roadAreas, Array.Empty<PlateauContextOutlinesDxfWriter.LineFeature>(), plan.ReferenceContext, dxfPath, warnings);
+        return WriteOutlineDxf(
+            outlines,
+            roadAreas,
+            Array.Empty<PlateauContextOutlinesDxfWriter.LineFeature>(),
+            plan.ReferenceContext,
+            dxfPath,
+            warnings,
+            fileFrame: fileFrame,
+            internalElevationMetres: internalElevationMetres);
     }
 
     /// <summary>
     /// Writes prebuilt model-frame DXF features. Coordinates must already be in Revit internal metres;
-    /// DXF (0,0,0) maps to Revit's internal origin on import.
+    /// DXF (0,0,0) maps to Revit's internal origin on import. With <paramref name="fileFrame"/> every
+    /// coordinate, including linework elevation and the anchor marker, is mapped into that frame so
+    /// shared placement lands back at <paramref name="internalElevationMetres"/> (default model Z = 0).
     /// </summary>
     public DxfBuildResult WriteOutlineDxf(
         IReadOnlyCollection<PlateauContextOutlinesDxfWriter.OutlineFeature> outlines,
@@ -97,13 +108,19 @@ public sealed class PlateauContextDxfImporter
         PlateauImportReferenceContext referenceContext,
         string dxfPath,
         IReadOnlyCollection<string>? initialWarnings = null,
-        Vector3d? markerOverride = null)
+        Vector3d? markerOverride = null,
+        PlateauLinkedDxfFrame? fileFrame = null,
+        double internalElevationMetres = 0.0d)
     {
         if (outlines is null) throw new ArgumentNullException(nameof(outlines));
         if (areas is null) throw new ArgumentNullException(nameof(areas));
         if (lines is null) throw new ArgumentNullException(nameof(lines));
         if (referenceContext is null) throw new ArgumentNullException(nameof(referenceContext));
         if (string.IsNullOrWhiteSpace(dxfPath)) throw new ArgumentException("A DXF path is required.", nameof(dxfPath));
+        if (double.IsNaN(internalElevationMetres) || double.IsInfinity(internalElevationMetres))
+        {
+            throw new ArgumentOutOfRangeException(nameof(internalElevationMetres), internalElevationMetres, "Internal elevation must be finite.");
+        }
 
         string? directory = Path.GetDirectoryName(dxfPath);
         if (!string.IsNullOrWhiteSpace(directory))
@@ -122,6 +139,17 @@ public sealed class PlateauContextDxfImporter
             referenceContext.AnchorXFeet * FeetToMetres,
             referenceContext.AnchorYFeet * FeetToMetres,
             referenceContext.AnchorZFeet * FeetToMetres);
+        double lineworkElevationMetres = internalElevationMetres;
+        if (fileFrame.HasValue)
+        {
+            PlateauLinkedDxfFrame frame = fileFrame.Value;
+            outlines = outlines.Select(o => new PlateauContextOutlinesDxfWriter.OutlineFeature(o.Layer, MapRing(frame, o.VerticesMetres), o.SourceId,
+                o.ClassCode, o.ClassName, o.LayerColor, o.InteriorRingsMetres.Select(ring => MapRing(frame, ring)).ToArray())).ToArray();
+            areas = areas.Select(a => new PlateauContextOutlinesDxfWriter.AreaFeature(a.Layer, MapRing(frame, a.ExteriorRingMetres), a.InteriorRingsMetres.Select(ring => MapRing(frame, ring)).ToArray(), a.SourceId, a.LayerColor)).ToArray();
+            lines = lines.Select(l => new PlateauContextOutlinesDxfWriter.LineFeature(l.Layer, MapRing(frame, l.VerticesMetres), l.SourceId, l.LayerColor)).ToArray();
+            marker = frame.Map(marker);
+            lineworkElevationMetres = frame.Map(new Vector3d(0d, 0d, internalElevationMetres)).Z;
+        }
 
         PlateauContextOutlinesDxfWriter.WriteResult writeResult;
         using (StreamWriter writer = new StreamWriter(dxfPath, append: false, encoding: Encoding.ASCII))
@@ -133,7 +161,8 @@ public sealed class PlateauContextDxfImporter
                 lines,
                 marker,
                 Vector3d.Zero,
-                PlateauDxfRoadFillMode.R12SolidTriangles);
+                PlateauDxfRoadFillMode.R12SolidTriangles,
+                lineworkElevationMetres);
         }
 
         warnings.AddRange(writeResult.Warnings);
@@ -141,6 +170,9 @@ public sealed class PlateauContextDxfImporter
         int writtenOutlines = Math.Max(0, writeResult.PolylineCount - writtenLines);
         return new DxfBuildResult(writtenOutlines, writeResult.FillCount, writtenLines, warnings);
     }
+
+    private static IReadOnlyList<(double X, double Y)> MapRing(PlateauLinkedDxfFrame frame, IReadOnlyList<(double X, double Y)> vertices)
+        => vertices.Select(v => frame.Map(v.X, v.Y)).ToArray();
 
     private static (double EastingMetres, double NorthingMetres) ToModelMetres(double xFeet, double yFeet)
     {

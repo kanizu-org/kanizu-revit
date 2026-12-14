@@ -143,17 +143,22 @@ public static class MapboxVectorTileReader
         {
             uint commandInteger = commands[index++];
             int commandId = (int)(commandInteger & 0x7);
-            int count = (int)(commandInteger >> 3);
+            uint count = commandInteger >> 3;
 
             if (commandId == CommandMoveTo)
             {
-                for (int k = 0; k < count; k++)
+                if (count == 0)
                 {
-                    if (index + 1 >= commands.Count)
-                    {
-                        return paths;
-                    }
+                    throw new InvalidDataException("Invalid MVT MoveTo geometry command with zero count.");
+                }
 
+                if ((long)(commands.Count - index) < (long)count * 2L)
+                {
+                    throw new InvalidDataException("Truncated MVT MoveTo geometry command.");
+                }
+
+                for (uint k = 0; k < count; k++)
+                {
                     cursorX += DecodeZigZag(commands[index++]);
                     cursorY += DecodeZigZag(commands[index++]);
                     current = new List<MvtPoint> { new MvtPoint(cursorX, cursorY) };
@@ -162,28 +167,45 @@ public static class MapboxVectorTileReader
             }
             else if (commandId == CommandLineTo)
             {
-                for (int k = 0; k < count; k++)
+                if (count == 0)
                 {
-                    if (index + 1 >= commands.Count)
-                    {
-                        return paths;
-                    }
+                    throw new InvalidDataException("Invalid MVT LineTo geometry command with zero count.");
+                }
 
+                if (current is null)
+                {
+                    throw new InvalidDataException("MVT LineTo geometry command appeared before MoveTo.");
+                }
+
+                if ((long)(commands.Count - index) < (long)count * 2L)
+                {
+                    throw new InvalidDataException("Truncated MVT LineTo geometry command.");
+                }
+
+                for (uint k = 0; k < count; k++)
+                {
                     cursorX += DecodeZigZag(commands[index++]);
                     cursorY += DecodeZigZag(commands[index++]);
-                    current?.Add(new MvtPoint(cursorX, cursorY));
+                    current.Add(new MvtPoint(cursorX, cursorY));
                 }
             }
             else if (commandId == CommandClosePath)
             {
-                if (current != null && current.Count > 0)
+                if (count != 1)
                 {
-                    current.Add(current[0]);
+                    throw new InvalidDataException($"Invalid MVT ClosePath geometry command count {count}.");
                 }
+
+                if (current is null || current.Count == 0)
+                {
+                    throw new InvalidDataException("MVT ClosePath geometry command appeared without an active path.");
+                }
+
+                current.Add(current[0]);
             }
             else
             {
-                break;
+                throw new InvalidDataException($"Unsupported MVT geometry command id {commandId}.");
             }
         }
 

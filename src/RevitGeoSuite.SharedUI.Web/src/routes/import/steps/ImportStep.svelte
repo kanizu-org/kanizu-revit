@@ -17,6 +17,11 @@
   }
 
   let { error, fmt, goBack, importCancel, importProgress, importedCount, importing, resetImport, retryImport }: Props = $props()
+
+  // Terrain and linked DXF can end with nothing new: a surface left unchanged, grids kept or reused.
+  // Only the host knows which, so its own sentence is shown as sent and nothing is read out of it.
+  const hostDescribes = $derived(importProgress?.mode === 'ground' || importProgress?.mode === 'dxf')
+  const hostSummary = $derived(typeof importProgress?.summary === 'string' ? importProgress.summary.trim() : '')
 </script>
 
 {#if importing}
@@ -29,12 +34,10 @@
   />
 {:else if importProgress?.complete}
   <Result title={$t('Import.Complete.Title', 'Import Complete')}>
-    {#if importProgress.mode === 'ground'}
-      {fmt($t('Import.Complete.Ground', '{0} DEM points imported as a topography surface'), importProgress.pointCount ?? 0)}
+    {#if hostDescribes}
+      <p class="break-words">{hostSummary || $t('Import.Complete.NoSummary', 'The import finished, but Revit did not report what changed.')}</p>
     {:else if importedCount === null}
       {$t('Import.Complete.NoCount', 'Revit did not report how many elements were created.')}
-    {:else if importProgress.mode === 'dxf'}
-      {fmt($t('Import.Complete.DxfBasemap', '{0} outlines imported as a 2D DXF basemap'), importedCount)}
     {:else}
       {importedCount} {importedCount === 1 ? $t('Import.Complete.ElementsOne', 'element imported') : $t('Import.Complete.ElementsOther', 'elements imported')}{importProgress.groups ? fmt($t('Import.Complete.InGroups', ' in {0} group(s)'), importProgress.groups) : ''}
     {/if}

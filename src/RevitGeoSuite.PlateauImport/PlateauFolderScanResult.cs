@@ -17,6 +17,12 @@ public sealed class PlateauFolderScanResult
 
     public IReadOnlyCollection<string> WarningMessages { get; set; } = new string[0];
 
+    /// <summary>
+    /// Selected files that were left out because they could not be parsed or none of their supported
+    /// features had usable geometry. Their content is missing from <see cref="CityModels"/>.
+    /// </summary>
+    public IReadOnlyCollection<string> UnreadableFilePaths { get; set; } = new string[0];
+
     public bool IsFromCache { get; set; }
 
     /// <summary>Keep the scan and its warnings intact in the cache. Mixed files can contribute several themes.</summary>
@@ -61,6 +67,7 @@ public sealed class PlateauFolderScanResult
             SupportedFilePaths = SupportedFilePaths,
             CityModels = models,
             WarningMessages = WarningMessages,
+            UnreadableFilePaths = UnreadableFilePaths,
             IsFromCache = IsFromCache
         };
     }

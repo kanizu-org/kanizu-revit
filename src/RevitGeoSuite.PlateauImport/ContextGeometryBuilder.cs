@@ -103,7 +103,7 @@ public sealed class ContextGeometryBuilder
         {
             // The sampler reads every scanned DEM, whether or not Relief is also an output theme.
             HashSet<PlateauFeatureType> reliefOnly = new HashSet<PlateauFeatureType> { PlateauFeatureType.Relief };
-            reliefSampler = TryBuildReliefSampler(resolvedFeatures, reliefOnly, selectedTiles, tilesByFeatureType, transformStrategies, referenceContext, warnings);
+            reliefSampler = TryBuildReliefSampler(resolvedFeatures, reliefOnly, selectedTiles, tilesByFeatureType, transformStrategies, referenceContext, warnings, new List<string>());
         }
 
         foreach (ResolvedContextFeature resolvedFeature in resolvedFeatures)
@@ -355,7 +355,37 @@ public sealed class ContextGeometryBuilder
         Dictionary<PlateauFeatureType, HashSet<string>> tilesByFeatureType = BuildTilesByFeatureType(resolvedFeatures);
         Dictionary<PlateauCityModel, TransformStrategy> transformStrategies = CreateTransformStrategies(scanResult.CityModels, referenceContext);
         HashSet<PlateauFeatureType> reliefOnly = new HashSet<PlateauFeatureType> { PlateauFeatureType.Relief };
-        return TryBuildReliefSampler(resolvedFeatures, reliefOnly, selectedTiles, tilesByFeatureType, transformStrategies, referenceContext, warnings);
+
+        // Terrain that the selection asked for but the scan could not deliver. The ground import must not
+        // replace complete terrain with what is left, so each gap travels with the sampler.
+        List<string> gaps = new List<string>();
+        foreach (string path in scanResult.UnreadableFilePaths)
+        {
+            gaps.Add(string.Format(
+                CultureInfo.InvariantCulture,
+                "Could not read '{0}', so its terrain is missing. Fix the file or download it again, or leave its tiles out of the selection.",
+                Path.GetFileName(path)));
+        }
+
+        foreach (PlateauCityModel model in scanResult.CityModels)
+        {
+            string tile = model.FileTileId ?? Path.GetFileNameWithoutExtension(model.SourcePath) ?? string.Empty;
+            if (!model.RejectedFeatureTypes.Contains(PlateauFeatureType.Relief) || !IsTileSelected(tile, selectedTiles)) continue;
+            if (IsParentFallbackTile(tile, selectedTiles)
+                && GetUncoveredSelectedChildren(tile, PlateauFeatureType.Relief, selectedTiles, tilesByFeatureType).Count == 0)
+            {
+                continue;
+            }
+
+            gaps.Add(string.Format(
+                CultureInfo.InvariantCulture,
+                "Some terrain in '{0}' has no usable geometry, so part of the ground is missing. Fix the file or download it again, or leave tile {1} out of the selection.",
+                Path.GetFileName(model.SourcePath),
+                tile));
+        }
+
+        return TryBuildReliefSampler(resolvedFeatures, reliefOnly, selectedTiles, tilesByFeatureType, transformStrategies,
+            referenceContext, warnings, gaps, requireCoverage: selectedTileIds is { Count: > 0 });
     }
 
     private const int MaxReliefTriangles = 10_000_000;
@@ -426,8 +456,13 @@ public sealed class ContextGeometryBuilder
         IReadOnlyDictionary<PlateauFeatureType, HashSet<string>> tilesByFeatureType,
         IReadOnlyDictionary<PlateauCityModel, TransformStrategy> transformStrategies,
         PlateauImportReferenceContext referenceContext,
-        ICollection<string> warnings)
+        ICollection<string> warnings,
+        List<string> gaps,
+        bool requireCoverage = false)
     {
+        // Ground is replaced as a whole. A file match alone doesn't prove that its parent DEM
+        // yielded any terrain in a particular selected child after clipping and subsampling.
+        HashSet<string>? uncovered = requireCoverage ? new HashSet<string>(selectedTiles, StringComparer.Ordinal) : null;
         (double MinX, double MinY, double MaxX, double MaxY)? defaultClipBounds = ComputeSelectedTileBounds(selectedTiles, referenceContext);
         List<(string TileId, PlateauFeatureType Type)> unbuildableRegions = new List<(string TileId, PlateauFeatureType Type)>();
         ParentFallbackScope parentScope = new ParentFallbackScope(this, referenceContext, unbuildableRegions);
@@ -524,7 +559,7 @@ public sealed class ContextGeometryBuilder
 
                             foreach ((Point3 a, Point3 b, Point3 c) in clippedTriangles)
                             {
-                                triangles.Add((ToVector3d(a), ToVector3d(b), ToVector3d(c)));
+                                AddTriangle(region.TileId, ToVector3d(a), ToVector3d(b), ToVector3d(c));
                             }
                         }
 
@@ -551,8 +586,7 @@ public sealed class ContextGeometryBuilder
 
                     if (cursor % stride == 0)
                     {
-                        triangles.Add((transformed[0], transformed[i], transformed[i + 1]));
-                        emitted++;
+                        if (AddTriangle(resolvedFeature.TileId, transformed[0], transformed[i], transformed[i + 1])) emitted++;
                     }
                     cursor++;
                 }
@@ -561,18 +595,22 @@ public sealed class ContextGeometryBuilder
 
         foreach (string tileId in unbuildableRegions.Select(region => region.TileId).Distinct(StringComparer.Ordinal))
         {
-            warnings.Add(string.Format(
+            string message = string.Format(
                 CultureInfo.InvariantCulture,
                 "Could not compute the extent of mesh {0}; its parent-mesh relief was not used.",
-                tileId));
+                tileId);
+            warnings.Add(message);
+            gaps.Add(message + " Select tiles that have their own DEM file, or check the mesh code.");
         }
 
         if (failedClips > 0)
         {
-            warnings.Add(string.Format(
+            string message = string.Format(
                 CultureInfo.InvariantCulture,
                 "Could not clip {0:N0} parent-mesh relief triangles to their selected mesh; they were left out.",
-                failedClips));
+                failedClips);
+            warnings.Add(message);
+            gaps.Add(message + " Select the parent mesh itself, or tiles that have their own DEM file.");
         }
 
         if (stride > 1)
@@ -599,7 +637,25 @@ public sealed class ContextGeometryBuilder
             return null;
         }
 
-        return new DemSampler(triangles);
+        if (uncovered is { Count: > 0 } && gaps.Count == 0)
+        {
+            string missing = string.Join(", ", uncovered.OrderBy(id => id, StringComparer.Ordinal));
+            gaps.Add($"No usable terrain in mesh {missing}. Supply DEM data for the missing meshes or leave them out of the selection.");
+        }
+
+        return new DemSampler(triangles, gaps: gaps);
+
+        bool AddTriangle(string tile, Vector3d a, Vector3d b, Vector3d c)
+        {
+            if (!DemSampler.IsUsableTriangle(a, b, c)) return false;
+            triangles.Add((a, b, c));
+            if (uncovered is { Count: > 0 })
+            {
+                uncovered.Remove(tile);
+                if (tile.Length > 6 && uncovered.Count > 0) uncovered.Remove(tile.Substring(0, 6));
+            }
+            return true;
+        }
     }
 
     private bool TryBuildBridgeFootprintShapes(

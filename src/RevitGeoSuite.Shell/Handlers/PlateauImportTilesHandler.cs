@@ -1,7 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
-using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -95,8 +93,9 @@ public sealed class PlateauImportTilesHandler : IRpcHandler
         var jobj = payload as JObject;
         var path = jobj?.Value<string>("path");
         var tileIds = jobj?.Value<JArray>("tileIds")?.Select(t => t.ToString()).ToList();
-        // "solids" (default) builds 3D DirectShapes; "dxf" imports a lightweight 2D CAD basemap.
+        // "solids" (default) builds 3D DirectShapes; "dxf" links lightweight 2D linework, one DXF per grid.
         var mode = jobj?.Value<string>("mode");
+        bool linkDxf = string.Equals(mode, "dxf", StringComparison.OrdinalIgnoreCase);
         var requestedDocumentId = jobj?.Value<string>("documentId")?.Trim();
 
         if (string.IsNullOrWhiteSpace(path))
@@ -123,7 +122,9 @@ public sealed class PlateauImportTilesHandler : IRpcHandler
                 var moduleStateStore = new ModuleStateStorage();
                 var referenceContext = ResolveReference(doc, transformer, moduleStateStore);
                 var existingState = new PlateauImportStateService(moduleStateStore).Load(new RevitDocumentHandle(doc));
-                return new ImportPrep(referenceContext, existingState, DocumentIdentity.Create(doc), doc);
+                // Linked linework needs a persistent folder next to the project: refuse before any scan.
+                var linkTarget = linkDxf && referenceContext is not null ? PlateauLinkedDxfImporter.ResolveTarget(doc) : null;
+                return new ImportPrep(referenceContext, existingState, DocumentIdentity.Create(doc), doc, linkTarget);
             }).ConfigureAwait(false);
 
             if (prep.ReferenceContext is null)
@@ -164,11 +165,11 @@ public sealed class PlateauImportTilesHandler : IRpcHandler
 
             ct.ThrowIfCancellationRequested();
 
-            // 3a) Lightweight path: render the same outlines the export uses and import them as a
-            // single flat 2D CAD basemap instead of 3D solids.
-            if (string.Equals(mode, "dxf", StringComparison.OrdinalIgnoreCase))
+            // 3a) Lightweight path: render the same outlines the export uses and link them as flat 2D
+            // linework, one persistent DXF per grid, instead of 3D solids.
+            if (linkDxf)
             {
-                return await ImportAsDxfBasemapAsync(plan, tileIds!, prep.DocumentId, prep.Document, progress, ct).ConfigureAwait(false);
+                return await LinkDxfLineworkAsync(plan, prep.LinkTarget!, prep.DocumentId, prep.Document, progress, ct).ConfigureAwait(false);
             }
 
             // 3) Create the Revit geometry on the Revit API thread (bound to the captured document).
@@ -215,113 +216,102 @@ public sealed class PlateauImportTilesHandler : IRpcHandler
     }
 
     /// <summary>
-    /// Imports the PLATEAU 2D basemap one grid (tile) at a time: a small per-grid DXF is written
-    /// off-thread, then each is imported as its own CAD instance on the Revit API thread. Splitting
-    /// the work keeps each <c>Document.Import</c> payload small and lets Revit release transient
-    /// regeneration memory between grids, which avoids the crash a single combined DXF caused on
-    /// large areas. The per-grid instances are grouped at the end when Revit permits; imported CAD
-    /// usually cannot be grouped, so that step falls back to leaving them as named instances.
+    /// Links the PLATEAU 2D linework one grid (tile) at a time: each grid's DXF is written off-thread in the
+    /// project's shared coordinates into the folder next to the project, then linked by shared coordinates or,
+    /// when the grid was linked before, refreshed in place on the Revit API thread. Small per-grid files keep
+    /// each load small, which avoids the crash a single combined DXF caused on large areas.
     /// </summary>
-    private static async Task<object?> ImportAsDxfBasemapAsync(
+    private static async Task<object?> LinkDxfLineworkAsync(
         ContextImportPlan plan,
-        IReadOnlyList<string> tileIds,
+        PlateauLinkedDxfTarget target,
         string expectedDocumentId,
         Document expectedDocument,
         IProgress<JobProgress> progress,
         CancellationToken ct)
     {
         var importer = new PlateauContextDxfImporter();
-        var warnings = new List<string>();
+        var warnings = new List<string>(plan.WarningMessages);
 
         progress.Report(new JobProgress { Phase = "importing", Percent = 80, Message = "Building 2D outlines…" });
-        string tempFolder = Path.Combine(Path.GetTempPath(), "RevitGeoSuite", "Basemap_" + Guid.NewGuid().ToString("N"));
+        using PlateauLinkedDxfFiles files = target.OpenFiles();
 
-        try
+        // 1) Split the merged plan into one plan per grid and stage a small DXF for each (pure file IO, off
+        //    the Revit UI thread). Grids that produce nothing are skipped and keep any earlier link.
+        List<ContextImportPlan> perGridPlans = SplitPlanByTile(plan);
+        var grids = new List<PlateauLinkedDxfGrid>();
+        for (int i = 0; i < perGridPlans.Count; i++)
         {
-            // 1) Split the merged plan into one plan per grid and write a small DXF for each
-            //    (pure file IO — stays off the Revit UI thread). Skip grids that produce nothing.
-            List<ContextImportPlan> perGridPlans = SplitPlanByTile(plan);
-            var prepared = new List<PreparedGridDxf>();
-            int totalFeatures = 0;
-            for (int i = 0; i < perGridPlans.Count; i++)
-            {
-                ct.ThrowIfCancellationRequested();
-                ContextImportPlan gridPlan = perGridPlans[i];
-                string tileId = gridPlan.SelectedTileIds.FirstOrDefault() ?? $"grid {i + 1}";
-                string dxfPath = Path.Combine(tempFolder, $"PLATEAU {SanitizeFileName(tileId)}.dxf");
-
-                PlateauContextDxfImporter.DxfBuildResult build = importer.WriteModelDxf(gridPlan, dxfPath);
-                warnings.AddRange(build.Warnings);
-
-                if (build.FeatureCount == 0)
-                {
-                    continue;
-                }
-
-                prepared.Add(new PreparedGridDxf(tileId, dxfPath, build.FeatureCount));
-                totalFeatures += build.FeatureCount;
-
-                progress.Report(new JobProgress
-                {
-                    Phase = "importing",
-                    Current = i + 1,
-                    Total = perGridPlans.Count,
-                    Percent = 80 + (int)Math.Round((i + 1) / (double)Math.Max(1, perGridPlans.Count) * 10), // 80–90%
-                    Message = $"Building 2D outlines… ({i + 1}/{perGridPlans.Count})"
-                });
-            }
-
             ct.ThrowIfCancellationRequested();
+            ContextImportPlan gridPlan = perGridPlans[i];
+            PlateauLinkedDxfGrid? grid = StageGrid(importer, files, target.Frame, plan, gridPlan, warnings);
+            if (grid is null) continue;
 
-            if (prepared.Count == 0)
+            grids.Add(grid);
+            progress.Report(new JobProgress
             {
-                throw new InvalidOperationException(
-                    warnings.FirstOrDefault()
-                    ?? "The selected PLATEAU tiles produced no 2D outlines to import.");
-            }
-
-            // 2) Import each grid in its own transaction on the Revit thread, then group them.
-            //    One thread hop keeps file IO off the UI thread; per-grid transactions inside a
-            //    TransactionGroup give incremental commits plus a single undo step.
-            DxfImportOutcome outcome = await RevitContext.Instance.InvokeWithExpectedDocumentAsync(
-                expectedDocumentId,
-                "PLATEAU 2D basemap import",
-                doc => ImportPreparedGrids(doc, importer, prepared, progress, ct),
-                expectedDocument).ConfigureAwait(false);
-
-            warnings.AddRange(outcome.Warnings);
-
-            progress.Report(new JobProgress { Phase = "completed", Percent = 100, Message = "Import complete" });
-
-            string summary = string.Format(
-                CultureInfo.InvariantCulture,
-                outcome.GroupCreated
-                    ? "Imported {0} PLATEAU grid(s) as 2D DXF basemaps, grouped into one basemap group ({1} outlines)."
-                    : "Imported {0} PLATEAU grid(s) as separate 2D DXF basemap instances ({1} outlines).",
-                outcome.ImportedInstanceCount,
-                totalFeatures);
-
-            return (object?)new
-            {
-                tilesImported = outcome.ImportedInstanceCount,
-                importedElements = totalFeatures,
-                groups = outcome.GroupCreated ? 1 : 0,
-                mode = "dxf",
-                summary,
-                warnings
-            };
+                Phase = "importing",
+                Current = i + 1,
+                Total = perGridPlans.Count,
+                Percent = 80 + (int)Math.Round((i + 1) / (double)Math.Max(1, perGridPlans.Count) * 10), // 80–90%
+                Message = $"Building 2D outlines… ({i + 1}/{perGridPlans.Count})"
+            });
         }
-        finally
+
+        ct.ThrowIfCancellationRequested();
+        if (grids.Count == 0)
         {
-            TryDeleteTempFolder(tempFolder);
+            throw new InvalidOperationException(
+                warnings.FirstOrDefault()
+                ?? "The selected PLATEAU tiles produced no 2D outlines to link.");
         }
+
+        // 2) Link or refresh every grid on the Revit thread. The refresh checks for a cancellation that
+        //    arrived while this call was queued before it writes anything.
+        progress.Report(new JobProgress { Phase = "importing", Percent = 90, Message = $"Linking {grids.Count} grid(s)…" });
+        PlateauLinkedDxfSummary summary = await RevitContext.Instance.InvokeWithExpectedDocumentAsync(
+            expectedDocumentId,
+            "PLATEAU 2D linework",
+            doc => new PlateauLinkedDxfImporter().Refresh(doc, target, PlateauLinkedDxfSource.Local, grids, files, ct),
+            expectedDocument).ConfigureAwait(false);
+
+        warnings.AddRange(summary.Warnings);
+        progress.Report(new JobProgress { Phase = "completed", Percent = 100, Message = "Import complete" });
+
+        return (object?)new
+        {
+            tilesImported = summary.LinkedGrids,
+            importedElements = summary.LinkedFeatures,
+            groups = 0,
+            mode = "dxf",
+            summary = summary.Describe(),
+            warnings
+        };
+    }
+
+    internal static PlateauLinkedDxfGrid? StageGrid(
+        PlateauContextDxfImporter importer,
+        PlateauLinkedDxfFiles files,
+        PlateauLinkedDxfFrame frame,
+        ContextImportPlan plan,
+        ContextImportPlan gridPlan,
+        List<string> warnings)
+    {
+        string tileId = gridPlan.SelectedTileIds.Single();
+        PlateauContextDxfImporter.DxfBuildResult? build = null;
+        PlateauLinkedDxfStagedFile? staged = files.Stage(path => build = importer.WriteModelDxf(gridPlan, path, frame));
+        warnings.AddRange(build!.Warnings);
+        if (staged is null || build.FeatureCount == 0) return null;
+
+        // Even a complete scan can lose outlines or fills when geometry is cleaned and written.
+        bool complete = PlateauLinkedDxfImporter.IsComplete(plan, tileId) && build.Warnings.Count == 0;
+        return new PlateauLinkedDxfGrid(tileId, staged, complete, build.FeatureCount);
     }
 
     /// <summary>
     /// Returns one shallow-copied plan per distinct <see cref="ContextShapePlan.TileId"/>, each
     /// carrying only that tile's shapes. Ordered by tile id for predictable layering.
     /// </summary>
-    private static List<ContextImportPlan> SplitPlanByTile(ContextImportPlan plan)
+    internal static List<ContextImportPlan> SplitPlanByTile(ContextImportPlan plan)
     {
         return plan.Shapes
             .GroupBy(shape => shape.TileId, StringComparer.Ordinal)
@@ -340,177 +330,15 @@ public sealed class PlateauImportTilesHandler : IRpcHandler
             .ToList();
     }
 
-    /// <summary>
-    /// Imports each prepared grid DXF as its own CAD instance (one transaction each, via
-    /// <see cref="PlateauContextDxfImporter.ImportDxf"/>), then best-effort groups the instances.
-    /// Runs entirely on the Revit API thread.
-    /// </summary>
-    private static DxfImportOutcome ImportPreparedGrids(
-        Document doc,
-        PlateauContextDxfImporter importer,
-        IReadOnlyList<PreparedGridDxf> prepared,
-        IProgress<JobProgress> progress,
-        CancellationToken ct)
-    {
-        var warnings = new List<string>();
-        var importedIds = new List<ElementId>();
-
-        using TransactionGroup transactionGroup = new TransactionGroup(doc, "Import PLATEAU 2D Basemap");
-        transactionGroup.Start();
-
-        for (int i = 0; i < prepared.Count; i++)
-        {
-            ct.ThrowIfCancellationRequested();
-            PreparedGridDxf grid = prepared[i];
-            try
-            {
-                // ImportDxf opens its own transaction because the doc isn't modifiable here.
-                importedIds.Add(importer.ImportDxf(doc, grid.DxfPath));
-            }
-            catch (Exception ex)
-            {
-                warnings.Add($"Skipped PLATEAU grid {grid.TileId}: {ex.Message}");
-            }
-
-            progress.Report(new JobProgress
-            {
-                Phase = "importing",
-                Current = i + 1,
-                Total = prepared.Count,
-                Percent = 90 + (int)Math.Round((i + 1) / (double)Math.Max(1, prepared.Count) * 10), // 90–100%
-                Message = $"Importing grid {grid.TileId} ({i + 1}/{prepared.Count})…"
-            });
-        }
-
-        if (importedIds.Count == 0)
-        {
-            transactionGroup.RollBack();
-            throw new InvalidOperationException("None of the PLATEAU grids could be imported. Review the warnings list.");
-        }
-
-        bool grouped = importedIds.Count >= 2 && TryGroupBasemap(doc, importedIds, warnings);
-
-        transactionGroup.Assimilate();
-        return new DxfImportOutcome(importedIds.Count, grouped, warnings);
-    }
-
-    /// <summary>
-    /// Attempts to put the imported basemap instances into a single named model group. Imported CAD
-    /// usually cannot be grouped, so a failure is downgraded to a warning rather than aborting.
-    /// </summary>
-    private static bool TryGroupBasemap(Document doc, IReadOnlyList<ElementId> importedIds, ICollection<string> warnings)
-    {
-        using Transaction transaction = new Transaction(doc, "Group PLATEAU 2D Basemap");
-        transaction.Start();
-        try
-        {
-            Group group = doc.Create.NewGroup(importedIds.ToList());
-            group.GroupType.Name = BuildUniqueGroupName(doc, "PLATEAU Basemap");
-            transaction.Commit();
-            return true;
-        }
-        catch (Exception ex)
-        {
-            if (transaction.GetStatus() == TransactionStatus.Started)
-            {
-                transaction.RollBack();
-            }
-
-            warnings.Add(
-                $"Revit could not group the {importedIds.Count} basemap instances ({ex.Message}); " +
-                "they were kept as separate per-grid instances named \"PLATEAU <grid>\".");
-            return false;
-        }
-    }
-
-    private static string BuildUniqueGroupName(Document doc, string preferredName)
-    {
-        HashSet<string> existing = new HashSet<string>(
-            new FilteredElementCollector(doc).OfClass(typeof(GroupType)).Cast<GroupType>().Select(groupType => groupType.Name),
-            StringComparer.OrdinalIgnoreCase);
-
-        if (!existing.Contains(preferredName))
-        {
-            return preferredName;
-        }
-
-        for (int index = 2; index < 1000; index++)
-        {
-            string candidate = string.Format(CultureInfo.InvariantCulture, "{0} ({1})", preferredName, index);
-            if (!existing.Contains(candidate))
-            {
-                return candidate;
-            }
-        }
-
-        return preferredName + " " + Guid.NewGuid().ToString("N").Substring(0, 6);
-    }
-
-    private static string SanitizeFileName(string value)
-    {
-        foreach (char invalid in Path.GetInvalidFileNameChars())
-        {
-            value = value.Replace(invalid, '_');
-        }
-
-        return value;
-    }
-
-    private sealed class PreparedGridDxf
-    {
-        public PreparedGridDxf(string tileId, string dxfPath, int featureCount)
-        {
-            TileId = tileId;
-            DxfPath = dxfPath;
-            FeatureCount = featureCount;
-        }
-
-        public string TileId { get; }
-
-        public string DxfPath { get; }
-
-        public int FeatureCount { get; }
-    }
-
-    private sealed class DxfImportOutcome
-    {
-        public DxfImportOutcome(int importedInstanceCount, bool groupCreated, IReadOnlyList<string> warnings)
-        {
-            ImportedInstanceCount = importedInstanceCount;
-            GroupCreated = groupCreated;
-            Warnings = warnings;
-        }
-
-        public int ImportedInstanceCount { get; }
-
-        public bool GroupCreated { get; }
-
-        public IReadOnlyList<string> Warnings { get; }
-    }
-
-    private static void TryDeleteTempFolder(string folder)
-    {
-        try
-        {
-            if (Directory.Exists(folder))
-            {
-                Directory.Delete(folder, recursive: true);
-            }
-        }
-        catch
-        {
-            // Best-effort cleanup; a leftover temp DXF is harmless (the geometry is embedded in the model).
-        }
-    }
-
     private sealed class ImportPrep
     {
-        public ImportPrep(PlateauImportReferenceContext? referenceContext, PlateauImportState? existingState, string documentId, Document document)
+        public ImportPrep(PlateauImportReferenceContext? referenceContext, PlateauImportState? existingState, string documentId, Document document, PlateauLinkedDxfTarget? linkTarget)
         {
             ReferenceContext = referenceContext;
             ExistingState = existingState;
             DocumentId = documentId;
             Document = document;
+            LinkTarget = linkTarget;
         }
 
         public PlateauImportReferenceContext? ReferenceContext { get; }
@@ -520,5 +348,8 @@ public sealed class PlateauImportTilesHandler : IRpcHandler
         public string DocumentId { get; }
 
         public Document Document { get; }
+
+        /// <summary>Where linked linework goes; set only for a DXF request.</summary>
+        public PlateauLinkedDxfTarget? LinkTarget { get; }
     }
 }

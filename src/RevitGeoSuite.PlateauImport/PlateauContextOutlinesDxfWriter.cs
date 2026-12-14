@@ -55,9 +55,11 @@ public static class PlateauContextOutlinesDxfWriter
             string? sourceId = null,
             string? classCode = null,
             string? className = null,
-            DxfLayerColor? layerColor = null)
+            DxfLayerColor? layerColor = null,
+            IReadOnlyList<IReadOnlyList<(double X, double Y)>>? interiorRingsMetres = null)
         {
             Layer = layer ?? throw new ArgumentNullException(nameof(layer));
+            InteriorRingsMetres = interiorRingsMetres ?? Array.Empty<IReadOnlyList<(double X, double Y)>>();
             VerticesMetres = verticesMetres ?? throw new ArgumentNullException(nameof(verticesMetres));
             SourceId = sourceId;
             ClassCode = classCode;
@@ -67,6 +69,7 @@ public static class PlateauContextOutlinesDxfWriter
 
         public string Layer { get; }
         public IReadOnlyList<(double X, double Y)> VerticesMetres { get; }
+        public IReadOnlyList<IReadOnlyList<(double X, double Y)>> InteriorRingsMetres { get; }
         public string? SourceId { get; }
         public string? ClassCode { get; }
         public string? ClassName { get; }
@@ -217,6 +220,27 @@ public static class PlateauContextOutlinesDxfWriter
         Vector3d originOffsetMetres,
         PlateauDxfRoadFillMode roadFillMode)
     {
+        return Write(
+            writer,
+            features,
+            areaFeatures,
+            lineFeatures,
+            markerMetres,
+            originOffsetMetres,
+            roadFillMode,
+            elevationMetres: 0.0d);
+    }
+
+    public static WriteResult Write(
+        TextWriter writer,
+        IReadOnlyCollection<OutlineFeature> features,
+        IReadOnlyCollection<AreaFeature> areaFeatures,
+        IReadOnlyCollection<LineFeature> lineFeatures,
+        Vector3d markerMetres,
+        Vector3d originOffsetMetres,
+        PlateauDxfRoadFillMode roadFillMode,
+        double elevationMetres)
+    {
         if (writer is null) throw new ArgumentNullException(nameof(writer));
         if (features is null) throw new ArgumentNullException(nameof(features));
         if (areaFeatures is null) throw new ArgumentNullException(nameof(areaFeatures));
@@ -224,6 +248,11 @@ public static class PlateauContextOutlinesDxfWriter
         if (!Enum.IsDefined(typeof(PlateauDxfRoadFillMode), roadFillMode))
         {
             throw new ArgumentOutOfRangeException(nameof(roadFillMode), roadFillMode, "Unsupported road fill mode.");
+        }
+
+        if (double.IsNaN(elevationMetres) || double.IsInfinity(elevationMetres))
+        {
+            throw new ArgumentOutOfRangeException(nameof(elevationMetres), elevationMetres, "DXF elevation must be finite.");
         }
 
         List<string> warnings = new List<string>();
@@ -272,14 +301,19 @@ public static class PlateauContextOutlinesDxfWriter
                 continue;
             }
 
-            List<(double X, double Y)> shifted = new List<(double X, double Y)>(feature.VerticesMetres.Count);
-            foreach ((double x, double y) in feature.VerticesMetres)
-            {
-                shifted.Add((x - originOffsetMetres.X, y - originOffsetMetres.Y));
-            }
-
-            WritePolyline(writer, shifted, feature.Layer, closed: true);
+            WritePolyline(writer, Shift(feature.VerticesMetres, originOffsetMetres), feature.Layer, closed: true, elevationMetres);
             polylines++;
+            foreach (var interior in feature.InteriorRingsMetres)
+            {
+                if (interior.Count < 3)
+                {
+                    warnings.Add($"Skipped an interior ring of {feature.SourceId ?? "feature"} because it has fewer than three points.");
+                    continue;
+                }
+
+                WritePolyline(writer, Shift(interior, originOffsetMetres), feature.Layer, closed: true, elevationMetres);
+                polylines++;
+            }
         }
 
         foreach (LineFeature lineFeature in lineFeatures)
@@ -291,7 +325,7 @@ public static class PlateauContextOutlinesDxfWriter
             }
 
             List<(double X, double Y)> shifted = Shift(lineFeature.VerticesMetres, originOffsetMetres);
-            WritePolyline(writer, shifted, lineFeature.Layer, closed: false);
+            WritePolyline(writer, shifted, lineFeature.Layer, closed: false, elevationMetres);
             polylines++;
         }
 
@@ -322,12 +356,12 @@ public static class PlateauContextOutlinesDxfWriter
             switch (roadFillMode)
             {
                 case PlateauDxfRoadFillMode.R12SolidTriangles:
-                    writtenFills = WriteSolidTriangles(writer, shiftedExterior, shiftedInteriors, areaFeature.Layer);
+                    writtenFills = WriteSolidTriangles(writer, shiftedExterior, shiftedInteriors, areaFeature.Layer, elevationMetres);
                     solids += writtenFills;
                     break;
 
                 case PlateauDxfRoadFillMode.ModernHatch:
-                    writtenFills = WriteSolidHatches(writer, shiftedExterior, shiftedInteriors, areaFeature.Layer);
+                    writtenFills = WriteSolidHatches(writer, shiftedExterior, shiftedInteriors, areaFeature.Layer, elevationMetres);
                     hatches += writtenFills;
                     break;
 
@@ -442,14 +476,14 @@ public static class PlateauContextOutlinesDxfWriter
         WritePair(w, 0, "EOF");
     }
 
-    private static void WritePolyline(TextWriter w, IReadOnlyList<(double X, double Y)> vertices, string layer, bool closed)
+    private static void WritePolyline(TextWriter w, IReadOnlyList<(double X, double Y)> vertices, string layer, bool closed, double elevationMetres)
     {
         WritePair(w, 0, "POLYLINE");
         WritePair(w, 8, layer);
         WritePair(w, 66, 1);
         WritePair(w, 10, 0.0);
         WritePair(w, 20, 0.0);
-        WritePair(w, 30, 0.0);
+        WritePair(w, 30, elevationMetres);
         WritePair(w, 70, closed ? 1 : 0);
         for (int i = 0; i < vertices.Count; i++)
         {
@@ -457,7 +491,7 @@ public static class PlateauContextOutlinesDxfWriter
             WritePair(w, 8, layer);
             WritePair(w, 10, vertices[i].X);
             WritePair(w, 20, vertices[i].Y);
-            WritePair(w, 30, 0.0);
+            WritePair(w, 30, elevationMetres);
         }
         WritePair(w, 0, "SEQEND");
         WritePair(w, 8, layer);
@@ -467,7 +501,8 @@ public static class PlateauContextOutlinesDxfWriter
         TextWriter w,
         IReadOnlyList<(double X, double Y)> exterior,
         IReadOnlyList<IReadOnlyList<(double X, double Y)>> interiors,
-        string layer)
+        string layer,
+        double elevationMetres)
     {
         Geometry? polygon = CreatePolygonGeometry(exterior, interiors);
         if (polygon is null || polygon.IsEmpty)
@@ -485,14 +520,15 @@ public static class PlateauContextOutlinesDxfWriter
             return 0;
         }
 
-        return WriteTriangleGeometry(w, layer, triangles);
+        return WriteTriangleGeometry(w, layer, triangles, elevationMetres);
     }
 
     private static int WriteSolidHatches(
         TextWriter w,
         IReadOnlyList<(double X, double Y)> exterior,
         IReadOnlyList<IReadOnlyList<(double X, double Y)>> interiors,
-        string layer)
+        string layer,
+        double elevationMetres)
     {
         Geometry? polygon = CreatePolygonGeometry(exterior, interiors);
         if (polygon is null || polygon.IsEmpty)
@@ -500,7 +536,7 @@ public static class PlateauContextOutlinesDxfWriter
             return 0;
         }
 
-        return WriteHatchGeometry(w, layer, polygon);
+        return WriteHatchGeometry(w, layer, polygon, elevationMetres);
     }
 
     private static Geometry? CreatePolygonGeometry(
@@ -571,7 +607,7 @@ public static class PlateauContextOutlinesDxfWriter
         return geometryFactory.CreateLinearRing(coordinates.ToArray());
     }
 
-    private static int WriteTriangleGeometry(TextWriter w, string layer, Geometry geometry)
+    private static int WriteTriangleGeometry(TextWriter w, string layer, Geometry geometry, double elevationMetres)
     {
         if (geometry is Polygon polygon)
         {
@@ -580,7 +616,7 @@ public static class PlateauContextOutlinesDxfWriter
                 out (double X, double Y) a,
                 out (double X, double Y) b,
                 out (double X, double Y) c)
-                ? WriteSolidTriangle(w, layer, a, b, c)
+                ? WriteSolidTriangle(w, layer, a, b, c, elevationMetres)
                 : 0;
         }
 
@@ -590,14 +626,14 @@ public static class PlateauContextOutlinesDxfWriter
             Geometry child = geometry.GetGeometryN(index);
             if (!child.IsEmpty)
             {
-                solidCount += WriteTriangleGeometry(w, layer, child);
+                solidCount += WriteTriangleGeometry(w, layer, child, elevationMetres);
             }
         }
 
         return solidCount;
     }
 
-    private static int WriteHatchGeometry(TextWriter w, string layer, Geometry geometry)
+    private static int WriteHatchGeometry(TextWriter w, string layer, Geometry geometry, double elevationMetres)
     {
         if (geometry is Polygon polygon)
         {
@@ -623,7 +659,7 @@ public static class PlateauContextOutlinesDxfWriter
             }
 
             Coordinate seed = polygon.InteriorPoint.Coordinate;
-            WriteSolidHatch(w, layer, exterior, interiors, (seed.X, seed.Y));
+            WriteSolidHatch(w, layer, exterior, interiors, (seed.X, seed.Y), elevationMetres);
             return 1;
         }
 
@@ -633,7 +669,7 @@ public static class PlateauContextOutlinesDxfWriter
             Geometry child = geometry.GetGeometryN(index);
             if (!child.IsEmpty)
             {
-                hatchCount += WriteHatchGeometry(w, layer, child);
+                hatchCount += WriteHatchGeometry(w, layer, child, elevationMetres);
             }
         }
 
@@ -665,7 +701,8 @@ public static class PlateauContextOutlinesDxfWriter
         string layer,
         IReadOnlyList<(double X, double Y)> exterior,
         IReadOnlyList<IReadOnlyList<(double X, double Y)>> interiors,
-        (double X, double Y) seed)
+        (double X, double Y) seed,
+        double elevationMetres)
     {
         WritePair(w, 0, "HATCH");
         WritePair(w, 100, "AcDbEntity");
@@ -673,7 +710,7 @@ public static class PlateauContextOutlinesDxfWriter
         WritePair(w, 100, "AcDbHatch");
         WritePair(w, 10, 0.0);
         WritePair(w, 20, 0.0);
-        WritePair(w, 30, 0.0);
+        WritePair(w, 30, elevationMetres);
         WritePair(w, 210, 0.0);
         WritePair(w, 220, 0.0);
         WritePair(w, 230, 1.0);
@@ -757,22 +794,23 @@ public static class PlateauContextOutlinesDxfWriter
         string layer,
         (double X, double Y) a,
         (double X, double Y) b,
-        (double X, double Y) c)
+        (double X, double Y) c,
+        double elevationMetres)
     {
         WritePair(w, 0, "SOLID");
         WritePair(w, 8, layer);
         WritePair(w, 10, a.X);
         WritePair(w, 20, a.Y);
-        WritePair(w, 30, 0.0);
+        WritePair(w, 30, elevationMetres);
         WritePair(w, 11, b.X);
         WritePair(w, 21, b.Y);
-        WritePair(w, 31, 0.0);
+        WritePair(w, 31, elevationMetres);
         WritePair(w, 12, c.X);
         WritePair(w, 22, c.Y);
-        WritePair(w, 32, 0.0);
+        WritePair(w, 32, elevationMetres);
         WritePair(w, 13, c.X);
         WritePair(w, 23, c.Y);
-        WritePair(w, 33, 0.0);
+        WritePair(w, 33, elevationMetres);
         return 1;
     }
 
