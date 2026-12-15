@@ -57,9 +57,13 @@ public sealed class PlateauLayerStyle
             case "PLATEAU_BRIDGES":   return new PlateauLayerStyle("BRIDGE", "234,224,206", "190,180,165", 50, 9);
             case "PLATEAU_SIDEWALKS": return new PlateauLayerStyle("SIDEWALK", "230,215,185", "170,150,110", 28, 9);
             case "PLATEAU_VEGETATION":return new PlateauLayerStyle("VEGETATION", "150,200,150", "105,160,105", 60, 3);
-            case "PLATEAU_LANDUSE":   return new PlateauLayerStyle("LANDUSE", "200,220,160", "120,160,80", 35, 3);
-            case "PLATEAU_RELIEF":    return new PlateauLayerStyle("RELIEF", "238,238,238", "205,205,205", 10, 9);
-            case "GSI_SIDEWALKS":     return new PlateauLayerStyle("SIDEWALK", "240,230,220", "180,160,140", 22, 9);
+            case "PLATEAU_LANDUSE":       return new PlateauLayerStyle("LANDUSE", "200,220,160", "120,160,80", 35, 3);
+            case "PLATEAU_RELIEF":        return new PlateauLayerStyle("RELIEF", "238,238,238", "205,205,205", 10, 9);
+            case "PLATEAU_RAILWAYS":      return new PlateauLayerStyle("RAILWAY", "200,200,220", "160,160,180", 25, 5);
+            case "PLATEAU_WATER":         return new PlateauLayerStyle("WATER", "175,210,235", "115,160,200", 15, 5);
+            case "PLATEAU_SQUARES":       return new PlateauLayerStyle("SQUARE", "225,215,195", "175,160,135", 29, 9);
+            case "PLATEAU_CITYFURNITURE": return new PlateauLayerStyle("CITYFURNITURE", "190,185,175", "145,140,130", 65, 9);
+            case "GSI_SIDEWALKS":         return new PlateauLayerStyle("SIDEWALK", "240,230,220", "180,160,140", 22, 9);
             case "GSI_RAILWAYS":      return new PlateauLayerStyle("RAILWAY", "200,200,220", "160,160,180", 20, 5);
             case "GSI_WATER":         return new PlateauLayerStyle("WATER", "175,210,235", "115,160,200", 15, 5);
             case "GSI_LANDUSE":       return new PlateauLayerStyle("LANDUSE", "185,220,150", "95,150,75", 18, 3);

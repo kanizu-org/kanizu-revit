@@ -170,7 +170,7 @@ public sealed class PlateauLocalImportChoicesTests
     public void Reported_capabilities_are_exactly_the_codes_the_import_accepts()
     {
         Assert.Equal(
-            new[] { "Building", "Bridge", "Road", "Sidewalk", "Vegetation", "LandUse" },
+            new[] { "Building", "Bridge", "Road", "Sidewalk", "Vegetation", "LandUse", "Railway", "WaterBody", "Square", "CityFurniture" },
             PlateauLocalImportChoices.FeatureTypeCodes);
         Assert.Equal(
             new[] { "LightweightExtrusion", "DetailedDirectShape", "LightweightMassOnRelief" },

@@ -271,18 +271,33 @@ public sealed class PlateauContextImporter
         }
     }
 
+    internal static string PreferredCategoryNameOf(PlateauFeatureType featureType) => featureType switch
+    {
+        PlateauFeatureType.Building => "OST_GenericModel",
+        PlateauFeatureType.Bridge => "OST_Roads",
+        PlateauFeatureType.Road => "OST_Roads",
+        PlateauFeatureType.Sidewalk => "OST_Roads",
+        PlateauFeatureType.Vegetation => "OST_Planting",
+        PlateauFeatureType.Relief => "OST_Topography",
+        PlateauFeatureType.LandUse => "OST_GenericModel",
+        PlateauFeatureType.Railway => "OST_GenericModel",
+        PlateauFeatureType.WaterBody => "OST_GenericModel",
+        PlateauFeatureType.Square => "OST_GenericModel",
+        PlateauFeatureType.CityFurniture => "OST_GenericModel",
+        _ => throw new ArgumentOutOfRangeException(nameof(featureType), featureType, "Unsupported PLATEAU feature type.")
+    };
+
+    internal static BuiltInCategory PreferredCategoryOf(PlateauFeatureType featureType) => PreferredCategoryNameOf(featureType) switch
+    {
+        "OST_Roads" => BuiltInCategory.OST_Roads,
+        "OST_Planting" => BuiltInCategory.OST_Planting,
+        "OST_Topography" => BuiltInCategory.OST_Topography,
+        _ => BuiltInCategory.OST_GenericModel
+    };
+
     internal static ElementId ResolveCategoryId(Document document, PlateauFeatureType featureType, ICollection<string> warnings)
     {
-        BuiltInCategory preferredCategory = featureType switch
-        {
-            PlateauFeatureType.Building => BuiltInCategory.OST_GenericModel,
-            PlateauFeatureType.Bridge => BuiltInCategory.OST_Roads,
-            PlateauFeatureType.Road => BuiltInCategory.OST_Roads,
-            PlateauFeatureType.Sidewalk => BuiltInCategory.OST_Roads,
-            PlateauFeatureType.Vegetation => BuiltInCategory.OST_Planting,
-            PlateauFeatureType.Relief => BuiltInCategory.OST_Topography,
-            _ => BuiltInCategory.OST_GenericModel
-        };
+        BuiltInCategory preferredCategory = PreferredCategoryOf(featureType);
 
         ElementId preferredId = new ElementId(preferredCategory);
         if (DirectShape.IsValidCategoryId(preferredId, document))
@@ -344,7 +359,7 @@ public sealed class PlateauContextImporter
         try
         {
             geometryObjects = shapePlan.GeometryMode == PlateauGeometryImportMode.DetailedDirectShape
-                ? BuildDetailedGeometry(shapePlan, warnings, materialId)
+                ? BuildDetailedGeometry(shapePlan, warnings, minSegmentLengthFeet, materialId)
                 : BuildLightweightGeometry(shapePlan, warnings, minSegmentLengthFeet, materialId);
             return geometryObjects is not null && geometryObjects.Count > 0;
         }
@@ -374,8 +389,16 @@ public sealed class PlateauContextImporter
         return new GeometryObject[] { solid };
     }
 
-    private static IList<GeometryObject>? BuildDetailedGeometry(ContextShapePlan shapePlan, ICollection<string> warnings, ElementId materialId)
+    private static IList<GeometryObject>? BuildDetailedGeometry(ContextShapePlan shapePlan, ICollection<string> warnings, double minSegmentLengthFeet, ElementId materialId)
     {
+        // Revit drops or heals faces with edges below its short-curve tolerance, which can close a narrow hole or lose a
+        // sliver. For the opt-in themes refuse the shape instead, so its partition stays incomplete and keeps earlier shapes.
+        if (shapePlan.FeatureType.IsExtendedLocalTheme() && HasFacesBelowTolerance(shapePlan, minSegmentLengthFeet))
+        {
+            warnings.Add($"Skipped {BuildFeatureLabel(shapePlan)} because some of its detailed faces are smaller than Revit's short-curve tolerance.");
+            return null;
+        }
+
         List<TessellatedFace> faces = new List<TessellatedFace>();
         foreach (ContextShapeTriangle triangle in shapePlan.Triangles)
         {
@@ -414,18 +437,42 @@ public sealed class PlateauContextImporter
         return builder.GetBuildResult().GetGeometricalObjects();
     }
 
-    private static bool IsDegenerate(ContextShapeTriangle triangle)
+    /// <summary>Whether any triangle has an edge shorter than <paramref name="minSegmentLengthFeet"/> or no area.</summary>
+    internal static bool HasFacesBelowTolerance(ContextShapePlan shapePlan, double minSegmentLengthFeet)
     {
-        XYZ ab = new XYZ(
-            triangle.B.XFeet - triangle.A.XFeet,
-            triangle.B.YFeet - triangle.A.YFeet,
-            triangle.B.ZFeet - triangle.A.ZFeet);
-        XYZ ac = new XYZ(
-            triangle.C.XFeet - triangle.A.XFeet,
-            triangle.C.YFeet - triangle.A.YFeet,
-            triangle.C.ZFeet - triangle.A.ZFeet);
-        return ab.CrossProduct(ac).GetLength() <= 1e-8d;
+        foreach (ContextShapeTriangle triangle in shapePlan.Triangles)
+        {
+            if (Distance(triangle.A, triangle.B) < minSegmentLengthFeet
+                || Distance(triangle.B, triangle.C) < minSegmentLengthFeet
+                || Distance(triangle.C, triangle.A) < minSegmentLengthFeet
+                || IsDegenerate(triangle))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
+
+    private static double Distance(ContextShapePoint3D a, ContextShapePoint3D b)
+    {
+        double dx = b.XFeet - a.XFeet;
+        double dy = b.YFeet - a.YFeet;
+        double dz = b.ZFeet - a.ZFeet;
+        return Math.Sqrt((dx * dx) + (dy * dy) + (dz * dz));
+    }
+
+    private static double CrossLength(ContextShapeTriangle triangle)
+    {
+        double abx = triangle.B.XFeet - triangle.A.XFeet, aby = triangle.B.YFeet - triangle.A.YFeet, abz = triangle.B.ZFeet - triangle.A.ZFeet;
+        double acx = triangle.C.XFeet - triangle.A.XFeet, acy = triangle.C.YFeet - triangle.A.YFeet, acz = triangle.C.ZFeet - triangle.A.ZFeet;
+        double x = (aby * acz) - (abz * acy);
+        double y = (abz * acx) - (abx * acz);
+        double z = (abx * acy) - (aby * acx);
+        return Math.Sqrt((x * x) + (y * y) + (z * z));
+    }
+
+    private static bool IsDegenerate(ContextShapeTriangle triangle) => CrossLength(triangle) <= 1e-8d;
 
     private static string BuildFeatureLabel(ContextShapePlan shapePlan)
     {

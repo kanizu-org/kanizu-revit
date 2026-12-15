@@ -22,7 +22,11 @@
     Road: $t('Import.Selection.Feature.Road', 'Roads'),
     Sidewalk: $t('Import.Selection.Feature.Sidewalk', 'Sidewalks'),
     Vegetation: $t('Import.Selection.Feature.Vegetation', 'Vegetation'),
-    LandUse: $t('Import.Selection.Feature.LandUse', 'Land use')
+    LandUse: $t('Import.Selection.Feature.LandUse', 'Land use'),
+    Railway: $t('Import.Selection.Feature.Railway', 'Railways'),
+    WaterBody: $t('Import.Selection.Feature.WaterBody', 'Water bodies'),
+    Square: $t('Import.Selection.Feature.Square', 'Squares'),
+    CityFurniture: $t('Import.Selection.Feature.CityFurniture', 'City furniture')
   })
 
   const geometries = $derived<Record<SolidGeometry, { label: string; description: string }>>({

@@ -21,6 +21,17 @@ internal static class PlateauExportContextSupport
 {
     private static readonly Regex KibanMeshCodeRegex = new Regex(@"(?<!\d)(\d{6})(?!\d)", RegexOptions.Compiled);
 
+    private static readonly PlateauFeatureType[] LegacyExportFeatureTypes =
+    {
+        PlateauFeatureType.Building,
+        PlateauFeatureType.Bridge,
+        PlateauFeatureType.Road,
+        PlateauFeatureType.Sidewalk,
+        PlateauFeatureType.Vegetation,
+        PlateauFeatureType.Relief,
+        PlateauFeatureType.LandUse,
+    };
+
     private static readonly string[] DefaultKibanLayers =
     {
         PlateauContextOutlinesDxfWriter.GsiSidewalksLayer,
@@ -125,7 +136,8 @@ internal static class PlateauExportContextSupport
         var transformer = new CoordinateTransformer(new CrsRegistry());
 
         progress?.Invoke(new PlateauExportProgress("Scanning PLATEAU folder"));
-        PlateauFolderScanResult scanResult = new PlateauFolderScanService(new CityGmlParser()).ScanFolder(payload.FolderPath);
+        PlateauFolderScanResult scanResult = new PlateauFolderScanService(new CityGmlParser())
+            .ScanFolder(payload.FolderPath, selectedFeatureTypes: LegacyExportFeatureTypes);
 
         PlateauFeatureType[] selectedFeatureTypes = ResolveFeatureTypes(payload.SelectedFeatureTypes, scanResult);
         if (selectedFeatureTypes.Length == 0)
@@ -272,13 +284,16 @@ internal static class PlateauExportContextSupport
             return scanResult.CityModels
                 .SelectMany(model => model.Features)
                 .Select(feature => feature.FeatureType)
+                .Where(type => Array.IndexOf(LegacyExportFeatureTypes, type) >= 0)
                 .Distinct()
                 .ToArray();
         }
 
+        // Railway, WaterBody, Square and CityFurniture are local 3D themes only. A transportation file can hold
+        // railways and squares, so a request naming them must not turn them into export layers.
         return requestedTypes
             .Select(ParseFeatureType)
-            .Where(type => type.HasValue)
+            .Where(type => type.HasValue && Array.IndexOf(LegacyExportFeatureTypes, type.Value) >= 0)
             .Select(type => type!.Value)
             .Distinct()
             .ToArray();

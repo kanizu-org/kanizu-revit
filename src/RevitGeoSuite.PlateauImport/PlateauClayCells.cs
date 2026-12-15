@@ -82,6 +82,10 @@ internal static class PlateauClayGrid
         PlateauFeatureType.Vegetation => "vegetation",
         PlateauFeatureType.Relief => "relief",
         PlateauFeatureType.LandUse => "landUse",
+        PlateauFeatureType.Railway => "railway",
+        PlateauFeatureType.WaterBody => "waterBody",
+        PlateauFeatureType.Square => "square",
+        PlateauFeatureType.CityFurniture => "cityFurniture",
         _ => throw new ArgumentOutOfRangeException(nameof(featureType))
     };
 
@@ -102,7 +106,9 @@ internal static class PlateauClayGrid
 
     /// <summary>Whole structures go to one cell; area surfaces are clipped at cell edges.</summary>
     public static bool KeepsWhole(PlateauFeatureType featureType)
-        => featureType == PlateauFeatureType.Building || featureType == PlateauFeatureType.Bridge;
+        => featureType == PlateauFeatureType.Building
+            || featureType == PlateauFeatureType.Bridge
+            || featureType == PlateauFeatureType.CityFurniture;
 }
 
 /// <summary>One extrusion inside a clay cell: a source feature, or the piece of an area feature inside the cell.</summary>
@@ -907,6 +913,7 @@ internal static class PlateauClayCellPlanner
             {
                 if (TryMember(shape, minSegmentLengthFeet, sanitizer, warnings, out PlateauClayMember? member))
                 {
+                    RequireEveryHole(shape, member!, reasons);
                     placed.Add((cell, member!));
                 }
                 else
@@ -928,6 +935,8 @@ internal static class PlateauClayCellPlanner
                 continue;
             }
 
+            // A cut is used only when it covers the whole shape's area, so the whole shape decides whether a hole was lost.
+            RequireEveryHole(shape, whole!, reasons);
             List<string> pieceWarnings = new List<string>();
             List<((long X, long Y) Cell, PlateauClayMember Member)>? cut = Cut(shape, factory, minSegmentLengthFeet, sanitizer, pieceWarnings);
             double wholeArea = Area(whole!);
@@ -947,6 +956,19 @@ internal static class PlateauClayCellPlanner
     }
 
     private static double Area(PlateauClayMember member) => member.Volume() / member.HeightFeet;
+
+    /// <summary>
+    /// Sanitizing at Revit's short-curve tolerance drops a hole too narrow to build. For the opt-in themes that would
+    /// replace a lake with one that has lost its island, so the scope is incomplete and keeps its earlier cells.
+    /// </summary>
+    private static void RequireEveryHole(ContextShapePlan shape, PlateauClayMember member, ICollection<string> reasons)
+    {
+        int lost = shape.InteriorFootprintRingsFeet.Count - member.Profile.InteriorRingsFeet.Count;
+        if (lost > 0 && shape.FeatureType.IsExtendedLocalTheme())
+        {
+            reasons.Add($"'{shape.SourceFeatureId}' lost {lost} interior loop(s) that Revit's short-curve tolerance can't keep");
+        }
+    }
 
     /// <summary>Parts of one structure (bridge decks) stay together, at the anchor of the largest part.</summary>
     private static IEnumerable<((long X, long Y) Cell, ContextShapePlan Shape)> Structures(IReadOnlyList<ContextShapePlan> shapes, GeometryFactory factory)

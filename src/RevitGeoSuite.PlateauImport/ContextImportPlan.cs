@@ -20,6 +20,9 @@ public sealed class ContextImportPlan
 
     public IReadOnlyCollection<string> WarningMessages { get; set; } = new string[0];
 
+    /// <summary>Source files that could not be parsed or held no usable geometry for any supported feature.</summary>
+    public IReadOnlyCollection<string> UnreadableFilePaths { get; set; } = new string[0];
+
     // Omitted geometry must not turn an incomplete import into evidence for deleting prior features.
     internal bool IncompleteScan { get; set; }
     internal IReadOnlyCollection<(string TileId, PlateauFeatureType Type)> SkippedFeatures { get; set; }

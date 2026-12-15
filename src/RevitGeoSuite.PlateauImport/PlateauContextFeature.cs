@@ -25,4 +25,8 @@ public class PlateauContextFeature
     public string ClassCode { get; set; } = string.Empty;
 
     public string ClassName { get; set; } = string.Empty;
+
+    public double? BaseElevationMeters { get; set; }
+
+    public double? TopElevationMeters { get; set; }
 }

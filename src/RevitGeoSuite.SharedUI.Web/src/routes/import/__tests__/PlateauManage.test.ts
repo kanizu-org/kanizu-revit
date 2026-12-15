@@ -940,4 +940,62 @@ describe('Manage PLATEAU context', () => {
       expect(document.body.textContent).not.toContain('selected in Revit.')
     })
   })
+
+  // ─── The four added local themes ──────────────────────────────────────────
+  describe('added local themes', () => {
+    const ADDED = [
+      entry('t-1', SOURCE_A, 'railway', '53394611', 4, 'original'),
+      entry('t-2', SOURCE_A, 'waterBody', '53394611', 2, 'original'),
+      entry('t-3', SOURCE_A, 'square', '53394612', 1, 'copy'),
+      entry('t-4', SOURCE_B, 'cityFurniture', '53394621', 31, 'original')
+    ]
+
+    it('names their layers as the Select step names the categories', async () => {
+      await openLocalOptions()
+      await openInventory(inventory('doc-a', 7, ADDED))
+
+      expect(groups()).toEqual([`${SOURCE_A} · Railways`, `${SOURCE_A} · Water bodies`, `${SOURCE_A} · Squares`, `${SOURCE_B} · City furniture`])
+      expect(rows().map((item) => item.dataset.entry)).toEqual(['t-1', 't-2', 't-3', 't-4'])
+      expect(row('t-4').textContent).toContain('31 elements')
+      expect(row('t-3').textContent).toContain('Copy')
+    })
+
+    it('names them in Japanese from the host table', async () => {
+      await openLocalOptions('japanese')
+      await click(button('管理'))
+      await answerSnapshot()
+      await answerInspect(inventory('doc-a', 7, ADDED))
+
+      expect(groups()).toEqual([`${SOURCE_A} · 鉄道`, `${SOURCE_A} · 水部`, `${SOURCE_A} · 広場`, `${SOURCE_B} · 都市設備`])
+    })
+
+    it('reads the layer code whichever way the host capitalizes it', async () => {
+      await openLocalOptions()
+      await openInventory(inventory('doc-a', 7, [entry('t-5', SOURCE_A, 'WaterBody', '53394611', 2, 'original'), entry('t-6', SOURCE_A, 'CityFurniture', '53394611', 2, 'original')]))
+      expect(groups()).toEqual([`${SOURCE_A} · Water bodies`, `${SOURCE_A} · City furniture`])
+    })
+
+    it('keeps two layer codes apart even when they read the same', async () => {
+      await openLocalOptions()
+      await openInventory(inventory('doc-a', 7, [entry('t-7', SOURCE_A, 'railway', '53394611', 2, 'original'), entry('t-8', SOURCE_A, 'Railway', '53394612', 3, 'original')]))
+      expect(groups()).toEqual([`${SOURCE_A} · Railways`, `${SOURCE_A} · Railways`])
+      expect(rows().map((item) => item.dataset.entry)).toEqual(['t-7', 't-8'])
+    })
+
+    it('shows every other layer exactly as Revit sent it', async () => {
+      await openLocalOptions()
+      await openInventory(inventory('doc-a', 7, [...ENTRIES, entry('t-9', SOURCE_B, 'building', '53394621', 5, 'original'), entry('t-10', SOURCE_B, 'Railway station', '53394621', 1, 'original'), entry('t-11', SOURCE_B, 'squares', '53394621', 1, 'original')]))
+      expect(groups()).toEqual([`${SOURCE_A} · Buildings`, `${SOURCE_A} · Terrain`, `${SOURCE_B} · Roads`, `${SOURCE_B} · building`, `${SOURCE_B} · Railway station`, `${SOURCE_B} · squares`])
+    })
+
+    it('selects an added theme entry in Revit like any other, and changes nothing else', async () => {
+      await openLocalOptions()
+      await openInventory(inventory('doc-a', 7, ADDED))
+      await selectEntry('t-2')
+      expect(sent('plateau.context.select')).toEqual([{ documentId: 'doc-a', revision: 7, entryId: 't-2' }])
+      await answerSelect({ documentId: 'doc-a', revision: 7, selectedCount: 2 })
+      expect(row('t-2').textContent).toContain('2 elements selected in Revit.')
+      expect(posted(ACTIONS)).toEqual([])
+    })
+  })
 })

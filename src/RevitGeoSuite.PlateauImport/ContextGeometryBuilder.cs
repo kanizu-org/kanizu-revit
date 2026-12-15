@@ -177,6 +177,7 @@ public sealed class ContextGeometryBuilder
             PlateauCoordinate3D[] ring = NormalizeRing(feature.ExteriorRing);
             if (ring.Length < 3)
             {
+                warnings.Add($"Skipped {BuildFeatureLabel(feature, cityModel.SourcePath, tileId)} because it has no usable horizontal footprint for lightweight extrusion.");
                 RecordFailedFeature(feature, transformStrategy, tileId, uncoveredChildren, parentScope, skipped);
                 continue;
             }
@@ -325,6 +326,7 @@ public sealed class ContextGeometryBuilder
             SelectedTileIds = selectedTiles.OrderBy(tileId => tileId, StringComparer.Ordinal).ToArray(),
             Shapes = shapes,
             WarningMessages = warnings,
+            UnreadableFilePaths = scanResult.UnreadableFilePaths ?? Array.Empty<string>(),
             IncompleteScan = scanResult.WarningMessages.Count > 0 || scanResult.IsPartialPackage,
             SkippedFeatures = skipped,
             SourceFeatureCount = sourceFeatureCount,
@@ -876,12 +878,20 @@ public sealed class ContextGeometryBuilder
             }
 
             IReadOnlyCollection<ContextShapeTriangle> surfaceTriangles;
+            int keptHoleCount = 0;
             bool triangulated = interiorPointRings.Count > 0
-                ? PlateauPolygonTriangulator.TryTriangulate(localPoints, interiorPointRings, out surfaceTriangles)
+                ? PlateauPolygonTriangulator.TryTriangulate(localPoints, interiorPointRings, out surfaceTriangles, out keptHoleCount)
                 : PlateauPolygonTriangulator.TryTriangulate(localPoints, out surfaceTriangles);
             if (!triangulated)
             {
                 warnings.Add($"Skipped a detailed surface for {BuildFeatureLabel(feature, sourcePath, tileId)} because the polygon could not be triangulated safely.");
+                continue;
+            }
+
+            // An opt-in theme never fills a hole it can't keep: the surface counts as lost, which protects earlier shapes.
+            if (keptHoleCount < surface.InteriorRings.Count && feature.FeatureType.IsExtendedLocalTheme())
+            {
+                warnings.Add($"Skipped a detailed surface for {BuildFeatureLabel(feature, sourcePath, tileId)} because {surface.InteriorRings.Count - keptHoleCount} of its holes have no usable area.");
                 continue;
             }
 
@@ -948,6 +958,22 @@ public sealed class ContextGeometryBuilder
 
             // Ring relief is not a roof. Without an observed top, defer to measuredHeight.
             topElevationMeters = buildingFeature.TopElevationMeters ?? baseElevationMeters;
+        }
+        else if (feature.FeatureType.IsExtendedLocalTheme())
+        {
+            if (feature.BaseElevationMeters.HasValue)
+            {
+                baseElevationMeters = feature.BaseElevationMeters.Value;
+            }
+
+            topElevationMeters = feature.TopElevationMeters ?? baseElevationMeters;
+            double observedHeightMeters = Math.Max(0d, topElevationMeters - baseElevationMeters);
+            if (observedHeightMeters > MinimumUsableBuildingHeightMeters)
+            {
+                return (baseElevationMeters, observedHeightMeters);
+            }
+
+            return (baseElevationMeters, defaultHeightMeters);
         }
 
         double derivedHeightMeters = Math.Max(0d, topElevationMeters - baseElevationMeters);
@@ -1246,7 +1272,10 @@ public sealed class ContextGeometryBuilder
         return featureType == PlateauFeatureType.LandUse
             || featureType == PlateauFeatureType.Relief
             || featureType == PlateauFeatureType.Road
-            || featureType == PlateauFeatureType.Sidewalk;
+            || featureType == PlateauFeatureType.Sidewalk
+            || featureType == PlateauFeatureType.Railway
+            || featureType == PlateauFeatureType.WaterBody
+            || featureType == PlateauFeatureType.Square;
     }
 
     private List<PlateauCoordinate3D[]> TransformInteriorRings(
@@ -1948,6 +1977,14 @@ public sealed class ContextGeometryBuilder
                 return (1.0d, 3.0d);
             case PlateauFeatureType.Relief:
                 return (0.2d, 1.0d);
+            case PlateauFeatureType.Railway:
+                return (0.2d, 0.5d);
+            case PlateauFeatureType.WaterBody:
+                return (0.05d, 0.2d);
+            case PlateauFeatureType.Square:
+                return (0.1d, 0.2d);
+            case PlateauFeatureType.CityFurniture:
+                return (0.05d, 0.2d);
             default:
                 return (3.0d, 10.0d);
         }

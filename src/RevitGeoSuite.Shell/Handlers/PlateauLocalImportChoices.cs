@@ -15,6 +15,20 @@ internal sealed class PlateauLocalImportChoices
 {
     public const string InvalidChoicesCode = "PLATEAU_IMPORT_CHOICES_INVALID";
 
+    /// <summary>
+    /// The original six themes imported when a request omits <c>featureTypes</c>.
+    /// Additional themes (Railway, WaterBody, Square, CityFurniture) stay opt-in.
+    /// </summary>
+    private static readonly PlateauFeatureType[] DefaultFeatureTypes =
+    {
+        PlateauFeatureType.Building,
+        PlateauFeatureType.Bridge,
+        PlateauFeatureType.Road,
+        PlateauFeatureType.Sidewalk,
+        PlateauFeatureType.Vegetation,
+        PlateauFeatureType.LandUse,
+    };
+
     private static readonly PlateauFeatureType[] SupportedFeatureTypes =
     {
         PlateauFeatureType.Building,
@@ -23,6 +37,10 @@ internal sealed class PlateauLocalImportChoices
         PlateauFeatureType.Sidewalk,
         PlateauFeatureType.Vegetation,
         PlateauFeatureType.LandUse,
+        PlateauFeatureType.Railway,
+        PlateauFeatureType.WaterBody,
+        PlateauFeatureType.Square,
+        PlateauFeatureType.CityFurniture,
     };
 
     private static readonly PlateauGeometryImportMode[] SupportedGeometryModes =
@@ -60,7 +78,7 @@ internal sealed class PlateauLocalImportChoices
         JToken? geometryModeToken = Explicit(request, "geometryMode");
         if (featureTypesToken is null && geometryModeToken is null)
         {
-            return new PlateauLocalImportChoices(SupportedFeatureTypes, PlateauGeometryImportMode.LightweightExtrusion);
+            return new PlateauLocalImportChoices(DefaultFeatureTypes, PlateauGeometryImportMode.LightweightExtrusion);
         }
 
         if (string.Equals(request?.Value<string>("mode"), "dxf", StringComparison.OrdinalIgnoreCase))
@@ -74,7 +92,7 @@ internal sealed class PlateauLocalImportChoices
         }
 
         IReadOnlyList<PlateauFeatureType> featureTypes = featureTypesToken is null
-            ? SupportedFeatureTypes
+            ? DefaultFeatureTypes
             : ParseFeatureTypes(featureTypesToken);
         PlateauGeometryImportMode geometryMode = geometryModeToken is null
             ? PlateauGeometryImportMode.LightweightExtrusion

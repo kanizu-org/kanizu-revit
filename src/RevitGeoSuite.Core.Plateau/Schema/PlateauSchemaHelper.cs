@@ -12,6 +12,78 @@ public static class PlateauSchemaHelper
     private static readonly Regex TertiaryMeshCodeRegex = new Regex(@"(?<!\d)(\d{8})(?!\d)", RegexOptions.Compiled);
     private static readonly Regex SecondaryMeshCodeRegex = new Regex(@"(?<!\d)(\d{6})(?!\d)", RegexOptions.Compiled);
 
+    private static readonly Dictionary<string, string> KnownThemeAliases = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+    {
+        ["bldg"] = "bldg",
+        ["brid"] = "brid",
+        ["brdg"] = "brid",
+        ["tran"] = "tran",
+        ["veg"] = "veg",
+        ["dem"] = "dem",
+        ["relief"] = "dem",
+        ["luse"] = "luse",
+        ["frn"] = "frn",
+        ["urf"] = "urf",
+        ["fld"] = "fld",
+        ["tnm"] = "tnm",
+        ["htd"] = "htd",
+        ["ifld"] = "ifld",
+        ["lsld"] = "lsld",
+        ["wtr"] = "wtr",
+        ["rwy"] = "rwy",
+        ["wwy"] = "wwy",
+        ["trk"] = "trk",
+        ["squr"] = "squr",
+        ["tun"] = "tun",
+        ["unf"] = "unf",
+        ["ubld"] = "ubld",
+        ["gen"] = "gen",
+        ["cons"] = "cons",
+        ["area"] = "area",
+        ["zone"] = "zone",
+        ["app"] = "app"
+    };
+
+    /// <summary>Use the first folder under udx when known. Otherwise, prefer the
+    /// theme next to the mesh code over other tokens in the file name.</summary>
+    public static string? TryExtractTheme(string filePath, string? folder = null)
+    {
+        if (folder is not null && KnownThemeAliases.TryGetValue(folder.Trim(), out string? theme))
+        {
+            return theme;
+        }
+
+        string fileName = Path.GetFileNameWithoutExtension(filePath) ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(fileName))
+        {
+            return null;
+        }
+
+        string[] tokens = fileName.Split(new[] { '_', '-' }, StringSplitOptions.RemoveEmptyEntries);
+        string? tileId = PlateauSchemaHelper.TryExtractTileIdFromPath(filePath);
+        if (!string.IsNullOrWhiteSpace(tileId))
+        {
+            for (int index = 0; index < tokens.Length - 1; index++)
+            {
+                if (string.Equals(tokens[index], tileId, StringComparison.Ordinal)
+                    && KnownThemeAliases.TryGetValue(tokens[index + 1], out string? adjacentTheme))
+                {
+                    return adjacentTheme;
+                }
+            }
+        }
+
+        foreach (string token in tokens)
+        {
+            if (KnownThemeAliases.TryGetValue(token, out string? matchedTheme))
+            {
+                return matchedTheme;
+            }
+        }
+
+        return null;
+    }
+
     public static bool TryExtractEpsgCode(string? srsName, out int epsgCode)
     {
         epsgCode = 0;

@@ -12,6 +12,8 @@ public static class PlateauConstants
     public static readonly XNamespace VegetationNamespace = "http://www.opengis.net/citygml/vegetation/2.0";
     public static readonly XNamespace ReliefNamespace = "http://www.opengis.net/citygml/relief/2.0";
     public static readonly XNamespace LandUseNamespace = "http://www.opengis.net/citygml/landuse/2.0";
+    public static readonly XNamespace WaterBodyNamespace = "http://www.opengis.net/citygml/waterbody/2.0";
+    public static readonly XNamespace CityFurnitureNamespace = "http://www.opengis.net/citygml/cityfurniture/2.0";
     public static readonly XNamespace GmlNamespace = "http://www.opengis.net/gml";
 
     public const string DefaultImportCategoryName = "PLATEAU Context";

@@ -972,4 +972,186 @@ describe('PLATEAU selection', () => {
       expect(actions()).toEqual([])
     })
   })
+
+  // ─── The four added local themes ──────────────────────────────────────────
+  describe('added local themes', () => {
+    const ADDED = ['Railway', 'WaterBody', 'Square', 'CityFurniture']
+    const TEN = [...ALL_FEATURES, ...ADDED]
+    const categories = () => all<HTMLLabelElement>('fieldset label').filter((label) => label.querySelector('input[type="checkbox"]'))
+    const categoryNames = () => categories().map((label) => label.querySelector('span span')?.textContent?.trim())
+    const categoryChecks = () => categories().map((label) => label.querySelector('input')!.checked)
+
+    it('lists them after the six in the same checkboxes, unchecked, and imports only the six until asked', async () => {
+      await openLocalSelection()
+      await answerContext(hostContext('doc-a', { featureTypes: TEN }))
+      await clickCell('c00')
+
+      expect(categoryNames()).toEqual(['Buildings', 'Bridges', 'Roads', 'Sidewalks', 'Vegetation', 'Land use', 'Railways', 'Water bodies', 'Squares', 'City furniture'])
+      expect(categoryChecks()).toEqual([true, true, true, true, true, true, false, false, false, false])
+      expect(all('fieldset legend').map((legend) => legend.textContent?.trim())).toEqual(['Categories', 'Solid geometry'])
+      // Offering them starts nothing.
+      expect(actions()).toEqual([])
+
+      await click(button('Import Selected Tiles'))
+      await confirmProject('doc-a')
+      expect(sent('plateau.importTiles')).toEqual([
+        { path: FOLDER, tileIds: ['c00'], mode: 'solids', documentId: 'doc-a', featureTypes: ALL_FEATURES, geometryMode: 'LightweightExtrusion' }
+      ])
+    })
+
+    it('sends the added themes the user checked, in the agreed order, beside the earlier choices', async () => {
+      await openLocalSelection()
+      await answerContext(hostContext('doc-a', { featureTypes: TEN }))
+      await clickCell('c00')
+
+      await click(input('City furniture'))
+      await click(input('Roads'))
+      await click(input('Railways'))
+      expect(categoryChecks()).toEqual([true, true, false, true, true, true, true, false, false, true])
+      await click(button('Import Selected Tiles'))
+      await confirmProject('doc-a')
+
+      expect(sent('plateau.importTiles')).toEqual([
+        { path: FOLDER, tileIds: ['c00'], mode: 'solids', documentId: 'doc-a', featureTypes: ['Building', 'Bridge', 'Sidewalk', 'Vegetation', 'LandUse', 'Railway', 'CityFurniture'], geometryMode: 'LightweightExtrusion' }
+      ])
+    })
+
+    it.each([
+      ['Railways', 'Railway'],
+      ['Water bodies', 'WaterBody'],
+      ['Squares', 'Square'],
+      ['City furniture', 'CityFurniture']
+    ])('imports %s alone when it is the only category checked', async (label, code) => {
+      await openLocalSelection()
+      await answerContext(hostContext('doc-a', { featureTypes: TEN }))
+      await clickCell('c00')
+      for (const name of ['Buildings', 'Bridges', 'Roads', 'Sidewalks', 'Vegetation', 'Land use']) await click(input(name))
+      expect(button('Import Selected Tiles').disabled).toBe(true)
+      expect(text()).toContain('Select at least one category to import.')
+
+      await click(input(label))
+      expect(button('Import Selected Tiles').disabled).toBe(false)
+      expect(text()).not.toContain('Select at least one category to import.')
+      await click(button('Import Selected Tiles'))
+      await confirmProject('doc-a')
+
+      expect(sent('plateau.importTiles')).toEqual([
+        { path: FOLDER, tileIds: ['c00'], mode: 'solids', documentId: 'doc-a', featureTypes: [code], geometryMode: 'LightweightExtrusion' }
+      ])
+    })
+
+    it('takes an added theme out again when its box is cleared', async () => {
+      await openLocalSelection()
+      await answerContext(hostContext('doc-a', { featureTypes: TEN }))
+      await clickCell('c00')
+
+      await click(input('Squares'))
+      expect(input('Squares').checked).toBe(true)
+      await click(input('Squares'))
+      expect(input('Squares').checked).toBe(false)
+      await click(button('Import Selected Tiles'))
+      await confirmProject('doc-a')
+      expect(sent('plateau.importTiles')[0]).toMatchObject({ featureTypes: ALL_FEATURES })
+    })
+
+    it('shows only the added themes the host offers, and none on a host from before them', async () => {
+      await openLocalSelection()
+      await answerContext(hostContext('doc-a', { featureTypes: ['WaterBody', ...ALL_FEATURES, 'Tunnel'] }))
+      await clickCell('c00')
+      expect(categoryNames()).toEqual(['Buildings', 'Bridges', 'Roads', 'Sidewalks', 'Vegetation', 'Land use', 'Water bodies'])
+      for (const absent of ['Railways', 'Squares', 'City furniture']) expect(text()).not.toContain(absent)
+
+      web.event('document.changed', { documentId: 'doc-b', documentTitle: 'Station B.rvt' })
+      await flush()
+      await answerContext(hostContext('doc-b'))
+      expect(categoryNames()).toEqual(['Buildings', 'Bridges', 'Roads', 'Sidewalks', 'Vegetation', 'Land use'])
+      expect(categoryChecks()).toEqual([true, true, true, true, true, true])
+      for (const absent of ['Railways', 'Water bodies', 'Squares', 'City furniture']) expect(text()).not.toContain(absent)
+    })
+
+    it('goes back to unchecked when the project changes', async () => {
+      await openLocalSelection()
+      await answerContext(hostContext('doc-a', { featureTypes: TEN }))
+      await clickCell('c00')
+      await click(input('Railways'))
+      await click(input('Water bodies'))
+      await click(input('Roads'))
+
+      web.event('document.changed', { documentId: 'doc-b', documentTitle: 'Station B.rvt' })
+      await flush()
+      expect(actions()).toEqual([])
+      await answerContext(hostContext('doc-b', { featureTypes: TEN }))
+
+      expect(categoryChecks()).toEqual([true, true, true, true, true, true, false, false, false, false])
+      await clickCell('c11')
+      await click(button('Import Selected Tiles'))
+      await confirmProject('doc-b', 'Station B.rvt')
+      expect(sent('plateau.importTiles')).toEqual([
+        { path: FOLDER, tileIds: ['c11'], mode: 'solids', documentId: 'doc-b', featureTypes: ALL_FEATURES, geometryMode: 'LightweightExtrusion' }
+      ])
+    })
+
+    it('keeps a checked added theme through the DXF output, which still sends the request of before', async () => {
+      await openLocalSelection()
+      await answerContext(hostContext('doc-a', { featureTypes: TEN }))
+      await clickCell('c00')
+      await click(input('Water bodies'))
+
+      await click(button(/^2D basemap \(DXF\)/))
+      expect(target.querySelector('fieldset')).toBeNull()
+      await click(button('Import 2D Basemap'))
+      await confirmProject('doc-a')
+      expect(sent('plateau.importTiles')).toEqual([{ path: FOLDER, tileIds: ['c00'], mode: 'dxf', documentId: 'doc-a' }])
+      const dxfJob = await startJob('plateau.importTiles')
+      web.event('job.failed', { jobId: dxfJob, error: 'Synthetic stop' })
+      await flush()
+      await click(button('Back'))
+
+      await click(button(/^3D context \(solids\)/))
+      expect(input('Water bodies').checked).toBe(true)
+      expect(input('Railways').checked).toBe(false)
+      await click(button('Import Selected Tiles'))
+      await confirmProject('doc-a')
+      expect(sent('plateau.importTiles')[1]).toEqual({
+        path: FOLDER, tileIds: ['c00'], mode: 'solids', documentId: 'doc-a', featureTypes: [...ALL_FEATURES, 'WaterBody'], geometryMode: 'LightweightExtrusion'
+      })
+      expect(sent('plateau.selectionContext')).toHaveLength(1)
+    })
+
+    it('sends the request of before, with no theme named, to a host that reports no context', async () => {
+      await openLocalSelection()
+      web.fail(web.next('plateau.selectionContext'), 'METHOD_NOT_FOUND', "No handler for 'plateau.selectionContext'")
+      await flush()
+      expect(target.querySelector('fieldset')).toBeNull()
+      await clickCell('c00')
+      await click(button('Import Selected Tiles'))
+      await confirmProject('doc-a')
+      expect(sent('plateau.importTiles')).toEqual([{ path: FOLDER, tileIds: ['c00'], mode: 'solids', documentId: 'doc-a' }])
+    })
+
+    it('offers none of them for the online source', async () => {
+      await openOnlineSelection()
+      await answerContext(hostContext('doc-a', { featureTypes: TEN }))
+      expect(target.querySelector('fieldset input[type="checkbox"]')).toBeNull()
+      for (const absent of ['Railways', 'Water bodies', 'Squares', 'City furniture']) expect(text()).not.toContain(absent)
+      expect(actions()).toEqual([])
+    })
+
+    it('names them in Japanese from the host table and sends the same codes', async () => {
+      await openLocalSelection('japanese')
+      await answerContext(hostContext('doc-a', { featureTypes: TEN }))
+      await clickCell('c00')
+
+      expect(categoryNames()).toEqual(['建築物', '橋梁', '道路', '歩道', '植生', '土地利用', '鉄道', '水部', '広場', '都市設備'])
+      expect(categoryChecks()).toEqual([true, true, true, true, true, true, false, false, false, false])
+      await click(input('水部'))
+      await click(input('都市設備'))
+      await click(button('選択したタイルを取込'))
+      await confirmProject('doc-a')
+
+      expect(sent('plateau.importTiles')).toEqual([
+        { path: FOLDER, tileIds: ['c00'], mode: 'solids', documentId: 'doc-a', featureTypes: [...ALL_FEATURES, 'WaterBody', 'CityFurniture'], geometryMode: 'LightweightExtrusion' }
+      ])
+    })
+  })
 })
