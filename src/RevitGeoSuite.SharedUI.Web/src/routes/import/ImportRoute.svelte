@@ -41,11 +41,21 @@
   import LocalOptions from './steps/LocalOptions.svelte'
   import { singleZipResource } from './steps/ckanMeshes'
   import { createCkanMeshController } from './steps/ckanMeshController.svelte'
+  import { createCachedPackagesController } from './steps/cachedPackagesController.svelte'
   import OsmOptions from './steps/OsmOptions.svelte'
   import OnlineOptions from './steps/OnlineOptions.svelte'
   import ScanStep from './steps/ScanStep.svelte'
   import SelectStep from './steps/SelectStep.svelte'
   import ImportStep from './steps/ImportStep.svelte'
+
+  /** One whole-file download: what is asked about on disk and what is then downloaded. */
+  interface CkanDownloadRequest {
+    code: string
+    year: string
+    areaName: string
+    destinationFolder: string
+    resourceUrls: string[]
+  }
 
   const onlineBasemapCategoryOptions: { id: OnlineBasemapCategory; label: string; description: string }[] = [
     { id: 'buildings', label: 'Buildings', description: 'Footprints from online 3D Tiles' },
@@ -116,6 +126,18 @@
   let ckanExistingUrls = $state<Set<string>>(new Set())
   // True while the whole-file download asks what is already on disk.
   let ckanWholeChecking = $state(false)
+  // Raised by every change of area, year, ticked files, save folder or project, and on leaving the
+  // options. A check, confirmation or whole download started under an older number is dropped.
+  let ckanEpoch = 0
+  // The download the confirmation asks about; the banner's buttons send this and nothing else.
+  let ckanPendingDownload: CkanDownloadRequest | null = null
+  // The latest request for a file list. An answer to an earlier one is dropped.
+  let ckanResourcesRequest = 0
+  let ckanCatalogRun = 0
+  // One scan owns the grids on screen: the one started last. Replies to any other are dropped.
+  let scanRun = 0
+  // Raised when a scan starts and on leaving the options, so a folder picked before that is not taken.
+  let pickerEpoch = 0
   // Grid coverage of the one ticked ZIP and a partial download of some of its grids.
   const ckanMesh = createCkanMeshController({
     context: () => selectedCkanArea && {
@@ -127,11 +149,11 @@
     },
     blocked: () => ckanDownloading || ckanResourcesLoading || ckanWholeChecking || ckanConfirmVisible,
     // The same scan → select → import path as a whole download, on the partial package's own folder.
-    onDownloaded: async (path) => {
-      folderPath = path
-      await startScan()
-    }
+    onDownloaded: (path) => scanFolder(path)
   })
+
+  // CityGML folders in the Kanizu desktop cache, listed only when asked.
+  const cachedPackages = createCachedPackagesController()
 
   // OSM Buildings import state.
   let osmIonToken = $state<string>(localStorage.getItem('import.osm.ionToken') ?? '')
@@ -214,8 +236,8 @@
     activeDocumentTitle = documentId ? title : ''
     if (documentKnown && documentId === activeDocumentId) return
     activeDocumentId = documentId
-    // The inspection and terrain settings belong to the project that supplied them.
-    ckanMesh.clear()
+    resetCkanWork()
+    cachedPackages.clear()
     groundRadiusMeters = DEFAULT_GROUND_RADIUS_METERS
     groundGeoidOffsetMeters = null
     groundTerrainSource = 'plateau'
@@ -293,48 +315,74 @@
   }
 
   async function browseFolder() {
+    const asked = pickerEpoch
     try {
       const result = await request('dialog.openFolder', {
         initialPath: folderPath,
         title: $t('Import.FolderLabel', 'PLATEAU Folder')
       })
+      if (asked !== pickerEpoch) return
       if (result?.path) {
         folderPath = result.path
       }
     } catch (err: any) {
+      if (asked !== pickerEpoch) return
       error = err.message || $t('Import.Error.FolderDialog', 'Failed to open folder dialog')
     }
   }
 
-  async function startScan() {
-    if (!folderPath) {
+  // The Scan Folder button. A download scans its own folder when it finishes, so it waits for that.
+  function startScan() {
+    if (scanning || ckanDownloading || ckanMesh.downloading) return
+    // The user took another folder: a download still asking what is on disk starts nothing.
+    dropCkanDownload()
+    void scanFolder(folderPath)
+  }
+
+  function stopScan() {
+    scanRun++
+    scanCancel?.()
+    scanCancel = null
+    scanning = false
+    scanProgress = null
+  }
+
+  /** Scans one folder. Its grids are shown together with that folder, and only if no scan started since. */
+  async function scanFolder(path: string) {
+    if (!path) {
       error = $t('Import.Error.NoFolder', 'Please select a folder first')
       return
     }
 
+    stopScan()
+    const run = scanRun
+    pickerEpoch++
+    folderPath = path
     scanning = true
     error = null
-    scanProgress = null
     step = 'scan'
 
-    const job = startJob<{ tiles: any[] }>('plateau.scanFolder', { path: folderPath }, {
-      onProgress: (p) => { scanProgress = p }
+    const job = startJob<{ tiles: any[] }>('plateau.scanFolder', { path }, {
+      onProgress: (p) => { if (run === scanRun) scanProgress = p }
     })
     scanCancel = job.cancel
 
     try {
       const result = await job.result
+      if (run !== scanRun) return
+      folderPath = path
       tiles = result.tiles || []
       scanning = false
+      scanCancel = null
       step = 'select'
       await tick()
-      loadTilesOnMap(true)
+      if (run === scanRun) loadTilesOnMap(true)
     } catch (err: any) {
+      if (run !== scanRun) return
       error = err.message || $t('Import.Error.ScanFailed', 'Scan failed')
       scanning = false
-      step = 'preflight'
-    } finally {
       scanCancel = null
+      step = 'preflight'
     }
   }
 
@@ -828,10 +876,12 @@
     if (step === 'preflight') {
       onlineCatalogCancel?.()
       onlineCatalogLoading = false
+      leaveLocalOptions()
       step = 'source'
       source = null
     } else if (step === 'scan') {
       stopOnlineGrids()
+      stopScan()
       step = 'preflight'
     } else if (step === 'select') {
       backToOptions()
@@ -876,20 +926,58 @@
     ckanCatalogProgress = null
     error = null
 
+    const run = ++ckanCatalogRun
     const job = startJob<PlateauCkanCatalogResponse>('plateau.ckanCatalog', {}, {
-      onProgress: (p) => { ckanCatalogProgress = p }
+      onProgress: (p) => { if (run === ckanCatalogRun) ckanCatalogProgress = p }
     })
     ckanCatalogCancel = job.cancel
 
     try {
       const result = await job.result
+      if (run !== ckanCatalogRun) return
       ckanAreas = result.areas || []
     } catch (err: any) {
+      if (run !== ckanCatalogRun) return
       error = err.message || $t('Import.Download.Error.Catalog', 'Failed to load the geospatial.jp dataset catalog')
-    } finally {
-      ckanCatalogLoading = false
-      ckanCatalogCancel = null
     }
+    ckanCatalogLoading = false
+    ckanCatalogCancel = null
+  }
+
+  // Forgets a whole download wherever it stands: asking what is on disk, waiting for the user's
+  // answer, or running. A running one is asked to stop; whatever it still sends is dropped.
+  function dropCkanDownload() {
+    ckanEpoch++
+    ckanPendingDownload = null
+    ckanConfirmVisible = false
+    ckanWholeChecking = false
+    ckanDownloadCancel?.()
+    ckanDownloadCancel = null
+    ckanDownloading = false
+    ckanDownloadProgress = null
+  }
+
+  // The area, year, ticked files, save folder or project changed: nothing asked or started for the
+  // earlier ones may show or send anything.
+  function resetCkanWork() {
+    ckanMesh.clear()
+    dropCkanDownload()
+  }
+
+  // Back to the source list, or the page closing: end what the options started.
+  function leaveLocalOptions() {
+    pickerEpoch++
+    stopScan()
+    ckanCatalogRun++
+    ckanCatalogCancel?.()
+    ckanCatalogCancel = null
+    ckanCatalogLoading = false
+    ckanCatalogProgress = null
+    // A file list that never arrived leaves no dataset to come back to.
+    if (ckanResourcesLoading) clearCkanSelection()
+    // A finished look at a ZIP stays for the way back; one still running, or a grid download, ends.
+    if (ckanMesh.busy) ckanMesh.clear()
+    dropCkanDownload()
   }
 
   let ckanFilteredAreas = $derived.by(() => {
@@ -899,40 +987,39 @@
   })
 
   async function selectCkanArea(area: PlateauCkanArea) {
-    ckanMesh.clear()
     selectedCkanArea = area
     ckanSelectedYear = area.latestYear
-    ckanResources = []
-    ckanSelectedResourceIds = new Set()
     await loadCkanResources()
   }
 
+  // Lists the files of the selected area and year. The list of another area or year is never shown
+  // under this one: it is emptied first, and an answer to an earlier request is dropped.
   async function loadCkanResources() {
-    ckanMesh.clear()
-    if (!selectedCkanArea) return
-    const slug = selectedCkanArea.slugByYear[ckanSelectedYear]
+    const asked = ++ckanResourcesRequest
+    resetCkanWork()
+    ckanResources = []
+    ckanSelectedResourceIds = new Set()
+    ckanResourcesLoading = false
+    const slug = selectedCkanArea?.slugByYear[ckanSelectedYear]
     if (!slug) return
 
     ckanResourcesLoading = true
     error = null
     try {
       const result = await request<PlateauCkanResourcesResponse>('plateau.ckanResources', { slug })
+      if (asked !== ckanResourcesRequest) return
       ckanResources = result.resources || []
       ckanSelectedResourceIds = new Set(ckanResources.filter(r => r.defaultSelected).map(r => r.id))
     } catch (err: any) {
+      if (asked !== ckanResourcesRequest) return
       error = err.message || $t('Import.Download.Error.Resources', 'Failed to load dataset resources')
-      ckanResources = []
-    } finally {
-      ckanResourcesLoading = false
-      // The list an inspection was made against may just have been replaced.
-      ckanMesh.clear()
     }
+    ckanResourcesLoading = false
   }
 
   function changeCkanYear(year: string) {
     if (year === ckanSelectedYear) return
     ckanSelectedYear = year
-    ckanConfirmVisible = false
     void loadCkanResources()
   }
 
@@ -941,8 +1028,7 @@
     if (next.has(id)) next.delete(id)
     else next.add(id)
     ckanSelectedResourceIds = next
-    ckanConfirmVisible = false
-    ckanMesh.clear()
+    resetCkanWork()
   }
 
   let ckanSelectedSize = $derived(
@@ -990,33 +1076,36 @@
       slugByYear: { [parsed.year]: parsed.slug }
     } as PlateauCkanArea
     ckanSelectedYear = parsed.year
-    ckanResources = []
-    ckanSelectedResourceIds = new Set()
     await loadCkanResources()
   }
 
   function clearCkanSelection() {
-    ckanMesh.clear()
+    ckanResourcesRequest++
+    ckanResourcesLoading = false
+    resetCkanWork()
     selectedCkanArea = null
     ckanResources = []
     ckanSelectedResourceIds = new Set()
     ckanSelectedYear = ''
-    ckanConfirmVisible = false
   }
 
   async function chooseCkanFolder() {
+    const asked = pickerEpoch
+    // The folder buttons are off while a download runs, so an answer that comes then is not taken either.
+    const stale = () => asked !== pickerEpoch || ckanDownloading || ckanMesh.downloading
     try {
       const result = await request('dialog.openFolder', {
         initialPath: ckanDownloadFolder,
         title: $t('Import.Download.SaveTo', 'Save downloads to')
       })
+      if (stale()) return
       if (result?.path) {
         ckanDownloadFolder = result.path
         localStorage.setItem('import.ckanDownloadFolder', result.path)
-        ckanConfirmVisible = false
-        ckanMesh.clear()
+        resetCkanWork()
       }
     } catch (err: any) {
+      if (stale()) return
       error = err.message || $t('Import.Error.FolderDialog', 'Failed to open folder dialog')
     }
   }
@@ -1024,8 +1113,7 @@
   function resetCkanFolder() {
     ckanDownloadFolder = ''
     localStorage.removeItem('import.ckanDownloadFolder')
-    ckanConfirmVisible = false
-    ckanMesh.clear()
+    resetCkanWork()
   }
 
   // The package subfolder the download creates, e.g. "13107-2025 (Sumida-ku)".
@@ -1051,68 +1139,86 @@
   let ckanExistingResources = $derived(ckanResources.filter(r => ckanSelectedResourceIds.has(r.id) && ckanExistingUrls.has(r.url)))
   let ckanNewSelectedCount = $derived(ckanSelectedResourceIds.size - ckanExistingResources.length)
 
+  // Asks what is already on disk, then downloads. What is asked about and what is downloaded are
+  // the same request, read once here; a change in between ends it.
   async function startCkanDownload() {
+    if (ckanWholeChecking || ckanDownloading || ckanResourcesLoading || ckanMesh.busy) return
     if (!selectedCkanArea || ckanSelectedResourceIds.size === 0) {
       error = $t('Import.Download.Error.NoResources', 'Select at least one dataset resource to download.')
       return
     }
-    const urls = ckanResources.filter(r => ckanSelectedResourceIds.has(r.id)).map(r => r.url)
+    dropCkanDownload()
+    const epoch = ckanEpoch
+    const wanted: CkanDownloadRequest = {
+      code: selectedCkanArea.code,
+      year: ckanSelectedYear,
+      areaName: selectedCkanArea.englishName ?? '',
+      destinationFolder: ckanDownloadFolder,
+      resourceUrls: ckanResources.filter(r => ckanSelectedResourceIds.has(r.id)).map(r => r.url)
+    }
 
     // Warn only if one or more selected resources already exist in the target folder.
     ckanWholeChecking = true
+    let existingUrls: string[] = []
     try {
-      const check = await request<PlateauCkanDownloadCheckResponse>('plateau.ckanDownloadCheck', {
-        code: selectedCkanArea.code,
-        year: ckanSelectedYear,
-        areaName: selectedCkanArea.englishName ?? '',
-        destinationFolder: ckanDownloadFolder,
-        resourceUrls: urls
-      })
-      if ((check.existingUrls?.length ?? 0) > 0) {
-        ckanExistingUrls = new Set(check.existingUrls)
-        ckanConfirmVisible = true
-        return
-      }
+      const check = await request<PlateauCkanDownloadCheckResponse>('plateau.ckanDownloadCheck', wanted)
+      existingUrls = check.existingUrls ?? []
     } catch {
       // If the check fails, don't block — fall through to a normal download.
-    } finally {
-      ckanWholeChecking = false
     }
+    if (epoch !== ckanEpoch) return
+    ckanWholeChecking = false
 
-    await runCkanDownload(false)
+    if (existingUrls.length > 0) {
+      ckanExistingUrls = new Set(existingUrls)
+      ckanPendingDownload = wanted
+      ckanConfirmVisible = true
+      return
+    }
+    await downloadCkan(wanted, false)
   }
 
+  // The answer to the re-download question, for the download that question was about.
   async function runCkanDownload(force: boolean) {
+    const wanted = ckanConfirmVisible ? ckanPendingDownload : null
     ckanConfirmVisible = false
-    if (!selectedCkanArea) return
-    const urls = ckanResources.filter(r => ckanSelectedResourceIds.has(r.id)).map(r => r.url)
+    ckanPendingDownload = null
+    if (wanted) await downloadCkan(wanted, force)
+  }
 
+  async function downloadCkan(wanted: CkanDownloadRequest, force: boolean) {
+    if (ckanDownloading || ckanMesh.busy) return
+    const epoch = ckanEpoch
     ckanDownloading = true
     ckanDownloadProgress = null
     error = null
 
     const job = startJob<PlateauCkanDownloadResponse>('plateau.ckanDownload', {
-      code: selectedCkanArea.code,
-      year: ckanSelectedYear,
-      resourceUrls: urls,
-      destinationFolder: ckanDownloadFolder,
-      areaName: selectedCkanArea.englishName ?? '',
+      code: wanted.code,
+      year: wanted.year,
+      resourceUrls: wanted.resourceUrls,
+      destinationFolder: wanted.destinationFolder,
+      areaName: wanted.areaName,
       force
-    }, { onProgress: (p) => { ckanDownloadProgress = p } })
+    }, { onProgress: (p) => { if (epoch === ckanEpoch) ckanDownloadProgress = p } })
     ckanDownloadCancel = job.cancel
 
+    let downloaded: string
     try {
       const result = await job.result
-      folderPath = result.folderPath
-      ckanDownloading = false
-      // Flow straight into the existing scan → select → import pipeline.
-      await startScan()
+      if (epoch !== ckanEpoch) return
+      downloaded = result.folderPath
     } catch (err: any) {
+      if (epoch !== ckanEpoch) return
       error = err.message || $t('Import.Download.Error.Download', 'Download failed')
       ckanDownloading = false
-    } finally {
       ckanDownloadCancel = null
+      return
     }
+    ckanDownloading = false
+    ckanDownloadCancel = null
+    // Flow straight into the existing scan → select → import pipeline.
+    await scanFolder(downloaded)
   }
 
   let selectedCount = $derived(selectedTiles.size)
@@ -1411,6 +1517,7 @@
     contextRequest++
     documentEpoch++
     stopOnlineGrids()
+    leaveLocalOptions()
     workflow.set(null)
   })
 
@@ -1451,6 +1558,7 @@
       {#if source === 'local'}
         <LocalOptions
           {browseFolder}
+          {cachedPackages}
           {changeCkanYear}
           {chooseCkanFolder}
           {ckanAreas}

@@ -575,3 +575,35 @@ public sealed class PlateauContextSelectResponse
 
     public int SelectedCount { get; set; }
 }
+
+/// <summary>Empty payload of the read-only <c>plateau.cachedPackages</c> request.</summary>
+[TsExport]
+public sealed class PlateauCachedPackagesRequest
+{
+}
+
+/// <summary>One extracted PLATEAU CityGML package found in the Kanizu desktop cache.</summary>
+[TsExport]
+public sealed class PlateauCachedPackage
+{
+    /// <summary>Five-digit JIS X 0402 municipality code (leading zeroes preserved).</summary>
+    public string Code { get; set; } = string.Empty;
+
+    /// <summary>Four-digit PLATEAU dataset year.</summary>
+    public int Year { get; set; }
+
+    /// <summary>Full path to the cached package directory.</summary>
+    public string FolderPath { get; set; } = string.Empty;
+
+    /// <summary>Count of extracted, supported CityGML files found under <c>udx</c>.</summary>
+    public int FileCount { get; set; }
+}
+
+/// <summary>Response of the read-only <c>plateau.cachedPackages</c> request.</summary>
+[TsExport]
+public sealed class PlateauCachedPackagesResponse
+{
+    public PlateauCachedPackage[] Packages { get; set; } = Array.Empty<PlateauCachedPackage>();
+
+    public bool Incomplete { get; set; }
+}

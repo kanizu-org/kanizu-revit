@@ -25,6 +25,7 @@ using RevitGeoSuite.SharedUI.Web.Contracts;
 [assembly: RpcMethod("plateau.ckanResources", typeof(PlateauCkanResourcesRequest), typeof(PlateauCkanResourcesResponse))]
 [assembly: RpcMethod("plateau.ckanDownloadCheck", typeof(PlateauCkanDownloadCheckRequest), typeof(PlateauCkanDownloadCheckResponse))]
 [assembly: RpcMethod("plateau.ckanDownload", typeof(PlateauCkanDownloadRequest), typeof(JobStarted))]
+[assembly: RpcMethod("plateau.cachedPackages", typeof(PlateauCachedPackagesRequest), typeof(PlateauCachedPackagesResponse))]
 [assembly: RpcMethod("gis.exportOptions", typeof(GisExportOptionsRequest), typeof(GisExportOptionsResponse))]
 [assembly: RpcMethod("gis.export", typeof(GisExportRequest), typeof(JobStarted))]
 [assembly: RpcMethod("unitFloors.inspect", typeof(UnitFloorsInspectRequest), typeof(UnitFloorsInspectResponse))]

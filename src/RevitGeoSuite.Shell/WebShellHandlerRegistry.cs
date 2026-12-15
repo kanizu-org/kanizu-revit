@@ -68,6 +68,7 @@ internal static class WebShellHandlerRegistry
         bridge.RegisterHandler(new PlateauCkanResourcesHandler());
         bridge.RegisterHandler(new PlateauCkanDownloadCheckHandler());
         bridge.RegisterHandler(new PlateauCkanDownloadHandler(jobs));
+        bridge.RegisterHandler(new PlateauCachedPackagesHandler());
 
         // Export route
         bridge.RegisterHandler(new GisExportOptionsHandler());

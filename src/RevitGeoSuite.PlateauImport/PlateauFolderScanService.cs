@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using RevitGeoSuite.Core.Plateau.Cache;
 using RevitGeoSuite.Core.Plateau.Catalog.RemoteZip;
 using RevitGeoSuite.Core.Plateau.Schema;
 
@@ -44,10 +45,14 @@ public sealed class PlateauFolderScanService
     };
 
     private readonly CityGmlParser cityGmlParser;
+    private readonly Func<string?> resolveKanizuCacheRoot;
 
-    public PlateauFolderScanService(CityGmlParser? cityGmlParser = null)
+    public PlateauFolderScanService(
+        CityGmlParser? cityGmlParser = null,
+        Func<string?>? resolveKanizuCacheRoot = null)
     {
         this.cityGmlParser = cityGmlParser ?? new CityGmlParser();
+        this.resolveKanizuCacheRoot = resolveKanizuCacheRoot ?? (() => KanizuPlateauCache.ResolveCacheRoot());
     }
 
     /// <summary>
@@ -85,13 +90,21 @@ public sealed class PlateauFolderScanService
             .OrderBy(path => path, StringComparer.OrdinalIgnoreCase);
         IEnumerable<string> themeFilteredFiles = FilterFilesByFeatureTypes(discoveredFiles, scanTarget, selectedFeatureTypes);
         string[] supportedFiles = FilterFilesForSelectedTiles(themeFilteredFiles, scanTarget, selectedTileIds);
-        // A package may be inside a larger udx tree. A marker can also arrive
-        // without any of the GML files or their timestamps changing.
-        bool partialPackage = PlateauPartialPackage.FindMarker(folderPath) is not null
+        // A package may be inside a larger udx tree, or inside the evictable Kanizu desktop
+        // cache where only some meshes may be present. A marker can also arrive without any
+        // of the GML files or their timestamps changing.
+        bool hasPartialMarker = PlateauPartialPackage.FindMarker(folderPath) is not null
             || (scanTarget.IsRecursivePackageScan && supportedFiles
                 .Select(path => Path.GetDirectoryName(path))
                 .Distinct(StringComparer.Ordinal)
                 .Any(directory => PlateauPartialPackage.FindMarker(directory) is not null));
+        string? kanizuCacheRoot = resolveKanizuCacheRoot();
+        bool inKanizuDesktopCache = KanizuPlateauCache.IsCachedPackagePath(folderPath, kanizuCacheRoot)
+            || (scanTarget.IsRecursivePackageScan && supportedFiles
+                .Select(path => Path.GetDirectoryName(path))
+                .Distinct(StringComparer.Ordinal)
+                .Any(directory => KanizuPlateauCache.IsCachedPackagePath(directory, kanizuCacheRoot)));
+        bool partialPackage = hasPartialMarker || inKanizuDesktopCache;
         string cacheKey = PlateauScanSessionCache.BuildPlateauKey(
             folderPath,
             scanTarget.SearchRootPath,
@@ -258,7 +271,9 @@ public sealed class PlateauFolderScanService
 
         if (partialPackage)
         {
-            warnings.Add("This folder is a grid download with only some of its source's grids, so imports from it never remove other geometry and can't create or replace the ground.");
+            warnings.Add(hasPartialMarker
+                ? "This folder is a grid download with only some of its source's grids, so imports from it never remove other geometry and can't create or replace the ground."
+                : "This folder is in the Kanizu desktop cache and may hold only some of its source's grids, so imports from it never remove other geometry and can't create or replace the ground.");
         }
 
         if (supportedFiles.Length == 0)
