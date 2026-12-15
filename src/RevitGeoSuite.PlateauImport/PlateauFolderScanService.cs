@@ -12,38 +12,6 @@ namespace RevitGeoSuite.PlateauImport;
 
 public sealed class PlateauFolderScanService
 {
-    private static readonly Dictionary<string, string> KnownThemeAliases = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-    {
-        ["bldg"] = "bldg",
-        ["brid"] = "brid",
-        ["brdg"] = "brid",
-        ["tran"] = "tran",
-        ["veg"] = "veg",
-        ["dem"] = "dem",
-        ["relief"] = "dem",
-        ["luse"] = "luse",
-        ["frn"] = "frn",
-        ["urf"] = "urf",
-        ["fld"] = "fld",
-        ["tnm"] = "tnm",
-        ["htd"] = "htd",
-        ["ifld"] = "ifld",
-        ["lsld"] = "lsld",
-        ["wtr"] = "wtr",
-        ["rwy"] = "rwy",
-        ["wwy"] = "wwy",
-        ["trk"] = "trk",
-        ["squr"] = "squr",
-        ["tun"] = "tun",
-        ["unf"] = "unf",
-        ["ubld"] = "ubld",
-        ["gen"] = "gen",
-        ["cons"] = "cons",
-        ["area"] = "area",
-        ["zone"] = "zone",
-        ["app"] = "app"
-    };
-
     private readonly CityGmlParser cityGmlParser;
     private readonly Func<string?> resolveKanizuCacheRoot;
 
@@ -129,7 +97,7 @@ public sealed class PlateauFolderScanService
             MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount - 1)
         };
 
-        // A tran file may supply roads, sidewalks or both. Inspect selected children
+        // A tran file may supply roads, sidewalks, railways and squares. Inspect selected children
         // before deciding whether their parent has any work left to do.
         var selected = new HashSet<string>((selectedTileIds ?? Array.Empty<string>())
             .Where(id => !string.IsNullOrWhiteSpace(id)).Select(id => id.Trim()), StringComparer.Ordinal);
@@ -154,12 +122,19 @@ public sealed class PlateauFolderScanService
             try
             {
                 model = cityGmlParser.ParseFile(filePath);
+                bool parsedAnything = model.Features.Count > 0 || model.RejectedFeatureTypes.Count > 0;
+                model = KeepSuppliedThemes(model, TryExtractThemeFromPath(filePath, scanTarget.SearchRootPath, scanTarget.IsRecursivePackageScan));
                 if (model.Features.Count == 0)
                 {
                     unreadable = model.RejectedFeatureTypes.Count > 0;
-                    warning = unreadable
-                        ? $"Skipped '{Path.GetFileName(filePath)}' because none of its features has usable geometry."
-                        : $"Skipped '{Path.GetFileName(filePath)}' because no supported PLATEAU buildings, bridges, roads, vegetation, or relief features were found.";
+                    // A file whose every feature belongs to a theme its folder does not supply is simply not a source.
+                    if (unreadable || !parsedAnything)
+                    {
+                        warning = unreadable
+                            ? $"Skipped '{Path.GetFileName(filePath)}' because none of its features has usable geometry."
+                            : $"Skipped '{Path.GetFileName(filePath)}' because no supported PLATEAU features were found.";
+                    }
+
                     model = null;
                 }
             }
@@ -199,9 +174,10 @@ public sealed class PlateauFolderScanService
 
         if (deferred.Count != 0)
         {
+            // The opt-in themes are wanted from a parent only when a request names them.
             var requested = selectedFeatureTypes is { Count: > 0 }
                 ? selectedFeatureTypes
-                : (PlateauFeatureType[])Enum.GetValues(typeof(PlateauFeatureType));
+                : ((PlateauFeatureType[])Enum.GetValues(typeof(PlateauFeatureType))).Where(type => !type.IsExtendedLocalTheme()).ToArray();
             var covered = new Dictionary<string, HashSet<PlateauFeatureType>>(StringComparer.Ordinal);
             foreach (string child in selected.Where(tile => tile.Length > 6))
             {
@@ -222,21 +198,21 @@ public sealed class PlateauFolderScanService
             {
                 var (parent, theme) = entry.Value;
                 var needed = new HashSet<PlateauFeatureType>(requested.Where(type =>
-                    (theme is null || type == PlateauFeatureType.Road || type == PlateauFeatureType.Sidewalk)
+                    (theme is null || IsTransportationKind(type))
                     && covered.Any(pair => pair.Key.StartsWith(parent, StringComparison.Ordinal) && !pair.Value.Contains(type))));
                 if (needed.Count > 0) Parse(entry.Key, needed);
             });
         }
 
         // For an explicit parent, keep finer transportation files only for kinds
-        // the parent lacks. A road-only parent can still have sidewalk children.
+        // the parent lacks. A road-only parent can still have sidewalk or railway children.
         foreach (string parent in selected.Where(id => id.Length == 6))
         {
             var supplied = new HashSet<PlateauFeatureType>(parseResults
                 .Where(result => result?.Model?.FileTileId == parent)
                 .SelectMany(result => Coverage(result!.Model!))
                 .Select(feature => feature.FeatureType)
-                .Where(type => type == PlateauFeatureType.Road || type == PlateauFeatureType.Sidewalk));
+                .Where(IsTransportationKind));
             if (supplied.Count == 0) continue;
             for (int i = 0; i < parseResults.Length; i++)
             {
@@ -547,11 +523,84 @@ public sealed class PlateauFolderScanService
                 case PlateauFeatureType.LandUse:
                     themes.Add("luse");
                     break;
+                case PlateauFeatureType.Railway:
+                    themes.Add("rwy");
+                    themes.Add("tran");
+                    break;
+                case PlateauFeatureType.WaterBody:
+                    themes.Add("wtr");
+                    break;
+                case PlateauFeatureType.Square:
+                    themes.Add("squr");
+                    themes.Add("tran");
+                    break;
+                case PlateauFeatureType.CityFurniture:
+                    themes.Add("frn");
+                    break;
             }
         }
 
         return themes;
     }
+
+    /// <summary>The opt-in local 3D themes' own package folders.</summary>
+    private static readonly HashSet<string> OptInThemeFolders = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "rwy", "wtr", "squr", "frn" };
+
+    /// <summary>
+    /// Whether files in the <paramref name="theme"/> folder supply <paramref name="type"/>. Each theme reads a fixed set of
+    /// folders, whatever else a request selects: a railway file that also holds buildings would otherwise add Building
+    /// shapes only while Railway is selected too, and the next Building-only import would delete them. The original
+    /// themes never come from the opt-in folders. An opt-in theme comes from its own folder, and railways and squares
+    /// also from transportation files. Files without a recognisable folder supply every theme, as before.
+    /// </summary>
+    private static bool Supplies(string? theme, PlateauFeatureType type)
+    {
+        if (theme is null)
+        {
+            return true;
+        }
+
+        switch (type)
+        {
+            case PlateauFeatureType.Railway:
+                return string.Equals(theme, "rwy", StringComparison.OrdinalIgnoreCase) || string.Equals(theme, "tran", StringComparison.OrdinalIgnoreCase);
+            case PlateauFeatureType.Square:
+                return string.Equals(theme, "squr", StringComparison.OrdinalIgnoreCase) || string.Equals(theme, "tran", StringComparison.OrdinalIgnoreCase);
+            case PlateauFeatureType.WaterBody:
+                return string.Equals(theme, "wtr", StringComparison.OrdinalIgnoreCase);
+            case PlateauFeatureType.CityFurniture:
+                return string.Equals(theme, "frn", StringComparison.OrdinalIgnoreCase);
+            case PlateauFeatureType.Relief:
+                return true;
+            default:
+                return !OptInThemeFolders.Contains(theme);
+        }
+    }
+
+    private static PlateauCityModel KeepSuppliedThemes(PlateauCityModel model, string? theme)
+    {
+        if (model.Features.All(feature => Supplies(theme, feature.FeatureType))
+            && model.RejectedFeatureTypes.All(type => Supplies(theme, type)))
+        {
+            return model;
+        }
+
+        return new PlateauCityModel
+        {
+            SourcePath = model.SourcePath,
+            FileTileId = model.FileTileId,
+            SrsName = model.SrsName,
+            EpsgCode = model.EpsgCode,
+            Features = model.Features.Where(feature => Supplies(theme, feature.FeatureType)).ToArray(),
+            RejectedFeatureTypes = model.RejectedFeatureTypes.Where(type => Supplies(theme, type)).ToArray()
+        };
+    }
+
+    private static bool IsTransportationKind(PlateauFeatureType type) =>
+        type == PlateauFeatureType.Road
+        || type == PlateauFeatureType.Sidewalk
+        || type == PlateauFeatureType.Railway
+        || type == PlateauFeatureType.Square;
 
     internal static string? TryExtractThemeFromPath(string filePath, string searchRootPath, bool isRecursivePackageScan)
     {
@@ -575,10 +624,7 @@ public sealed class PlateauFolderScanService
                     if (separatorIndex > 0)
                     {
                         string themeFolder = relative.Substring(0, separatorIndex).Trim();
-                        if (KnownThemeAliases.TryGetValue(themeFolder, out string? theme))
-                        {
-                            return theme;
-                        }
+                        return PlateauSchemaHelper.TryExtractTheme(filePath, themeFolder);
                     }
                 }
             }
@@ -587,35 +633,7 @@ public sealed class PlateauFolderScanService
             }
         }
 
-        string fileName = Path.GetFileNameWithoutExtension(filePath) ?? string.Empty;
-        if (string.IsNullOrWhiteSpace(fileName))
-        {
-            return null;
-        }
-
-        string[] tokens = fileName.Split(new[] { '_', '-' }, StringSplitOptions.RemoveEmptyEntries);
-        string? tileId = PlateauSchemaHelper.TryExtractTileIdFromPath(filePath);
-        if (!string.IsNullOrWhiteSpace(tileId))
-        {
-            for (int index = 0; index < tokens.Length - 1; index++)
-            {
-                if (string.Equals(tokens[index], tileId, StringComparison.Ordinal)
-                    && KnownThemeAliases.TryGetValue(tokens[index + 1], out string? adjacentTheme))
-                {
-                    return adjacentTheme;
-                }
-            }
-        }
-
-        foreach (string token in tokens)
-        {
-            if (KnownThemeAliases.TryGetValue(token, out string? matchedTheme))
-            {
-                return matchedTheme;
-            }
-        }
-
-        return null;
+        return PlateauSchemaHelper.TryExtractTheme(filePath);
     }
 
     private static PlateauFolderScanResult CreateCachedResult(PlateauFolderScanResult cachedResult)

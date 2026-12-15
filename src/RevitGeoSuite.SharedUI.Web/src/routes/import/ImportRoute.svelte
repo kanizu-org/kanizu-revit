@@ -186,7 +186,8 @@
   let contextRequest = 0
   let radiusMeters = $state<RadiusMeters>(DEFAULT_RADIUS_METERS)
   let radiusOutcome = $state<RadiusOutcome | null>(null)
-  // The user's own changes to the local solids defaults: every reported category, lightweight extrusion.
+  // The user's own changes to the local solids defaults: the first six reported categories checked,
+  // the themes added since unchecked, lightweight extrusion. A category in the set had its box flipped.
   let uncheckedFeatureTypes = $state<Set<FeatureType>>(new Set())
   let solidGeometry = $state<SolidGeometry | null>(null)
   // True while the project is confirmed again before an import is sent.

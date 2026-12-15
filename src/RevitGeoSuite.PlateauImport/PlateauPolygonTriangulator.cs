@@ -117,9 +117,18 @@ internal static class PlateauPolygonTriangulator
     public static bool TryTriangulate(
         IReadOnlyCollection<ContextShapePoint3D> exteriorRing,
         IReadOnlyCollection<IReadOnlyCollection<ContextShapePoint3D>> interiorRings,
-        out IReadOnlyCollection<ContextShapeTriangle> triangles)
+        out IReadOnlyCollection<ContextShapeTriangle> triangles) =>
+        TryTriangulate(exteriorRing, interiorRings, out triangles, out _);
+
+    /// <summary>Also reports how many holes were kept: holes with fewer than three points or no area are left out.</summary>
+    public static bool TryTriangulate(
+        IReadOnlyCollection<ContextShapePoint3D> exteriorRing,
+        IReadOnlyCollection<IReadOnlyCollection<ContextShapePoint3D>> interiorRings,
+        out IReadOnlyCollection<ContextShapeTriangle> triangles,
+        out int keptHoleCount)
     {
         triangles = Array.Empty<ContextShapeTriangle>();
+        keptHoleCount = 0;
         if (interiorRings is null || interiorRings.Count == 0)
         {
             return TryTriangulate(exteriorRing, out triangles);
@@ -162,6 +171,7 @@ internal static class PlateauPolygonTriangulator
             return TryTriangulate(exteriorPoints, out triangles);
         }
 
+        keptHoleCount = holePlanars.Count;
         return TryTriangulateWithHoles(exteriorPlanar, holePlanars, frame, out triangles);
     }
 

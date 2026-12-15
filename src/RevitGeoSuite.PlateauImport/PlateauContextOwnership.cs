@@ -280,7 +280,8 @@ internal static class PlateauContextOwnership
     private static readonly HashSet<string> KnownLayers = new(StringComparer.Ordinal)
     {
         "ground", "dxf",
-        "building", "bridge", "road", "sidewalk", "vegetation", "relief", "landUse"
+        "building", "bridge", "road", "sidewalk", "vegetation", "relief", "landUse",
+        "railway", "waterBody", "square", "cityFurniture"
     };
 
     public static bool IsKnownLayer(string? layer) => layer is not null && KnownLayers.Contains(layer);

@@ -97,6 +97,23 @@ export function groupEntries(entries: ContextEntry[]): ContextGroup[] {
   return [...groups.values()]
 }
 
+export type AddedTheme = 'Railway' | 'WaterBody' | 'Square' | 'CityFurniture'
+
+const ADDED_THEMES: ReadonlyMap<string, AddedTheme> = new Map([
+  ['railway', 'Railway'],
+  ['waterbody', 'WaterBody'],
+  ['square', 'Square'],
+  ['cityfurniture', 'CityFurniture']
+])
+
+/**
+ * The added local theme a layer code stands for, whichever way Revit capitalizes the code, or null
+ * for every other layer. The entry keeps the layer text it came with; this only picks its name.
+ */
+export function addedThemeOfLayer(layer: string): AddedTheme | null {
+  return ADDED_THEMES.get(layer.toLowerCase()) ?? null
+}
+
 export type Refusal = 'no-project' | 'stale' | 'unavailable'
 
 /** The refusal Revit gave, or null for any other failure. */

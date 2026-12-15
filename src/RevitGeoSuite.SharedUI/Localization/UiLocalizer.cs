@@ -2353,7 +2353,11 @@ public sealed class UiLocalizer : INotifyPropertyChanged
                 ["Import.Cache.Option"] = "{0} · {1} · {2} CityGML file(s)",
                 ["Import.Cache.Use"] = "Use folder",
                 ["Import.Cache.PartialNote"] = "Cached folders are partial sources. An import from one cannot remove earlier geometry, and cannot create or replace ground.",
-                ["Import.Cache.UseHint"] = "Use folder only fills the folder field below. Scan Folder stays a separate step."
+                ["Import.Cache.UseHint"] = "Use folder only fills the folder field below. Scan Folder stays a separate step.",
+                ["Import.Selection.Feature.Railway"] = "Railways",
+                ["Import.Selection.Feature.WaterBody"] = "Water bodies",
+                ["Import.Selection.Feature.Square"] = "Squares",
+                ["Import.Selection.Feature.CityFurniture"] = "City furniture"
             },
             [UiLanguage.Japanese] = new Dictionary<string, string>(StringComparer.Ordinal)
             {
@@ -4617,7 +4621,11 @@ public sealed class UiLocalizer : INotifyPropertyChanged
                 ["Import.Cache.Option"] = "{0} · {1} · CityGML ファイル {2} 件",
                 ["Import.Cache.Use"] = "フォルダーを使用",
                 ["Import.Cache.PartialNote"] = "キャッシュ済みのフォルダーは部分的なデータです。ここからインポートしても、以前のジオメトリは削除されず、地形の作成や置き換えも行われません。",
-                ["Import.Cache.UseHint"] = "「フォルダーを使用」は下のフォルダー欄に入力するだけです。「フォルダをスキャン」は別の操作のままです。"
+                ["Import.Cache.UseHint"] = "「フォルダーを使用」は下のフォルダー欄に入力するだけです。「フォルダをスキャン」は別の操作のままです。",
+                ["Import.Selection.Feature.Railway"] = "鉄道",
+                ["Import.Selection.Feature.WaterBody"] = "水部",
+                ["Import.Selection.Feature.Square"] = "広場",
+                ["Import.Selection.Feature.CityFurniture"] = "都市設備"
             }
         };
     }

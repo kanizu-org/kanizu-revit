@@ -28,17 +28,24 @@ public sealed class PlateauImportTilesHandler : IRpcHandler
     public string Method => "plateau.importTiles";
 
     // Terrain has its own ground importer. Skip large DEM files before parsing and
-    // exclude relief again when a file contains several feature types.
-    private static readonly PlateauFeatureType[] ContextTypes = Enum.GetValues(typeof(PlateauFeatureType))
-        .Cast<PlateauFeatureType>()
-        .Where(type => type != PlateauFeatureType.Relief)
-        .ToArray();
+    // exclude relief again when a file contains several feature types. Additional
+    // local 3D themes (Railway, WaterBody, Square, CityFurniture) stay opt-in so
+    // legacy solids and DXF requests never touch those folders.
+    private static readonly PlateauFeatureType[] LegacyContextTypes =
+    {
+        PlateauFeatureType.Building,
+        PlateauFeatureType.Bridge,
+        PlateauFeatureType.Road,
+        PlateauFeatureType.Sidewalk,
+        PlateauFeatureType.Vegetation,
+        PlateauFeatureType.LandUse,
+    };
 
     internal static PlateauFolderScanResult ScanLocalContextFolder(
         string path,
         Action<PlateauScanProgress>? progress,
         IReadOnlyCollection<string> selectedTileIds) =>
-        ScanLocalContextFolder(path, progress, selectedTileIds, ContextTypes);
+        ScanLocalContextFolder(path, progress, selectedTileIds, LegacyContextTypes);
 
     private static PlateauFolderScanResult ScanLocalContextFolder(
         string path,
@@ -59,11 +66,12 @@ public sealed class PlateauImportTilesHandler : IRpcHandler
         Action<PlateauScanProgress>? progress,
         Action? scanned = null)
     {
-        // Refresh must see the same mixed files as an all-theme import. A building can live in a
-        // transport file, and missing it here could remove the existing building during replacement.
-        var scanTypes = choices.ScanTypes.Contains(PlateauFeatureType.Relief)
-            ? (PlateauFeatureType[])Enum.GetValues(typeof(PlateauFeatureType))
-            : ContextTypes;
+        // Legacy refreshes must see the same mixed legacy files as an all-legacy import (e.g. a
+        // building stored inside a transport file). Opt-in new themes are scanned only when requested.
+        bool includesLegacyTheme = choices.FeatureTypes.Any(type => Array.IndexOf(LegacyContextTypes, type) >= 0);
+        PlateauFeatureType[] scanTypes = (includesLegacyTheme
+            ? LegacyContextTypes.Concat(choices.ScanTypes)
+            : choices.ScanTypes).Distinct().ToArray();
         PlateauFolderScanResult scanResult = ScanLocalContextFolder(path, progress, tileIds, scanTypes)
             .ForFeatureTypes(choices.ScanTypes);
         scanned?.Invoke();

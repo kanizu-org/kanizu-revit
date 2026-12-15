@@ -35,6 +35,10 @@ public static class PlateauContextOutlinesDxfWriter
         { PlateauFeatureType.Vegetation, "PLATEAU_VEGETATION" },
         { PlateauFeatureType.Relief, "PLATEAU_RELIEF" },
         { PlateauFeatureType.LandUse, "PLATEAU_LANDUSE" },
+        { PlateauFeatureType.Railway, "PLATEAU_RAILWAYS" },
+        { PlateauFeatureType.WaterBody, "PLATEAU_WATER" },
+        { PlateauFeatureType.Square, "PLATEAU_SQUARES" },
+        { PlateauFeatureType.CityFurniture, "PLATEAU_CITYFURNITURE" },
     };
 
     public const string PlateauLandUseLayer = "PLATEAU_LANDUSE";

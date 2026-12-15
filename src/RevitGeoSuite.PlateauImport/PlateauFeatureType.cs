@@ -8,5 +8,9 @@ public enum PlateauFeatureType
     Sidewalk,
     Vegetation,
     Relief,
-    LandUse
+    LandUse,
+    Railway,
+    WaterBody,
+    Square,
+    CityFurniture
 }

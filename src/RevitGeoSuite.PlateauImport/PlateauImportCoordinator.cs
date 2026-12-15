@@ -52,12 +52,68 @@ public sealed class PlateauImportCoordinator
 
         if (plan.Shapes.Count == 0)
         {
-            throw new InvalidOperationException("The selected PLATEAU folder and filters did not produce any importable context geometry.");
+            return HandleEmptyPlan(plan, existingState);
         }
 
         return plan.GeometryImportMode == PlateauGeometryImportMode.DetailedDirectShape
             ? ImportPerFeature(handle, revitDocument, plan, referenceSource, existingState, onProgress, ct)
             : ImportClayCells(handle, revitDocument, plan, referenceSource, existingState, onProgress, ct);
+    }
+
+    internal static PlateauEmptyPlanKind ClassifyEmptyPlan(ContextImportPlan plan)
+    {
+        if (plan is null) throw new ArgumentNullException(nameof(plan));
+
+        if (plan.UnreadableFilePaths is { Count: > 0 })
+        {
+            return PlateauEmptyPlanKind.FailedRead;
+        }
+
+        if (plan.SkippedFeatures is { Count: > 0 })
+        {
+            return PlateauEmptyPlanKind.UnusableGeometry;
+        }
+
+        return PlateauEmptyPlanKind.ValidEmpty;
+    }
+
+    /// <summary>
+    /// Distinguishes a valid empty selection (no matching features in the chosen tiles/themes; returns a clean
+    /// no-op result without modifying Revit) from a failed read or unusable geometry (throws so the job fails
+    /// truthfully and leaves existing geometry untouched).
+    /// </summary>
+    internal static PlateauImportResult HandleEmptyPlan(ContextImportPlan plan, PlateauImportState? existingState)
+    {
+        if (plan is null) throw new ArgumentNullException(nameof(plan));
+
+        IReadOnlyCollection<string> warnings = plan.WarningMessages ?? Array.Empty<string>();
+        string detail = warnings.FirstOrDefault() is string firstWarning && !string.IsNullOrWhiteSpace(firstWarning)
+            ? " " + firstWarning
+            : string.Empty;
+
+        switch (ClassifyEmptyPlan(plan))
+        {
+            case PlateauEmptyPlanKind.FailedRead:
+                throw new InvalidOperationException(
+                    string.Format(
+                        CultureInfo.InvariantCulture,
+                        "PLATEAU import could not read {0} source file(s), so nothing was imported and existing geometry was kept.{1}",
+                        plan.UnreadableFilePaths.Count,
+                        detail));
+            case PlateauEmptyPlanKind.UnusableGeometry:
+                throw new InvalidOperationException(
+                    "The selected PLATEAU features had no usable geometry for this import mode, so nothing was imported and existing geometry was kept." + detail);
+            default:
+                return new PlateauImportResult
+                {
+                    ImportedElementCount = 0,
+                    CreatedGroupCount = 0,
+                    UpdatedState = existingState ?? new PlateauImportState(),
+                    ImportedTileIds = Array.Empty<string>(),
+                    WarningMessages = warnings,
+                    SummaryMessage = "No matching PLATEAU features were found in the selected tiles for the chosen themes; the model was not modified."
+                };
+        }
     }
 
     /// <summary>
@@ -196,6 +252,7 @@ public sealed class PlateauImportCoordinator
             SelectedTileIds = plan.SelectedTileIds,
             Shapes = scopes.SelectMany(s => s.SourceShapes).ToList(),
             WarningMessages = plan.WarningMessages,
+            UnreadableFilePaths = plan.UnreadableFilePaths,
             IncompleteScan = plan.IncompleteScan,
             SkippedFeatures = plan.SkippedFeatures.Where(s => keys.Contains((s.TileId, s.Type))).ToList(),
             SourceFeatureCount = plan.SourceFeatureCount,
@@ -445,4 +502,9 @@ public sealed class PlateauImportCoordinator
     }
 }
 
-
+internal enum PlateauEmptyPlanKind
+{
+    ValidEmpty,
+    FailedRead,
+    UnusableGeometry
+}

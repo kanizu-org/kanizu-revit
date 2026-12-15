@@ -56,7 +56,20 @@ internal sealed class PlateauZipInventory
         ["veg"] = "veg",
         ["dem"] = "dem",
         ["relief"] = "dem",
-        ["luse"] = "luse"
+        ["luse"] = "luse",
+        ["rwy"] = "rwy",
+        ["wtr"] = "wtr",
+        ["squr"] = "squr",
+        ["frn"] = "frn"
+    };
+
+    /// <summary>
+    /// Additional local 3D themes that are included in selected-grid ZIP inventories only when every
+    /// CityGML/XML member of that theme for the grid can be retained whole.
+    /// </summary>
+    private static readonly HashSet<string> CompletenessGuardedThemes = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "rwy", "wtr", "squr", "frn"
     };
 
     private static readonly Regex MemberFileName = new Regex(@"^(\d{8}|\d{6})_([A-Za-z]+)_[^/]*\.gml$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
@@ -96,6 +109,8 @@ internal sealed class PlateauZipInventory
         var byMesh = new Dictionary<string, List<(PlateauZipMember, string)>>(StringComparer.Ordinal);
         var codelists = new List<PlateauZipMember>();
         var claimed = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var incompleteThemes = new HashSet<string>(StringComparer.Ordinal);
+        var incompleteMeshThemes = new HashSet<(string Mesh, string Theme)>();
 
         foreach (RemoteZipEntry entry in entries)
         {
@@ -109,7 +124,11 @@ internal sealed class PlateauZipInventory
                 && segments[segments.Length - 1].EndsWith(".xml", StringComparison.OrdinalIgnoreCase);
             string? mesh = null;
             string? theme = null;
-            if (!isCodelist && !TryClassify(segments, out mesh, out theme)) continue;
+            if (!isCodelist && !TryClassify(segments, out mesh, out theme))
+            {
+                RecordUnclassifiedGuardedTheme(segments, incompleteThemes, incompleteMeshThemes);
+                continue;
+            }
 
             if (!IsSafe(segments))
             {
@@ -150,7 +169,66 @@ internal sealed class PlateauZipInventory
             list.Add((member, theme!));
         }
 
+        if (incompleteThemes.Count > 0 || incompleteMeshThemes.Count > 0)
+        {
+            foreach (string meshKey in byMesh.Keys.ToList())
+            {
+                List<(PlateauZipMember, string)> retained = byMesh[meshKey]
+                    .Where(item => !IsIncompleteGuardedTheme(meshKey, item.Item2, incompleteThemes, incompleteMeshThemes))
+                    .ToList();
+                if (retained.Count == 0)
+                {
+                    byMesh.Remove(meshKey);
+                }
+                else
+                {
+                    byMesh[meshKey] = retained;
+                }
+            }
+        }
+
         return new PlateauZipInventory(byMesh, codelists);
+    }
+
+    private static void RecordUnclassifiedGuardedTheme(
+        string[] segments,
+        ISet<string> incompleteThemes,
+        ISet<(string Mesh, string Theme)> incompleteMeshThemes)
+    {
+        if (segments.Length < 2 || !segments[0].Equals("udx", StringComparison.OrdinalIgnoreCase)) return;
+        string fileName = segments[segments.Length - 1];
+        if (!fileName.EndsWith(".gml", StringComparison.OrdinalIgnoreCase)
+            && !fileName.EndsWith(".xml", StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        // Apply the scanner's fallback only to withhold incomplete themes. A member
+        // still needs agreement between folder and name to enter a grid download.
+        string? theme = PlateauSchemaHelper.TryExtractTheme(fileName, segments.Length >= 3 ? segments[1] : null);
+        if (theme is null || !CompletenessGuardedThemes.Contains(theme)) return;
+
+        string? tileId = PlateauSchemaHelper.TryExtractTileIdFromPath(fileName);
+        if (IsMeshId(tileId))
+        {
+            incompleteMeshThemes.Add((tileId!, theme));
+        }
+        else
+        {
+            incompleteThemes.Add(theme);
+        }
+    }
+
+    private static bool IsIncompleteGuardedTheme(
+        string mesh,
+        string theme,
+        ISet<string> incompleteThemes,
+        ISet<(string Mesh, string Theme)> incompleteMeshThemes)
+    {
+        if (!CompletenessGuardedThemes.Contains(theme)) return false;
+        if (incompleteThemes.Contains(theme)) return true;
+        if (incompleteMeshThemes.Contains((mesh, theme))) return true;
+        return mesh.Length > 6 && incompleteMeshThemes.Contains((mesh.Substring(0, 6), theme));
     }
 
     /// <summary>Every counted member of the given meshes, in archive order of mesh then member.</summary>

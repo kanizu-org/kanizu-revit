@@ -274,7 +274,8 @@ public sealed class CityGmlParserStreamingTests : IDisposable
     xmlns:brid=""{PlateauConstants.BridgeNamespace.NamespaceName}""
     xmlns:tran=""{PlateauConstants.TransportationNamespace.NamespaceName}""
     xmlns:app=""http://www.opengis.net/citygml/appearance/2.0""
-    xmlns:frn=""http://www.opengis.net/citygml/cityfurniture/2.0""";
+    xmlns:frn=""http://www.opengis.net/citygml/cityfurniture/2.0""
+    xmlns:tun=""http://www.opengis.net/citygml/tunnel/2.0""";
 
     private static string CityModel(string? rootSrs, params string[] content)
     {
@@ -329,9 +330,9 @@ public sealed class CityGmlParserStreamingTests : IDisposable
         }
 
         builder.Append("</app:ParameterizedTexture></app:surfaceDataMember></app:Appearance></app:appearanceMember>");
-        builder.Append(@"<core:cityObjectMember><frn:CityFurniture gml:id=""bench""><frn:lod1Geometry><gml:MultiSurface><gml:surfaceMember>");
-        builder.Append(Square("bench-p", 0, 0, 1, 0));
-        builder.Append("</gml:surfaceMember></gml:MultiSurface></frn:lod1Geometry></frn:CityFurniture></core:cityObjectMember>");
+        builder.Append(@"<core:cityObjectMember><tun:Tunnel gml:id=""ignored-tunnel""><tun:lod1MultiSurface><gml:MultiSurface><gml:surfaceMember>");
+        builder.Append(Square("tunnel-p", 0, 0, 1, 0));
+        builder.Append("</gml:surfaceMember></gml:MultiSurface></tun:lod1MultiSurface></tun:Tunnel></core:cityObjectMember>");
         return builder.ToString();
     }
 }

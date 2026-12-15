@@ -13,11 +13,13 @@
   import { t } from '$lib/i18n'
   import { Banner, Button, Chip, Progress, type Tone } from '$lib/kit'
   import {
+    addedThemeOfLayer,
     groupEntries,
     knownStatus,
     readInventory,
     readSelection,
     refusalOf,
+    type AddedTheme,
     type ContextEntry,
     type ContextGroup,
     type ContextIdentity,
@@ -88,7 +90,17 @@
   const elements = (count: number) => (count === 1 ? $t('Import.Manage.Count.One', '1 element') : fmt($t('Import.Manage.Count.Many', '{0} elements'), count))
   const entriesLabel = (count: number) => (count === 1 ? $t('Import.Manage.Entries.One', '1 entry') : fmt($t('Import.Manage.Entries.Many', '{0} entries'), count))
   const sourceName = (group: ContextGroup) => group.contextId || $t('Import.Manage.Unknown.Source', 'Unknown source')
-  const layerName = (group: ContextGroup) => group.layer || $t('Import.Manage.Unknown.Layer', 'Unknown layer')
+  // The added local themes carry the names the Select step gives their categories.
+  const themeNames = $derived<Record<AddedTheme, string>>({
+    Railway: $t('Import.Selection.Feature.Railway', 'Railways'),
+    WaterBody: $t('Import.Selection.Feature.WaterBody', 'Water bodies'),
+    Square: $t('Import.Selection.Feature.Square', 'Squares'),
+    CityFurniture: $t('Import.Selection.Feature.CityFurniture', 'City furniture')
+  })
+  const layerName = (group: ContextGroup) => {
+    const theme = addedThemeOfLayer(group.layer)
+    return theme ? themeNames[theme] : group.layer || $t('Import.Manage.Unknown.Layer', 'Unknown layer')
+  }
 
   onMount(() => {
     const offDocument = on('document.changed', (evt) => projectIs(evt?.documentId || null))

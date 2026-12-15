@@ -2,8 +2,12 @@
 // about its local solids import, and the import request built from what the user chose.
 import { isGeoPoint, type GeoPoint } from './radius'
 
-export const FEATURE_TYPES = ['Building', 'Bridge', 'Road', 'Sidewalk', 'Vegetation', 'LandUse'] as const
+export const FEATURE_TYPES = ['Building', 'Bridge', 'Road', 'Sidewalk', 'Vegetation', 'LandUse', 'Railway', 'WaterBody', 'Square', 'CityFurniture'] as const
 export type FeatureType = (typeof FEATURE_TYPES)[number]
+
+/** The themes added after the first six. A host that offers one imports it only when the user checks it. */
+export const OPT_IN_FEATURE_TYPES = ['Railway', 'WaterBody', 'Square', 'CityFurniture'] as const satisfies readonly FeatureType[]
+const OPT_IN: ReadonlySet<string> = new Set(OPT_IN_FEATURE_TYPES)
 
 export const SOLID_GEOMETRIES = ['LightweightExtrusion', 'DetailedDirectShape', 'LightweightMassOnRelief'] as const
 export type SolidGeometry = (typeof SOLID_GEOMETRIES)[number]
@@ -58,14 +62,17 @@ export interface SolidsChoice {
 }
 
 /**
- * The effective choice: every reported category the user has not unchecked, and the chosen geometry
+ * The effective choice: every reported category whose box stands checked, and the chosen geometry
  * when the host offers it, otherwise lightweight extrusion, otherwise the first one offered.
+ *
+ * `unchecked` holds the boxes the user flipped away from where they start. The first six start
+ * checked, so a flip takes one out. The opt-in themes start unchecked, so a flip brings one in.
  */
 export function resolveSolidsChoice(context: SelectionContext | null, unchecked: ReadonlySet<string>, geometry: string | null): SolidsChoice {
   if (!context) return { featureTypes: null, geometry: null }
   const offered = context.solidGeometries
   return {
-    featureTypes: context.featureTypes.length ? context.featureTypes.filter((code) => !unchecked.has(code)) : null,
+    featureTypes: context.featureTypes.length ? context.featureTypes.filter((code) => OPT_IN.has(code) === unchecked.has(code)) : null,
     geometry: offered.length ? (offered.find((code) => code === geometry) ?? offered.find((code) => code === DEFAULT_SOLID_GEOMETRY) ?? offered[0]) : null
   }
 }
@@ -82,7 +89,7 @@ export interface LocalImportRequest {
 /**
  * The `plateau.importTiles` request. The two solids fields go only with the solids output, and only
  * when the host reported the capability for this same document; every other request is the one sent
- * before the fields existed, which the host reads as all six categories and lightweight extrusion.
+ * before the fields existed, which the host reads as the first six categories and lightweight extrusion.
  */
 export function buildLocalImportRequest(input: {
   path: string

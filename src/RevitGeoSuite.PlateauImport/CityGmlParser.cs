@@ -22,7 +22,11 @@ public sealed class CityGmlParser
         new SupportedFeatureDescriptor(PlateauConstants.TransportationNamespace, PlateauFeatureType.Road, "Road", "TrafficArea", "AuxiliaryTrafficArea"),
         new SupportedFeatureDescriptor(PlateauConstants.VegetationNamespace, PlateauFeatureType.Vegetation, "SolitaryVegetationObject", "PlantCover"),
         new SupportedFeatureDescriptor(PlateauConstants.ReliefNamespace, PlateauFeatureType.Relief, "ReliefFeature", "TINRelief", "MassPointRelief", "BreaklineRelief"),
-        new SupportedFeatureDescriptor(PlateauConstants.LandUseNamespace, PlateauFeatureType.LandUse, "LandUse")
+        new SupportedFeatureDescriptor(PlateauConstants.LandUseNamespace, PlateauFeatureType.LandUse, "LandUse"),
+        new SupportedFeatureDescriptor(PlateauConstants.TransportationNamespace, PlateauFeatureType.Railway, "Railway"),
+        new SupportedFeatureDescriptor(PlateauConstants.WaterBodyNamespace, PlateauFeatureType.WaterBody, "WaterBody", "WaterSurface", "WaterGroundSurface", "WaterClosureSurface"),
+        new SupportedFeatureDescriptor(PlateauConstants.TransportationNamespace, PlateauFeatureType.Square, "Square"),
+        new SupportedFeatureDescriptor(PlateauConstants.CityFurnitureNamespace, PlateauFeatureType.CityFurniture, "CityFurniture")
     };
     private static readonly Dictionary<XName, int> SupportedFeatureIndex = BuildSupportedFeatureIndex();
     private static readonly HashSet<string> SupportedNamespaces = BuildSupportedNamespaces();
@@ -210,6 +214,12 @@ public sealed class CityGmlParser
             return HasNestedBridgePartGeometry(featureElement);
         }
 
+        if (featureType == PlateauFeatureType.WaterBody
+            && !string.Equals(localName, "WaterBody", StringComparison.OrdinalIgnoreCase))
+        {
+            return HasAncestor(featureElement, featureNamespace + "WaterBody");
+        }
+
         if (featureType != PlateauFeatureType.Road)
         {
             return false;
@@ -229,6 +239,12 @@ public sealed class CityGmlParser
         XElement? parentRoad = null;
         for (XElement? ancestor = featureElement.Parent; ancestor is not null; ancestor = ancestor.Parent)
         {
+            if (ancestor.Name == featureNamespace + "Railway"
+                || ancestor.Name == featureNamespace + "Square")
+            {
+                return true;
+            }
+
             if (ancestor.Name == featureNamespace + "Road")
             {
                 parentRoad = ancestor;
@@ -270,7 +286,39 @@ public sealed class CityGmlParser
         XNamespace gml = PlateauConstants.GmlNamespace;
         foreach (XElement descendant in element.Descendants())
         {
-            if (descendant.Name == gml + "Polygon" || descendant.Name == gml + "Triangle")
+            if ((descendant.Name == gml + "Polygon"
+                    || descendant.Name == gml + "PolygonPatch"
+                    || descendant.Name == gml + "Triangle")
+                && !IsInsideImplicitGeometry(descendant, element))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool HasAncestor(XElement element, XName ancestorName)
+    {
+        for (XElement? ancestor = element.Parent; ancestor is not null; ancestor = ancestor.Parent)
+        {
+            if (ancestor.Name == ancestorName)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsInsideImplicitGeometry(XElement element, XElement stopAt)
+    {
+        for (XElement? ancestor = element.Parent; ancestor is not null && ancestor != stopAt; ancestor = ancestor.Parent)
+        {
+            string localName = ancestor.Name.LocalName;
+            if ((ancestor.Name.Namespace == PlateauConstants.CoreNamespace
+                    && string.Equals(localName, "ImplicitGeometry", StringComparison.Ordinal))
+                || localName.EndsWith("ImplicitRepresentation", StringComparison.OrdinalIgnoreCase))
             {
                 return true;
             }
@@ -341,6 +389,20 @@ public sealed class CityGmlParser
             {
                 highestLodCandidates.Add(candidate);
             }
+        }
+
+        if (featureType.IsExtendedLocalTheme())
+        {
+            return ParseExtendedThemeFeatures(
+                featureType,
+                baseId,
+                baseName,
+                sourcePath,
+                tileId,
+                epsgCode,
+                highestLod,
+                highestLodCandidates,
+                classification);
         }
 
         if (!ShouldPreserveAllTransportRings(featureType))
@@ -450,6 +512,488 @@ public sealed class CityGmlParser
     private const double MinVerticalCosineForRoadSurface = 0.34d;
     private const double MinimumPlanAreaSquareMetres = 0.01d;
     private const double FootprintElevationToleranceMetres = 0.5d;
+    private const double WaterLevelElevationToleranceMetres = 0.05d;
+
+    private IReadOnlyCollection<PlateauContextFeature> ParseExtendedThemeFeatures(
+        PlateauFeatureType featureType,
+        string baseId,
+        string baseName,
+        string sourcePath,
+        string tileId,
+        int? epsgCode,
+        int highestLod,
+        IReadOnlyList<GeometrySurfaceCandidate> highestLodCandidates,
+        (string ClassCode, string ClassName) classification)
+    {
+        List<GeometrySurfaceCandidate> planCandidates = new List<GeometrySurfaceCandidate>(highestLodCandidates.Count);
+        foreach (GeometrySurfaceCandidate candidate in highestLodCandidates)
+        {
+            if (candidate.HasPlanArea && ComputeVerticalCosine(candidate.Coordinates, epsgCode) >= MinVerticalCosineForRoadSurface)
+            {
+                planCandidates.Add(candidate);
+            }
+        }
+
+        if (planCandidates.Count == 0)
+        {
+            // Measured 3D surfaces exist (e.g., vertical sign board or water closure wall) but no horizontal footprint.
+            // Keep GeometrySurfaces for DetailedDirectShape; Lightweight mode will report unusable footprint without fabricating a block.
+            PlateauContextFeature verticalOnly = CreateFeature(
+                featureType,
+                baseId,
+                baseName,
+                sourcePath,
+                tileId,
+                Array.Empty<PlateauCoordinate3D>(),
+                Array.Empty<IReadOnlyCollection<PlateauCoordinate3D>>(),
+                highestLodCandidates,
+                highestLod,
+                BuildGeometrySurfaces(highestLodCandidates),
+                measuredHeightMeters: null);
+            verticalOnly.ClassCode = classification.ClassCode;
+            verticalOnly.ClassName = classification.ClassName;
+            return new[] { verticalOnly };
+        }
+
+        List<ExtendedThemePart> parts = featureType switch
+        {
+            PlateauFeatureType.WaterBody => BuildWaterBodyParts(highestLodCandidates, planCandidates),
+            PlateauFeatureType.CityFurniture => BuildCityFurnitureParts(highestLodCandidates, planCandidates),
+            _ => BuildTransportSurfaceParts(highestLodCandidates, planCandidates),
+        };
+
+        if (parts.Count == 0)
+        {
+            return Array.Empty<PlateauContextFeature>();
+        }
+
+        List<PlateauContextFeature> emitted = new List<PlateauContextFeature>(parts.Count);
+        bool needsSuffix = parts.Count > 1;
+        for (int index = 0; index < parts.Count; index++)
+        {
+            ExtendedThemePart part = parts[index];
+            string featureId = needsSuffix
+                ? string.Format(CultureInfo.InvariantCulture, "{0}::{1}", baseId, index + 1)
+                : baseId;
+            string featureName = needsSuffix
+                ? string.Format(CultureInfo.InvariantCulture, "{0} [{1}]", baseName, index + 1)
+                : baseName;
+
+            PlateauContextFeature feature = CreateFeature(
+                featureType,
+                featureId,
+                featureName,
+                sourcePath,
+                tileId,
+                part.Footprint.ExteriorRing,
+                part.Footprint.InteriorRings,
+                part.Surfaces,
+                highestLod,
+                BuildGeometrySurfaces(part.Surfaces),
+                measuredHeightMeters: null);
+            feature.BaseElevationMeters = part.BaseElevationMeters;
+            feature.TopElevationMeters = part.TopElevationMeters;
+            feature.ClassCode = classification.ClassCode;
+            feature.ClassName = classification.ClassName;
+            emitted.Add(feature);
+        }
+
+        return emitted;
+    }
+
+    private static List<ExtendedThemePart> BuildWaterBodyParts(
+        IReadOnlyList<GeometrySurfaceCandidate> highestLodCandidates,
+        IReadOnlyList<GeometrySurfaceCandidate> planCandidates)
+    {
+        List<GeometrySurfaceCandidate> waterSurfacePlan = new List<GeometrySurfaceCandidate>();
+        foreach (GeometrySurfaceCandidate candidate in planCandidates)
+        {
+            if (string.Equals(candidate.Surface.SemanticSurfaceType, "WaterSurface", StringComparison.OrdinalIgnoreCase))
+            {
+                waterSurfacePlan.Add(candidate);
+            }
+        }
+
+        bool isSolid = false;
+        foreach (GeometrySurfaceCandidate candidate in highestLodCandidates)
+        {
+            if (candidate.HeightSource == HeightSource.Solid)
+            {
+                isSolid = true;
+                break;
+            }
+        }
+
+        List<ExtendedThemePart> parts;
+        if (waterSurfacePlan.Count > 0)
+        {
+            parts = BuildElevationBandParts(waterSurfacePlan, WaterLevelElevationToleranceMetres);
+            AssignRemainingSurfacesToParts(parts, highestLodCandidates);
+            // A bed is emitted once for detailed geometry, but may set the depth of
+            // several adjacent reaches. A shared boundary alone gives no depth.
+            var beds = new List<(Polygon Footprint, double MinZ)>();
+            var factory = new GeometryFactory();
+            foreach (GeometrySurfaceCandidate surface in highestLodCandidates)
+            {
+                if (surface.HasPlanArea && string.Equals(surface.Surface.SemanticSurfaceType,
+                        "WaterGroundSurface", StringComparison.OrdinalIgnoreCase))
+                {
+                    beds.Add((WaterPolygon(factory, surface.Coordinates, surface.Surface.InteriorRings), surface.MinZ));
+                }
+            }
+
+            foreach (ExtendedThemePart part in parts)
+            {
+                double waterTopZ = ComputeMinZ(part.PrimaryCandidates);
+                double? bedMinZ = null;
+                Polygon? reach = null;
+                foreach (var bed in beds)
+                {
+                    if (bed.MinZ >= waterTopZ - 0.01d || !part.Envelope.Intersects(bed.Footprint.EnvelopeInternal)) continue;
+                    reach ??= WaterPolygon(factory, part.Footprint.ExteriorRing, part.Footprint.InteriorRings);
+                    if (reach.Relate(bed.Footprint, "T********"))
+                    {
+                        bedMinZ = Math.Min(bedMinZ ?? bed.MinZ, bed.MinZ);
+                    }
+                }
+
+                if (bedMinZ.HasValue)
+                {
+                    part.BaseElevationMeters = bedMinZ.Value;
+                    part.TopElevationMeters = waterTopZ;
+                }
+                else
+                {
+                    part.BaseElevationMeters = waterTopZ;
+                    part.TopElevationMeters = null;
+                }
+            }
+
+            return parts;
+        }
+
+        if (isSolid)
+        {
+            parts = BuildUnionedParts(planCandidates);
+            AssignRemainingSurfacesToParts(parts, highestLodCandidates);
+            foreach (ExtendedThemePart part in parts)
+            {
+                bool verticalSpan = HasObservedVerticalSpan(part.Surfaces, out double minZ, out double maxZ);
+                part.BaseElevationMeters = minZ;
+                part.TopElevationMeters = verticalSpan ? maxZ : null;
+            }
+
+            return parts;
+        }
+
+        parts = BuildElevationBandParts(planCandidates, WaterLevelElevationToleranceMetres);
+        AssignRemainingSurfacesToParts(parts, highestLodCandidates);
+        foreach (ExtendedThemePart part in parts)
+        {
+            part.BaseElevationMeters = ComputeMinZ(part.PrimaryCandidates);
+            part.TopElevationMeters = null;
+        }
+
+        return parts;
+    }
+
+    private static Polygon WaterPolygon(
+        GeometryFactory factory,
+        IReadOnlyCollection<PlateauCoordinate3D> exterior,
+        IReadOnlyCollection<IReadOnlyCollection<PlateauCoordinate3D>> interiors)
+    {
+        LinearRing Ring(IReadOnlyCollection<PlateauCoordinate3D> points) =>
+            PlateauPolygonHelpers.CreateLinearRing(factory, ToXyArray(points))
+            ?? throw new InvalidDataException("A water boundary has no valid footprint.");
+
+        var holes = new List<LinearRing>(interiors.Count);
+        foreach (var interior in interiors) holes.Add(Ring(interior));
+        return factory.CreatePolygon(Ring(exterior), holes.ToArray());
+    }
+
+    private static List<ExtendedThemePart> BuildTransportSurfaceParts(
+        IReadOnlyList<GeometrySurfaceCandidate> highestLodCandidates,
+        IReadOnlyList<GeometrySurfaceCandidate> planCandidates)
+    {
+        bool isSolid = false;
+        foreach (GeometrySurfaceCandidate candidate in highestLodCandidates)
+        {
+            if (candidate.HeightSource == HeightSource.Solid)
+            {
+                isSolid = true;
+                break;
+            }
+        }
+
+        if (isSolid)
+        {
+            List<ExtendedThemePart> solidParts = BuildUnionedParts(planCandidates);
+            AssignRemainingSurfacesToParts(solidParts, highestLodCandidates);
+            foreach (ExtendedThemePart part in solidParts)
+            {
+                bool verticalSpan = HasObservedVerticalSpan(part.Surfaces, out double minZ, out double maxZ);
+                part.BaseElevationMeters = minZ;
+                part.TopElevationMeters = verticalSpan ? maxZ : null;
+            }
+
+            return solidParts;
+        }
+
+        List<ExtendedThemePart> bandParts = BuildElevationBandParts(planCandidates, FootprintElevationToleranceMetres);
+        AssignRemainingSurfacesToParts(bandParts, highestLodCandidates);
+        foreach (ExtendedThemePart part in bandParts)
+        {
+            part.BaseElevationMeters = ComputeMinZ(part.PrimaryCandidates);
+            part.TopElevationMeters = null;
+        }
+
+        return bandParts;
+    }
+
+    private static List<ExtendedThemePart> BuildCityFurnitureParts(
+        IReadOnlyList<GeometrySurfaceCandidate> highestLodCandidates,
+        IReadOnlyList<GeometrySurfaceCandidate> planCandidates)
+    {
+        List<ExtendedThemePart> parts = BuildUnionedParts(planCandidates);
+        AssignRemainingSurfacesToParts(parts, highestLodCandidates);
+        foreach (ExtendedThemePart part in parts)
+        {
+            bool verticalSpan = HasObservedVerticalSpan(part.Surfaces, out double minZ, out double maxZ);
+            part.BaseElevationMeters = minZ;
+            part.TopElevationMeters = verticalSpan ? maxZ : null;
+        }
+
+        return parts;
+    }
+
+    private static List<ExtendedThemePart> BuildElevationBandParts(
+        IReadOnlyList<GeometrySurfaceCandidate> candidates,
+        double elevationToleranceMetres)
+    {
+        List<GeometrySurfaceCandidate> sorted = new List<GeometrySurfaceCandidate>(candidates);
+        sorted.Sort((left, right) =>
+        {
+            int cmp = left.AverageZ.CompareTo(right.AverageZ);
+            return cmp != 0 ? cmp : left.Sequence.CompareTo(right.Sequence);
+        });
+
+        List<List<GeometrySurfaceCandidate>> bands = new List<List<GeometrySurfaceCandidate>>();
+        foreach (GeometrySurfaceCandidate candidate in sorted)
+        {
+            if (bands.Count == 0
+                || Math.Abs(candidate.AverageZ - bands[bands.Count - 1][0].AverageZ) > elevationToleranceMetres)
+            {
+                bands.Add(new List<GeometrySurfaceCandidate> { candidate });
+            }
+            else
+            {
+                bands[bands.Count - 1].Add(candidate);
+            }
+        }
+
+        List<ExtendedThemePart> parts = new List<ExtendedThemePart>();
+        foreach (List<GeometrySurfaceCandidate> band in bands)
+        {
+            parts.AddRange(BuildUnionedParts(band));
+        }
+
+        return parts;
+    }
+
+    private static List<ExtendedThemePart> BuildUnionedParts(IReadOnlyList<GeometrySurfaceCandidate> candidates)
+    {
+        if (candidates.Count == 0)
+        {
+            return new List<ExtendedThemePart>();
+        }
+
+        if (candidates.Count == 1)
+        {
+            GeometrySurfaceCandidate only = candidates[0];
+            var footprint = new FootprintPolygon(only.Coordinates, only.Surface.InteriorRings);
+            return new List<ExtendedThemePart> { new ExtendedThemePart(footprint, new List<GeometrySurfaceCandidate> { only }) };
+        }
+
+        GeometrySurfaceCandidate elevationSource = SelectBestSurface(candidates) ?? candidates[0];
+        IReadOnlyList<FootprintPolygon> unioned = TryUnionCandidatePolygons(candidates, elevationSource);
+        if (unioned.Count == 0)
+        {
+            List<ExtendedThemePart> fallback = new List<ExtendedThemePart>(candidates.Count);
+            foreach (GeometrySurfaceCandidate candidate in candidates)
+            {
+                fallback.Add(new ExtendedThemePart(
+                    new FootprintPolygon(candidate.Coordinates, candidate.Surface.InteriorRings),
+                    new List<GeometrySurfaceCandidate> { candidate }));
+            }
+
+            return fallback;
+        }
+
+        if (unioned.Count == 1)
+        {
+            return new List<ExtendedThemePart> { new ExtendedThemePart(unioned[0], new List<GeometrySurfaceCandidate>(candidates)) };
+        }
+
+        List<ExtendedThemePart> parts = new List<ExtendedThemePart>(unioned.Count);
+        foreach (FootprintPolygon polygon in unioned)
+        {
+            parts.Add(new ExtendedThemePart(polygon, new List<GeometrySurfaceCandidate>()));
+        }
+
+        foreach (GeometrySurfaceCandidate candidate in candidates)
+        {
+            ExtendedThemePart target = FindBestPartForCandidate(parts, candidate);
+            target.PrimaryCandidates.Add(candidate);
+            target.Surfaces.Add(candidate);
+        }
+
+        // Keep every part with its own elevation even if an overlapping candidate didn't land in it.
+        foreach (ExtendedThemePart part in parts)
+        {
+            if (part.PrimaryCandidates.Count == 0)
+            {
+                part.PrimaryCandidates.Add(elevationSource);
+            }
+        }
+
+        return parts;
+    }
+
+    /// <summary>
+    /// Partitions every remaining candidate in <paramref name="allCandidates"/> so that every surface appears
+    /// in exactly one emitted part's <see cref="ExtendedThemePart.Surfaces"/> (zero duplication, zero loss).
+    /// </summary>
+    private static void AssignRemainingSurfacesToParts(
+        IReadOnlyList<ExtendedThemePart> parts,
+        IReadOnlyList<GeometrySurfaceCandidate> allCandidates)
+    {
+        if (parts.Count == 0)
+        {
+            return;
+        }
+
+        HashSet<GeometrySurfaceCandidate> assigned = new HashSet<GeometrySurfaceCandidate>();
+        foreach (ExtendedThemePart part in parts)
+        {
+            foreach (GeometrySurfaceCandidate surface in part.Surfaces)
+            {
+                assigned.Add(surface);
+            }
+        }
+
+        foreach (GeometrySurfaceCandidate candidate in allCandidates)
+        {
+            if (assigned.Contains(candidate))
+            {
+                continue;
+            }
+
+            ExtendedThemePart target = parts.Count == 1
+                ? parts[0]
+                : FindBestPartForCandidate(parts, candidate);
+            target.Surfaces.Add(candidate);
+            assigned.Add(candidate);
+        }
+
+        foreach (ExtendedThemePart part in parts)
+        {
+            part.Surfaces.Sort((left, right) => left.Sequence.CompareTo(right.Sequence));
+        }
+    }
+
+    private static ExtendedThemePart FindBestPartForCandidate(
+        IReadOnlyList<ExtendedThemePart> parts,
+        GeometrySurfaceCandidate candidate)
+    {
+        Envelope candidateEnvelope = ComputeEnvelope(candidate.Coordinates);
+        ExtendedThemePart best = parts[0];
+        double bestOverlap = -1d;
+        double bestScore = double.PositiveInfinity;
+        for (int index = 0; index < parts.Count; index++)
+        {
+            ExtendedThemePart part = parts[index];
+            Envelope overlap = part.Envelope.Intersection(candidateEnvelope);
+            double overlapArea = overlap.IsNull ? 0d : overlap.Area;
+            double distance = part.Envelope.Distance(candidateEnvelope);
+            double zDelta = Math.Abs(part.ReferenceZ - candidate.AverageZ);
+            double score = (distance * 1000d) + zDelta;
+            if (overlapArea > bestOverlap + 1e-9d
+                || (Math.Abs(overlapArea - bestOverlap) <= 1e-9d && score < bestScore))
+            {
+                bestOverlap = overlapArea;
+                bestScore = score;
+                best = part;
+            }
+        }
+
+        return best;
+    }
+
+    private static bool HasObservedVerticalSpan(
+        IReadOnlyCollection<GeometrySurfaceCandidate> candidates,
+        out double minZ,
+        out double maxZ)
+    {
+        minZ = double.PositiveInfinity;
+        maxZ = double.NegativeInfinity;
+        bool hasSolidOrVertical = false;
+        Dictionary<(double X, double Y), double>? elevations = null;
+        bool stackedZ = false;
+        foreach (GeometrySurfaceCandidate candidate in candidates)
+        {
+            if (candidate.MinZ < minZ) minZ = candidate.MinZ;
+            if (candidate.MaxZ > maxZ) maxZ = candidate.MaxZ;
+            if (candidate.HeightSource == HeightSource.Solid || candidate.IsVertical)
+            {
+                hasSolidOrVertical = true;
+            }
+
+            if (!hasSolidOrVertical && !stackedZ)
+            {
+                elevations ??= new Dictionary<(double, double), double>();
+                foreach (PlateauCoordinate3D point in candidate.Coordinates)
+                {
+                    var key = (point.X, point.Y);
+                    if (elevations.TryGetValue(key, out double otherZ) && Math.Abs(point.Z - otherZ) > 0.01d)
+                    {
+                        stackedZ = true;
+                        break;
+                    }
+
+                    elevations[key] = point.Z;
+                }
+            }
+        }
+
+        if (double.IsPositiveInfinity(minZ)) minZ = 0d;
+        if (double.IsNegativeInfinity(maxZ)) maxZ = minZ;
+        return (hasSolidOrVertical || stackedZ) && (maxZ - minZ) > 0.01d;
+    }
+
+    private static double ComputeMinZ(IReadOnlyCollection<GeometrySurfaceCandidate> candidates)
+    {
+        double minZ = double.PositiveInfinity;
+        foreach (GeometrySurfaceCandidate candidate in candidates)
+        {
+            if (candidate.MinZ < minZ)
+            {
+                minZ = candidate.MinZ;
+            }
+        }
+
+        return double.IsPositiveInfinity(minZ) ? 0d : minZ;
+    }
+
+    private static Envelope ComputeEnvelope(IReadOnlyCollection<PlateauCoordinate3D> coordinates)
+    {
+        Envelope envelope = new Envelope();
+        foreach (PlateauCoordinate3D point in coordinates)
+        {
+            envelope.ExpandToInclude(point.X, point.Y);
+        }
+
+        return envelope;
+    }
 
     private IReadOnlyCollection<PlateauContextFeature> ParseRoadSidewalkGroup(
         XElement roadElement,
@@ -956,7 +1500,12 @@ public sealed class CityGmlParser
         List<XElement> triangleElements = new List<XElement>();
         foreach (XElement element in featureElement.Descendants())
         {
-            if (element.Name == gml + "Polygon")
+            if (IsInsideImplicitGeometry(element, featureElement))
+            {
+                continue;
+            }
+
+            if (element.Name == gml + "Polygon" || element.Name == gml + "PolygonPatch")
             {
                 polygonElements.Add(element);
             }
@@ -968,15 +1517,99 @@ public sealed class CityGmlParser
 
         List<GeometrySurfaceCandidate> candidates = new List<GeometrySurfaceCandidate>(polygonElements.Count + triangleElements.Count);
         int sequence = 0;
-        AppendCandidates(candidates, polygonElements, featureElement, gml, epsgCode, ref sequence);
-        AppendCandidates(candidates, triangleElements, featureElement, gml, epsgCode, ref sequence);
+        int lostInteriorRings = 0;
+        AppendCandidates(candidates, polygonElements, featureElement, gml, epsgCode, ref sequence, ref lostInteriorRings);
+        AppendCandidates(candidates, triangleElements, featureElement, gml, epsgCode, ref sequence, ref lostInteriorRings);
         // Record loss before grouping TrafficAreas or unioning a multipart feature.
         // A surviving sibling is not proof of complete coverage.
-        if (candidates.Count == 0 || candidates.Count < polygonElements.Count + triangleElements.Count)
+        if (candidates.Count == 0
+            || candidates.Count < polygonElements.Count + triangleElements.Count
+            || HasEmptyRequiredChildFeature(featureElement, kind)
+            || (kind.IsExtendedLocalTheme() && (lostInteriorRings > 0 || HasUnresolvedGeometryReference(featureElement, gml))))
         {
             rejected.Add(kind);
         }
         return candidates;
+    }
+
+    private static readonly XName XLinkHref = XNamespace.Get("http://www.w3.org/1999/xlink") + "href";
+
+    /// <summary>
+    /// A geometry or boundary property given by reference (xlink:href) adds no polygon of its own. When the target is
+    /// not inside the feature, its surface is never read, so the feature is incomplete. Implicit geometry templates are
+    /// never read and are ignored here too.
+    /// </summary>
+    private static bool HasUnresolvedGeometryReference(XElement featureElement, XNamespace gml)
+    {
+        HashSet<string>? ids = null;
+        foreach (XElement element in featureElement.Descendants())
+        {
+            string? target = (string?)element.Attribute(XLinkHref);
+            string name = element.Name.LocalName;
+            if (target is null
+                || name.IndexOf("Implicit", StringComparison.Ordinal) >= 0
+                || IsInsideImplicitGeometry(element, featureElement)
+                || !(element.Name.Namespace == gml
+                    || name.StartsWith("lod", StringComparison.Ordinal)
+                    || name == "boundedBy"
+                    || name == "trafficArea"
+                    || name == "auxiliaryTrafficArea"))
+            {
+                continue;
+            }
+
+            if (ids is null)
+            {
+                ids = new HashSet<string>(StringComparer.Ordinal);
+                foreach (XElement candidate in featureElement.DescendantsAndSelf())
+                {
+                    if ((string?)candidate.Attribute(gml + "id") is string id)
+                    {
+                        ids.Add(id);
+                    }
+                }
+            }
+
+            if (!target.StartsWith("#", StringComparison.Ordinal) || !ids.Contains(target.Substring(1)))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool HasEmptyRequiredChildFeature(XElement featureElement, PlateauFeatureType kind)
+    {
+        if (kind == PlateauFeatureType.Railway || kind == PlateauFeatureType.Square)
+        {
+            XNamespace tran = PlateauConstants.TransportationNamespace;
+            foreach (XElement descendant in featureElement.Descendants())
+            {
+                if ((descendant.Name == tran + "TrafficArea" || descendant.Name == tran + "AuxiliaryTrafficArea")
+                    && !ContainsSupportedSurfaceGeometry(descendant))
+                {
+                    return true;
+                }
+            }
+        }
+        else if (kind == PlateauFeatureType.WaterBody
+            && string.Equals(featureElement.Name.LocalName, "WaterBody", StringComparison.OrdinalIgnoreCase))
+        {
+            XNamespace wtr = PlateauConstants.WaterBodyNamespace;
+            foreach (XElement descendant in featureElement.Descendants())
+            {
+                if ((descendant.Name == wtr + "WaterSurface"
+                        || descendant.Name == wtr + "WaterGroundSurface"
+                        || descendant.Name == wtr + "WaterClosureSurface")
+                    && !ContainsSupportedSurfaceGeometry(descendant))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     private static GeometrySurfaceCandidate? SelectBestSurface(IReadOnlyCollection<GeometrySurfaceCandidate> candidates)
@@ -1120,7 +1753,7 @@ public sealed class CityGmlParser
         return Math.Abs(candidate.AverageZ - selectedCandidate.AverageZ) <= FootprintElevationToleranceMetres;
     }
 
-    private static GeometrySurfaceCandidate? CreateCandidate(XElement geometryElement, XElement featureElement, XNamespace gml, int? epsgCode, int sequence)
+    private static GeometrySurfaceCandidate? CreateCandidate(XElement geometryElement, XElement featureElement, XNamespace gml, int? epsgCode, int sequence, ref int lostInteriorRings)
     {
         XElement? exteriorRingElement = geometryElement.Element(gml + "exterior")?.Element(gml + "LinearRing");
         if (exteriorRingElement is null)
@@ -1153,6 +1786,15 @@ public sealed class CityGmlParser
             foreach (XElement ringElement in interiorElement.Elements(gml + "LinearRing"))
             {
                 PlateauCoordinate3D[] interiorCoordinates = ParseCoordinates(ringElement, gml);
+                // A hole with fewer than three distinct corners cannot be kept. Count it as lost.
+                PlateauCoordinate3D first = interiorCoordinates.Length > 0 ? interiorCoordinates[0] : default;
+                PlateauCoordinate3D last = interiorCoordinates.Length > 0 ? interiorCoordinates[interiorCoordinates.Length - 1] : default;
+                bool closed = interiorCoordinates.Length > 1 && first.X == last.X && first.Y == last.Y && first.Z == last.Z;
+                if (interiorCoordinates.Length - (closed ? 1 : 0) < 3)
+                {
+                    lostInteriorRings++;
+                }
+
                 if (interiorCoordinates.Length < 3)
                 {
                     continue;
@@ -1235,6 +1877,7 @@ public sealed class CityGmlParser
             else if (name.Equals("lod0RoofEdge", StringComparison.OrdinalIgnoreCase)) heightSource = HeightSource.RoofEdge;
 
             if (string.IsNullOrWhiteSpace(semanticSurfaceType)
+                && ancestor.Name.Namespace != PlateauConstants.GmlNamespace
                 && name.EndsWith("Surface", StringComparison.OrdinalIgnoreCase)
                 && !string.Equals(name, "MultiSurface", StringComparison.OrdinalIgnoreCase)
                 && !string.Equals(name, "CompositeSurface", StringComparison.OrdinalIgnoreCase)
@@ -1614,11 +2257,12 @@ public sealed class CityGmlParser
         XElement featureElement,
         XNamespace gml,
         int? epsgCode,
-        ref int sequence)
+        ref int sequence,
+        ref int lostInteriorRings)
     {
         foreach (XElement geometryElement in geometryElements)
         {
-            GeometrySurfaceCandidate? candidate = CreateCandidate(geometryElement, featureElement, gml, epsgCode, sequence);
+            GeometrySurfaceCandidate? candidate = CreateCandidate(geometryElement, featureElement, gml, epsgCode, sequence, ref lostInteriorRings);
             sequence++;
             if (candidate is not null)
             {
@@ -2073,6 +2717,32 @@ public sealed class CityGmlParser
                 maxZ = point.Z;
             }
         }
+    }
+
+    private sealed class ExtendedThemePart
+    {
+        public ExtendedThemePart(FootprintPolygon footprint, List<GeometrySurfaceCandidate> primaryCandidates)
+        {
+            Footprint = footprint;
+            PrimaryCandidates = primaryCandidates;
+            Surfaces = new List<GeometrySurfaceCandidate>(primaryCandidates);
+            Envelope = ComputeEnvelope(footprint.ExteriorRing);
+            ReferenceZ = ComputeAverageZ(footprint.ExteriorRing);
+        }
+
+        public FootprintPolygon Footprint { get; }
+
+        public List<GeometrySurfaceCandidate> PrimaryCandidates { get; }
+
+        public List<GeometrySurfaceCandidate> Surfaces { get; }
+
+        public Envelope Envelope { get; }
+
+        public double ReferenceZ { get; }
+
+        public double? BaseElevationMeters { get; set; }
+
+        public double? TopElevationMeters { get; set; }
     }
 
     private sealed class FootprintPolygon
