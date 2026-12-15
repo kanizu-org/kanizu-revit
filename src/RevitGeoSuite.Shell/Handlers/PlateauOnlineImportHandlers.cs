@@ -634,7 +634,16 @@ public sealed class PlateauOnlineImportHandler : IRpcHandler
                     ct).ConfigureAwait(false);
 
                 buildings = FilterBuildingsToSelectedGrids(buildings, selection.GridIds, referenceContext, coordinateTransformer);
-                downloads.Add(new AreaDownloadResult(area, buildings, downloader.Warnings.ToArray()));
+
+                // An incomplete download is skipped by the importer, so it needs no faces.
+                PlateauOnlinePreparedFaces? faces = null;
+                if (downloader.Warnings.Count == 0)
+                {
+                    progress.Report(new JobProgress { Phase = "downloading", Percent = Math.Min(80, basePercent + spanPercent), Message = $"Merging building faces for {area.Label}…" });
+                    faces = PlateauOnlineFacePlanner.Prepare(buildings, ct);
+                }
+
+                downloads.Add(new AreaDownloadResult(area, buildings, downloader.Warnings.ToArray(), faces));
             }
 
             ct.ThrowIfCancellationRequested();
@@ -1344,7 +1353,8 @@ public sealed class PlateauOnlineImportHandler : IRpcHandler
                 downloads.Select(download => download.Buildings).ToList(),
                 mode,
                 ct,
-                downloads.Select(download => download.DownloadWarnings.Length == 0).ToList());
+                downloads.Select(download => download.DownloadWarnings.Length == 0).ToList(),
+                downloads.Select(download => download.Faces).ToList());
             return downloads.Zip(imported, (download, result) => new PlateauOnlineImportAreaResult
             {
                 AreaCode = download.Area.Code,
@@ -1393,8 +1403,10 @@ public sealed class PlateauOnlineImportHandler : IRpcHandler
         public AreaDownloadResult(
             PlateauAreaOption area,
             PlateauTilesetModel buildings,
-            IReadOnlyCollection<string> downloadWarnings)
+            IReadOnlyCollection<string> downloadWarnings,
+            PlateauOnlinePreparedFaces? faces)
         {
+            Faces = faces;
             Area = area ?? throw new ArgumentNullException(nameof(area));
             Buildings = buildings ?? throw new ArgumentNullException(nameof(buildings));
             DownloadWarnings = downloadWarnings?.ToArray() ?? Array.Empty<string>();
@@ -1405,5 +1417,7 @@ public sealed class PlateauOnlineImportHandler : IRpcHandler
         public PlateauTilesetModel Buildings { get; }
 
         public string[] DownloadWarnings { get; }
+
+        public PlateauOnlinePreparedFaces? Faces { get; }
     }
 }

@@ -78,7 +78,8 @@ public sealed class PlateauTilesImporter
     /// Imports every dataset as one undo step that rolls back as a whole if any dataset fails,
     /// while each dataset still commits its grid batches in separate transactions.
     /// <paramref name="sourceIsComplete"/> marks, per dataset, whether the download skipped nothing;
-    /// omitted means complete.
+    /// omitted means complete. <paramref name="preparedFaces"/> holds, per dataset, faces planned off
+    /// the Revit thread; a dataset or feature without them keeps its original triangles.
     /// </summary>
     public IReadOnlyList<PlateauTilesImporterResult> ImportAll(
         Document document,
@@ -86,13 +87,19 @@ public sealed class PlateauTilesImporter
         IReadOnlyList<PlateauTilesetModel> datasets,
         PlateauOnlineGeometryMode mode,
         CancellationToken cancellationToken = default,
-        IReadOnlyList<bool>? sourceIsComplete = null)
+        IReadOnlyList<bool>? sourceIsComplete = null,
+        IReadOnlyList<PlateauOnlinePreparedFaces?>? preparedFaces = null)
     {
         if (document is null) throw new ArgumentNullException(nameof(document));
         if (datasets is null) throw new ArgumentNullException(nameof(datasets));
         if (sourceIsComplete is not null && sourceIsComplete.Count != datasets.Count)
         {
             throw new ArgumentException("Provide one completeness flag per dataset.", nameof(sourceIsComplete));
+        }
+
+        if (preparedFaces is not null && preparedFaces.Count != datasets.Count)
+        {
+            throw new ArgumentException("Provide one set of prepared faces per dataset.", nameof(preparedFaces));
         }
 
         EnsureImportableDocument(document);
@@ -104,7 +111,7 @@ public sealed class PlateauTilesImporter
             for (int i = 0; i < datasets.Count; i++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                results.Add(Import(document, datasets[i], mode, cancellationToken, sourceIsComplete?[i] ?? true));
+                results.Add(Import(document, datasets[i], mode, cancellationToken, sourceIsComplete?[i] ?? true, preparedFaces?[i]));
             }
 
             cancellationToken.ThrowIfCancellationRequested();
@@ -135,7 +142,8 @@ public sealed class PlateauTilesImporter
         PlateauTilesetModel buildings,
         PlateauOnlineGeometryMode mode,
         CancellationToken cancellationToken,
-        bool sourceIsComplete = true)
+        bool sourceIsComplete = true,
+        PlateauOnlinePreparedFaces? preparedFaces = null)
     {
         if (document is null) throw new ArgumentNullException(nameof(document));
         if (buildings is null) throw new ArgumentNullException(nameof(buildings));
@@ -152,6 +160,12 @@ public sealed class PlateauTilesImporter
         }
 
         List<string> warnings = new List<string>();
+        if (preparedFaces is not null)
+        {
+            warnings.AddRange(preparedFaces.Warnings);
+        }
+
+        FaceStaging staging = new FaceStaging(document, preparedFaces);
         int importedCount = 0;
         int groupCount = 0;
 
@@ -207,7 +221,10 @@ public sealed class PlateauTilesImporter
                         buildingMaterialId,
                         existingGroupNames,
                         warnings,
-                        ledger);
+                        ledger,
+                        staging,
+                        cancellationToken);
+                    cancellationToken.ThrowIfCancellationRequested();
                     RequireCommitted(batchTx.Commit(), batchTx.GetName());
 
                     importedCount += batchImported;
@@ -219,8 +236,11 @@ public sealed class PlateauTilesImporter
                 {
                     swapTx.Start();
                     SupersedeReplacedImports(document, covered, ledger, warnings);
+                    cancellationToken.ThrowIfCancellationRequested();
                     RequireCommitted(swapTx.Commit(), swapTx.GetName());
                 }
+
+                staging.AddWarnings(warnings);
 
                 cancellationToken.ThrowIfCancellationRequested();
                 RequireCommitted(transactionGroup.Assimilate(), "Import PLATEAU Online");
@@ -256,13 +276,16 @@ public sealed class PlateauTilesImporter
                 activeBuildingMaterialId,
                 activeGroupNames,
                 warnings,
-                ledger);
+                ledger,
+                staging,
+                cancellationToken);
             importedCount += batchImported;
             groupCount += batchGroups;
         }
 
         cancellationToken.ThrowIfCancellationRequested();
         SupersedeReplacedImports(document, covered, ledger, warnings);
+        staging.AddWarnings(warnings);
         return new PlateauTilesImporterResult(importedCount, groupCount, warnings);
     }
 
@@ -297,16 +320,19 @@ public sealed class PlateauTilesImporter
         ElementId buildingMaterialId,
         ISet<string> existingGroupNames,
         ICollection<string> warnings,
-        PlateauReplacementLedger ledger)
+        PlateauReplacementLedger ledger,
+        FaceStaging staging,
+        CancellationToken cancellationToken)
     {
         List<ElementId> createdElements = new List<ElementId>(batch.Features.Count);
         int unstampedCount = 0;
         foreach (PlateauTilesetFeature feature in batch.Features)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             DirectShape? directShape = null;
             try
             {
-                IList<GeometryObject>? geometry = BuildTessellatedGeometry(feature, warnings, buildingMaterialId);
+                IList<GeometryObject>? geometry = staging.Build(feature, warnings, buildingMaterialId);
                 if (geometry is null || geometry.Count == 0) continue;
 
                 directShape = DirectShape.CreateElement(document, categoryId);
@@ -715,8 +741,13 @@ public sealed class PlateauTilesImporter
         return string.IsNullOrWhiteSpace(value) ? string.Empty : value!.Trim();
     }
 
-    private static IList<GeometryObject>? BuildTessellatedGeometry(PlateauTilesetFeature feature, ICollection<string> warnings, ElementId materialId)
+    private static IList<GeometryObject>? BuildTessellatedGeometry(
+        PlateauTilesetFeature feature,
+        ICollection<string> warnings,
+        ElementId materialId,
+        out TessellatedShapeBuilderOutcome outcome)
     {
+        outcome = TessellatedShapeBuilderOutcome.Nothing;
         if (feature.Triangles.Count == 0)
         {
             warnings.Add($"Skipped {feature.Id}: feature contained no triangles.");
@@ -746,7 +777,105 @@ public sealed class PlateauTilesImporter
         builder.Target = TessellatedShapeBuilderTarget.AnyGeometry;
         builder.Fallback = TessellatedShapeBuilderFallback.Mesh;
         builder.Build();
-        return builder.GetBuildResult().GetGeometricalObjects();
+        TessellatedShapeBuilderResult result = builder.GetBuildResult();
+        outcome = result.Outcome;
+        return result.GetGeometricalObjects();
+    }
+
+    /// <summary>
+    /// Stages a feature from its prepared faces only when Revit builds every face without an issue
+    /// and the result is no weaker than the original triangles; otherwise from those triangles.
+    /// </summary>
+    private sealed class FaceStaging
+    {
+        private readonly Document document;
+        private readonly PlateauOnlinePreparedFaces? prepared;
+        private ElementId? roofMaterialId;
+        private int keptTriangles;
+
+        public FaceStaging(Document document, PlateauOnlinePreparedFaces? prepared)
+        {
+            this.document = document;
+            this.prepared = prepared;
+        }
+
+        public IList<GeometryObject>? Build(PlateauTilesetFeature feature, ICollection<string> warnings, ElementId wallMaterialId)
+        {
+            if (prepared is null || !prepared.TryGet(feature, out PlateauOnlineFeatureFaces faces))
+            {
+                return BuildTessellatedGeometry(feature, warnings, wallMaterialId, out _);
+            }
+
+            IList<GeometryObject>? merged = BuildVerifiedFaces(faces, wallMaterialId, out TessellatedShapeBuilderOutcome outcome);
+            if (merged is not null && outcome == TessellatedShapeBuilderOutcome.Solid)
+            {
+                return merged;
+            }
+
+            IList<GeometryObject>? original = BuildTessellatedGeometry(feature, warnings, wallMaterialId, out TessellatedShapeBuilderOutcome originalOutcome);
+            if (merged is not null && originalOutcome != TessellatedShapeBuilderOutcome.Solid)
+            {
+                return merged;
+            }
+
+            keptTriangles++;
+            return original;
+        }
+
+        public void AddWarnings(ICollection<string> warnings)
+        {
+            if (keptTriangles > 0)
+            {
+                warnings.Add(string.Format(
+                    CultureInfo.InvariantCulture,
+                    "Kept the original triangles for {0} building(s) whose merged faces Revit did not build as completely.",
+                    keptTriangles));
+            }
+        }
+
+        private IList<GeometryObject>? BuildVerifiedFaces(
+            PlateauOnlineFeatureFaces faces,
+            ElementId wallMaterialId,
+            out TessellatedShapeBuilderOutcome outcome)
+        {
+            outcome = TessellatedShapeBuilderOutcome.Nothing;
+            try
+            {
+                TessellatedShapeBuilder builder = new TessellatedShapeBuilder();
+                builder.OpenConnectedFaceSet(false);
+                foreach (PlateauOnlineFace face in faces.Faces)
+                {
+                    List<IList<XYZ>> loops = new List<IList<XYZ>>(face.Loops.Count);
+                    foreach (IReadOnlyList<Core.Plateau.Tiles3D.Vector3d> loop in face.Loops)
+                    {
+                        loops.Add(loop.Select(ToFeet).ToList());
+                    }
+
+                    ElementId materialId = face.Kind == PlateauOnlineFaceKind.Roof
+                        ? roofMaterialId ??= PlateauOnlineRoofMaterial.FindOrCreate(document)
+                        : wallMaterialId;
+                    builder.AddFace(new TessellatedFace(loops, materialId));
+                }
+
+                builder.CloseConnectedFaceSet();
+                builder.Target = TessellatedShapeBuilderTarget.AnyGeometry;
+                builder.Fallback = TessellatedShapeBuilderFallback.Mesh;
+                builder.Build();
+                TessellatedShapeBuilderResult result = builder.GetBuildResult();
+                if (!result.AreObjectsAvailable || result.HasInvalidData) return null;
+                for (int i = 0; i < result.GetNumberOfFaceSets(); i++)
+                {
+                    if (result.GetIssuesForFaceSet(i).Count > 0) return null;
+                }
+
+                outcome = result.Outcome;
+                return result.GetGeometricalObjects();
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                return null;
+            }
+        }
     }
 
     private static ElementId ResolveCategoryId(Document document, ICollection<string> warnings)
