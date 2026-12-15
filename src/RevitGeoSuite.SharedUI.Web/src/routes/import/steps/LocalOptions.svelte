@@ -3,6 +3,8 @@
   import type { PlateauCkanArea, PlateauCkanResource } from '$lib/bridge/contracts.generated'
   import { t } from '$lib/i18n'
   import { Banner, Button, Card, Checkbox, Field, Input, Progress, ProgressCard, Select } from '$lib/kit'
+  import CkanMeshSelection from './CkanMeshSelection.svelte'
+  import type { CkanMeshController } from './ckanMeshController.svelte'
 
   interface Props {
     browseFolder: (...args: any[]) => any
@@ -20,6 +22,7 @@
     ckanDownloading: boolean
     ckanExistingResources: any
     ckanFilteredAreas: any
+    ckanMesh: CkanMeshController
     ckanNewSelectedCount: any
     ckanResources: PlateauCkanResource[]
     ckanResourcesLoading: boolean
@@ -43,14 +46,14 @@
     useCkanUrl: (...args: any[]) => any
   }
 
-  let { browseFolder, changeCkanYear, chooseCkanFolder, ckanAreas, ckanCatalogCancel, ckanCatalogLoading, ckanCatalogProgress, ckanConfirmVisible = $bindable(), ckanDestinationDisplay, ckanDownloadCancel, ckanDownloadFolder, ckanDownloadProgress, ckanDownloading, ckanExistingResources, ckanFilteredAreas, ckanNewSelectedCount, ckanResources, ckanResourcesLoading, ckanSearchText = $bindable(), ckanSelectedResourceIds, ckanSelectedSize, ckanSelectedYear, ckanUrlInput = $bindable(), clearCkanSelection, fmt, folderPath = $bindable(), formatBytes, loadCkanCatalog, resetCkanFolder, runCkanDownload, selectCkanArea, selectedCkanArea, startCkanDownload, startScan, toggleCkanResource, useCkanUrl }: Props = $props()
+  let { browseFolder, changeCkanYear, chooseCkanFolder, ckanAreas, ckanCatalogCancel, ckanCatalogLoading, ckanCatalogProgress, ckanConfirmVisible = $bindable(), ckanDestinationDisplay, ckanDownloadCancel, ckanDownloadFolder, ckanDownloadProgress, ckanDownloading, ckanExistingResources, ckanFilteredAreas, ckanMesh, ckanNewSelectedCount, ckanResources, ckanResourcesLoading, ckanSearchText = $bindable(), ckanSelectedResourceIds, ckanSelectedSize, ckanSelectedYear, ckanUrlInput = $bindable(), clearCkanSelection, fmt, folderPath = $bindable(), formatBytes, loadCkanCatalog, resetCkanFolder, runCkanDownload, selectCkanArea, selectedCkanArea, startCkanDownload, startScan, toggleCkanResource, useCkanUrl }: Props = $props()
 </script>
 
 <div class="flex flex-col gap-3">
   <!-- Download CityGML straight from geospatial.jp (CKAN). -->
   <Card title={$t('Import.Download.Title', 'Download from geospatial.jp')}>
     {#snippet actions()}
-      {#if selectedCkanArea && !ckanDownloading}
+      {#if selectedCkanArea && !ckanDownloading && !ckanMesh.downloading}
         <Button variant="ghost" size="sm" onclick={clearCkanSelection}>{$t('Import.Download.ChangeArea', 'Change')}</Button>
       {/if}
     {/snippet}
@@ -106,6 +109,7 @@
               id="ckan-year"
               value={ckanSelectedYear}
               onchange={(e) => changeCkanYear(e.currentTarget.value)}
+              disabled={ckanMesh.downloading}
               options={selectedCkanArea.years.map((y) => ({ value: y, label: y }))}
             />
           </Field>
@@ -123,6 +127,7 @@
               <Checkbox
                 checked={ckanSelectedResourceIds.has(r.id)}
                 onchange={() => toggleCkanResource(r.id)}
+                disabled={ckanMesh.downloading}
                 label={`${r.featureLabel}${r.lod ? ` · LOD${r.lod}` : ''} · ${formatBytes(r.sizeBytes)}`}
                 hint={r.fileName}
               />
@@ -133,9 +138,9 @@
             <div class="flex items-center justify-between gap-2">
               <span class="text-small font-medium text-muted-foreground">{$t('Import.Download.SaveTo', 'Save downloads to')}</span>
               <div class="flex shrink-0 gap-0.5">
-                <Button variant="ghost" size="sm" onclick={chooseCkanFolder} disabled={ckanDownloading}>{$t('Import.Download.ChangeFolder', 'Change…')}</Button>
+                <Button variant="ghost" size="sm" onclick={chooseCkanFolder} disabled={ckanDownloading || ckanMesh.downloading}>{$t('Import.Download.ChangeFolder', 'Change…')}</Button>
                 {#if ckanDownloadFolder}
-                  <Button variant="ghost" size="sm" onclick={resetCkanFolder} disabled={ckanDownloading}>{$t('Import.Download.UseDefault', 'Default')}</Button>
+                  <Button variant="ghost" size="sm" onclick={resetCkanFolder} disabled={ckanDownloading || ckanMesh.downloading}>{$t('Import.Download.UseDefault', 'Default')}</Button>
                 {/if}
               </div>
             </div>
@@ -167,10 +172,12 @@
               cancelLabel={$t('Common.Cancel', 'Cancel')}
             />
           {:else}
-            <Button variant="primary" class="w-full" icon="download" onclick={startCkanDownload} disabled={ckanSelectedResourceIds.size === 0}>
+            <Button variant="primary" class="w-full" icon="download" onclick={startCkanDownload} disabled={ckanSelectedResourceIds.size === 0 || ckanMesh.busy}>
               {fmt($t('Import.Download.DownloadButton', 'Download {0} selected · {1}'), ckanSelectedResourceIds.size, formatBytes(ckanSelectedSize))}
             </Button>
           {/if}
+
+          <CkanMeshSelection mesh={ckanMesh} {fmt} {formatBytes} />
         {/if}
       {/if}
     </div>

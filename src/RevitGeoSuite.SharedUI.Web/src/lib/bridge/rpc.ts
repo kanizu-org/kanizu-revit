@@ -66,7 +66,7 @@ const NO_TIMEOUT_METHODS = new Set<string>([
   'localization.setLanguage'
 ])
 
-function resolveTimeoutMs(method: string): number | null {
+function resolveTimeoutMs(method: string, payload: unknown): number | null {
   if (NO_TIMEOUT_METHODS.has(method)) {
     return null
   }
@@ -77,6 +77,8 @@ function resolveTimeoutMs(method: string): number | null {
     method.startsWith('unitFloors.') ||
     method.startsWith('verticalImport.') ||
     method.startsWith('shellImport.') ||
+    method === 'plateau.context.inspect' ||
+    (method === 'plateau.ckanDownloadCheck' && (payload as { inspectMeshes?: boolean } | null)?.inspectMeshes === true) ||
     method === 'gisStandard.inspect' ||
     method === 'gisStandard.templateReadiness' ||
     method === 'gisStandard.validateRfaFolder' ||
@@ -155,7 +157,7 @@ export function request<T = unknown>(method: string, payload?: unknown): Promise
       return
     }
 
-    const timeoutMs = resolveTimeoutMs(method)
+    const timeoutMs = resolveTimeoutMs(method, payload)
     const timer = timeoutMs !== null
       ? setTimeout(() => {
           const pending = pendingRequests.get(id)

@@ -279,6 +279,7 @@ public sealed class PlateauOnlineGridsHandler : IRpcHandler
             SortedDictionary<string, GridMergeEntry> mergedGrids = new SortedDictionary<string, GridMergeEntry>(StringComparer.Ordinal);
             List<string> resolvedAreaCodes = new List<string>(areaCodes.Length);
             List<string> resolvedAreaLabels = new List<string>(areaCodes.Length);
+            List<(string AreaCode, PlateauDatasetEntry Dataset)> areaDatasets = new List<(string AreaCode, PlateauDatasetEntry Dataset)>(areaCodes.Length);
             string primaryAreaCode = areaCodes[0];
             string primaryAreaLabel = string.Empty;
             string datasetLod = string.Empty;
@@ -308,20 +309,32 @@ public sealed class PlateauOnlineGridsHandler : IRpcHandler
                 if (bounds is null) continue;
 
                 MergeGridsForArea(mergedGrids, bounds, bldgEntry, area.Code, area.Label);
+                areaDatasets.Add((area.Code, bldgEntry));
             }
+
+            progress.Report(new JobProgress { Phase = "coverage", Percent = 75, Message = "Checking building tile coverage…" });
+            IReadOnlyDictionary<string, IReadOnlyDictionary<string, BuildingTileEvidence>> buildingTiles =
+                await ClassifyBuildingTilesAsync(httpClient, areaDatasets, mergedGrids, ct).ConfigureAwait(false);
 
             progress.Report(new JobProgress { Phase = "grids", Percent = 85, Message = "Building selectable grid overlay…" });
 
             PlateauOnlineGrid[] grids = mergedGrids
-                .Select(pair => new PlateauOnlineGrid
+                .Select(pair =>
                 {
-                    Id = pair.Key,
-                    Label = pair.Key,
-                    Lod = pair.Value.Lod,
-                    Texture = pair.Value.Texture,
-                    Geometry = BuildTileGeometry(pair.Value.Bounds),
-                    AreaCodes = pair.Value.AreaCodes.ToArray(),
-                    AreaLabels = pair.Value.AreaLabels.ToArray()
+                    BuildingTileAreaPartition tiles = PlateauBuildingTileCoverage.Partition(pair.Key, pair.Value.AreaCodes, buildingTiles);
+                    return new PlateauOnlineGrid
+                    {
+                        Id = pair.Key,
+                        Label = pair.Key,
+                        Lod = pair.Value.Lod,
+                        Texture = pair.Value.Texture,
+                        Geometry = BuildTileGeometry(pair.Value.Bounds),
+                        AreaCodes = pair.Value.AreaCodes.ToArray(),
+                        AreaLabels = pair.Value.AreaLabels.ToArray(),
+                        BuildingTileAreaCodes = tiles.Building,
+                        NoBuildingTileAreaCodes = tiles.NoBuilding,
+                        UnknownBuildingTileAreaCodes = tiles.Unknown
+                    };
                 })
                 .ToArray();
 
@@ -345,6 +358,34 @@ public sealed class PlateauOnlineGridsHandler : IRpcHandler
         });
 
         return Task.FromResult<object?>(new JobStarted { JobId = jobId });
+    }
+
+    /// <summary>
+    /// Classifies each area's candidate grids from the metadata of the same building dataset the solids import
+    /// downloads. Metadata only: no content tile is requested, and failures other than cancellation become unknown.
+    /// </summary>
+    private static Task<IReadOnlyDictionary<string, IReadOnlyDictionary<string, BuildingTileEvidence>>> ClassifyBuildingTilesAsync(
+        IPlateauHttpClient httpClient,
+        IEnumerable<(string AreaCode, PlateauDatasetEntry Dataset)> areaDatasets,
+        SortedDictionary<string, GridMergeEntry> mergedGrids,
+        CancellationToken ct)
+    {
+        List<PlateauBuildingTileCoverageRequest> requests = new List<PlateauBuildingTileCoverageRequest>();
+        foreach ((string areaCode, PlateauDatasetEntry dataset) in areaDatasets)
+        {
+            if (!Uri.TryCreate(dataset.PreferredUrl, UriKind.Absolute, out Uri? tilesetUrl))
+            {
+                continue;
+            }
+
+            string[] gridIds = mergedGrids
+                .Where(pair => pair.Value.AreaCodes.Contains(areaCode, StringComparer.Ordinal))
+                .Select(pair => pair.Key)
+                .ToArray();
+            requests.Add(new PlateauBuildingTileCoverageRequest(areaCode, tilesetUrl, gridIds));
+        }
+
+        return PlateauBuildingTileCoverage.ClassifyAreasAsync(httpClient, requests, ct);
     }
 
     private static string[] ParseAreaCodes(JObject? request)

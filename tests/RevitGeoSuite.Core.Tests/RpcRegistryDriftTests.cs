@@ -396,7 +396,7 @@ public sealed class RpcRegistryDriftTests
             ResourceUrls = new[] { "https://example.invalid/a.zip" },
         }, wireSettings));
         Assert.Equal(
-            new[] { "areaName", "code", "destinationFolder", "resourceUrls", "year" },
+            new[] { "areaName", "code", "destinationFolder", "inspectMeshes", "resourceUrls", "year" },
             ckanCheckJson.Properties().Select(p => p.Name).OrderBy(n => n, StringComparer.Ordinal).ToArray());
         Assert.Null(ckanCheckJson["force"]);
 

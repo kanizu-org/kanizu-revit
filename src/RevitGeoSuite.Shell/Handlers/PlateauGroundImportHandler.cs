@@ -8,6 +8,7 @@ using Autodesk.Revit.DB;
 using Newtonsoft.Json.Linq;
 using RevitGeoSuite.Core.Coordinates;
 using RevitGeoSuite.Core.Plateau.Dem;
+using RevitGeoSuite.Core.Plateau.Gsi;
 using RevitGeoSuite.Core.Plateau.Terrain;
 using RevitGeoSuite.Core.Plateau.Tiles3D;
 using RevitGeoSuite.PlateauImport;
@@ -28,6 +29,8 @@ namespace RevitGeoSuite.Shell.Handlers;
 /// (dem) surfaces. Orthometric, so no geoid offset.</item>
 /// <item><c>online</c> — fetches PLATEAU terrain from Cesium Ion (quantized-mesh) over a radius around
 /// the project and builds a <see cref="DemSampler"/> from it. Ellipsoidal, so a geoid offset applies.</item>
+/// <item><c>gsi</c> — loads GSI elevation tiles (国土地理院 標高タイル) over a radius around the project. They are already
+/// elevations, so no geoid offset, no ion token, and every requested ground point must have a GSI elevation.</item>
 /// </list>
 /// </summary>
 public sealed class PlateauGroundImportHandler : IRpcHandler
@@ -49,29 +52,38 @@ public sealed class PlateauGroundImportHandler : IRpcHandler
         List<string>? tileIds = jobj?.Value<JArray>("tileIds")?.Select(t => t.ToString()).ToList();
         string source = jobj?.Value<string>("source") ?? "local";
         bool isOnline = string.Equals(source, "online", StringComparison.OrdinalIgnoreCase);
-        double gridSpacingMeters = jobj?.Value<double?>("gridSpacingMeters") ?? PlateauGroundSurfaceBuilder.DefaultGridSpacingMeters;
-        double radiusMeters = jobj?.Value<double?>("radiusMeters") ?? 600d;
-        double? manualGeoidOffsetMeters = jobj?.Value<double?>("geoidOffsetMeters");
-        IGeoidModel onlineGeoidModel = manualGeoidOffsetMeters.HasValue
-            ? new ConstantGeoidModel(manualGeoidOffsetMeters.Value, "Manual")
-            : Egm2008GeoidModel.Instance;
-        string? requestedDocumentId = jobj?.Value<string>("documentId")?.Trim();
-        string ionToken = ResolveCesiumIonToken(jobj?.Value<string>("ionToken"));
-
-        if (!isOnline && !string.Equals(source, "local", StringComparison.OrdinalIgnoreCase))
+        bool isGsi = string.Equals(source, "gsi", StringComparison.OrdinalIgnoreCase);
+        if (!isOnline && !isGsi && !string.Equals(source, "local", StringComparison.OrdinalIgnoreCase))
         {
             throw new InvalidOperationException($"Unknown ground source '{source}'.");
         }
+
+        if (isGsi)
+        {
+            ValidateGsiRequest(jobj);
+        }
+
+        double gridSpacingMeters = jobj?.Value<double?>("gridSpacingMeters") ?? PlateauGroundSurfaceBuilder.DefaultGridSpacingMeters;
+        double radiusMeters = jobj?.Value<double?>("radiusMeters") ?? 600d;
+        double? manualGeoidOffsetMeters = isOnline ? jobj?.Value<double?>("geoidOffsetMeters") : null;
+        IGeoidModel? onlineGeoidModel = !isOnline
+            ? null
+            : manualGeoidOffsetMeters.HasValue
+                ? new ConstantGeoidModel(manualGeoidOffsetMeters.Value, "Manual")
+                : Egm2008GeoidModel.Instance;
+        string? requestedDocumentId = jobj?.Value<string>("documentId")?.Trim();
+        // Only the PLATEAU terrain source reads a token; GSI needs none.
+        string ionToken = isOnline ? ResolveCesiumIonToken(jobj?.Value<string>("ionToken")) : string.Empty;
         if (isOnline && string.IsNullOrWhiteSpace(ionToken))
         {
             throw new InvalidOperationException(
                 "A Cesium Ion access token is required for online PLATEAU terrain import. Enter your token in the import options or set KANIZU_CESIUM_ION_TOKEN.");
         }
-        if (!isOnline && string.IsNullOrWhiteSpace(path))
+        if (!isOnline && !isGsi && string.IsNullOrWhiteSpace(path))
         {
             throw new InvalidOperationException("Path is required.");
         }
-        if (!isOnline && (tileIds == null || tileIds.Count == 0))
+        if (!isOnline && !isGsi && (tileIds == null || tileIds.Count == 0))
         {
             throw new InvalidOperationException("At least one tile ID is required.");
         }
@@ -84,16 +96,7 @@ public sealed class PlateauGroundImportHandler : IRpcHandler
             progress.Report(new JobProgress { Phase = "preparing", Percent = 0, Message = "Resolving georeference…" });
             (PlateauImportReferenceContext? referenceContext, string capturedDocumentId, Document capturedDocument) =
                 await RevitContext.Instance.InvokeWithExpectedDocumentAsync(requestedDocumentId, "PLATEAU ground import", doc =>
-                {
-                    var geoStore = new GeoProjectInfoStorage();
-                    var moduleStateStore = new ModuleStateStorage();
-                    var reader = new ProjectLocationReader(geoStore, moduleStateStore: moduleStateStore);
-                    var currentState = reader.Read(doc);
-                    var handle = new RevitDocumentHandle(doc);
-                    var info = geoStore.Load(handle);
-                    var resolver = new PlateauImportReferenceResolver(transformer, new RevitPlateauImportLocalBasisProvider(doc));
-                    return (resolver.Resolve(currentState, info, PlateauImportReferenceSource.WorkingProjectBasePoint), DocumentIdentity.Create(doc), doc);
-                }).ConfigureAwait(false);
+                    (ResolveReference(doc, transformer), DocumentIdentity.Create(doc), doc)).ConfigureAwait(false);
 
             if (referenceContext is null)
             {
@@ -106,7 +109,27 @@ public sealed class PlateauGroundImportHandler : IRpcHandler
             // 2) Build a DEM sampler from the chosen source (off the Revit thread).
             var warnings = new List<string>();
             DemSampler? sampler;
-            if (isOnline)
+            GsiGround? gsiGround = null;
+            if (isGsi)
+            {
+                progress.Report(new JobProgress { Phase = "downloading", Percent = 15, Message = "Loading GSI elevation tiles…" });
+                var tileProgress = new Progress<string>(message =>
+                    progress.Report(new JobProgress { Phase = "downloading", Percent = 50, Message = message }));
+                var loader = new GsiDemLoader(GsiDemTileCache.CreateDefault(), new GsiDemHttpTransport());
+                gsiGround = await RunStageAsync("gsi-elevation", () => GsiGroundSampler.BuildAsync(
+                    loader,
+                    referenceContext.AnchorProjectedCoordinate,
+                    radiusMeters,
+                    gridSpacingMeters,
+                    transformer,
+                    referenceContext.ProjectCrs,
+                    PlateauGroundSurfaceBuilder.DefaultMaxPoints,
+                    tileProgress,
+                    ct)).ConfigureAwait(false);
+                sampler = gsiGround.Sampler;
+                warnings.AddRange(gsiGround.Warnings);
+            }
+            else if (isOnline)
             {
                 progress.Report(new JobProgress { Phase = "downloading", Percent = 15, Message = "Resolving PLATEAU terrain…" });
                 var transport = new CesiumTerrainHttpTransport();
@@ -163,11 +186,20 @@ public sealed class PlateauGroundImportHandler : IRpcHandler
 
             // 3) Grid-sample the ground into Revit-frame points.
             progress.Report(new JobProgress { Phase = "building", Percent = 75, Message = "Sampling ground grid…" });
-            // Cesium terrain is ellipsoidal and needs the geoid. Local PLATEAU DEM is already orthometric.
+            // Cesium terrain is ellipsoidal and needs the geoid. Local PLATEAU DEM and GSI tiles are already elevations.
             PlateauGroundSurfaceBuilder.GroundSurfaceResult ground = RunStage("ground-grid", () => isOnline
-                ? new PlateauGroundSurfaceBuilder().Build(sampler, referenceContext, gridSpacingMeters, onlineGeoidModel, transformer)
+                ? new PlateauGroundSurfaceBuilder().Build(sampler, referenceContext, gridSpacingMeters, onlineGeoidModel!, transformer)
                 : new PlateauGroundSurfaceBuilder().Build(sampler, referenceContext, gridSpacingMeters, geoidOffsetMeters: 0d));
             warnings.AddRange(ground.Warnings);
+            if (gsiGround is not null)
+            {
+                EnsureCompleteGsiGround(ground);
+                string? coarser = gsiGround.CoarserFallbackWarning();
+                if (coarser is not null)
+                {
+                    warnings.Add(coarser);
+                }
+            }
 
             if (ground.PointCount < 3)
             {
@@ -184,7 +216,15 @@ public sealed class PlateauGroundImportHandler : IRpcHandler
             PlateauTopographyImporter.TopographyImportResult result = await RevitContext.Instance.InvokeWithExpectedDocumentAsync(
                 capturedDocumentId,
                 "PLATEAU ground import",
-                doc => RunStage("topography", () => new PlateauTopographyImporter().Import(doc, ground.Points, sourceGaps, warnings, ct)),
+                doc => RunStage("topography", () =>
+                {
+                    if (isGsi)
+                    {
+                        EnsureSamePlacement(referenceContext, ResolveReference(doc, transformer));
+                    }
+
+                    return new PlateauTopographyImporter().Import(doc, ground.Points, sourceGaps, warnings, ct);
+                }),
                 capturedDocument).ConfigureAwait(false);
 
             progress.Report(new JobProgress { Phase = "completed", Percent = 100, Message = "Ground import complete" });
@@ -198,6 +238,10 @@ public sealed class PlateauGroundImportHandler : IRpcHandler
                         : "Created a toposolid from {0:N0} DEM points at {1:0.##} m spacing.",
                 result.PointCount,
                 ground.EffectiveSpacingMeters);
+            if (gsiGround is not null)
+            {
+                summary += " " + gsiGround.Describe();
+            }
 
             return (object?)new
             {
@@ -212,6 +256,65 @@ public sealed class PlateauGroundImportHandler : IRpcHandler
         });
 
         return Task.FromResult<object?>(new JobStarted { JobId = jobId });
+    }
+
+    /// <summary>
+    /// The <c>gsi</c> source takes only documentId, jobId, radiusMeters and gridSpacingMeters. A folder, grid,
+    /// token or geoid offset means the request was built for another source, so it is refused rather than ignored.
+    /// </summary>
+    internal static void ValidateGsiRequest(JObject? request)
+    {
+        foreach (string field in new[] { "path", "tileIds", "gridIds", "ionToken", "geoidOffsetMeters" })
+        {
+            JToken? value = request?[field];
+            if (value is not null && value.Type != JTokenType.Null)
+            {
+                throw new InvalidOperationException(
+                    $"GSI elevation tiles don't use '{field}'. Their heights are already elevations and need no folder, grid, token or geoid offset.");
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(request?.Value<string>("documentId")))
+        {
+            throw new InvalidOperationException("A GSI ground import must name the project it is for. Reopen the import page and try again.");
+        }
+    }
+
+    /// <summary>Refuses a GSI ground whose grid did not land entirely inside the GSI elevation it was built from.</summary>
+    internal static void EnsureCompleteGsiGround(PlateauGroundSurfaceBuilder.GroundSurfaceResult ground)
+    {
+        if (ground.SkippedSampleCount > 0)
+        {
+            throw new GsiDemException(
+                GsiDemFailure.NoCoverage,
+                string.Format(
+                    CultureInfo.InvariantCulture,
+                    "{0:N0} ground points fell outside the GSI elevation that was loaded. The ground was not changed.",
+                    ground.SkippedSampleCount));
+        }
+    }
+
+    /// <summary>Refuses to commit ground built for a placement the project no longer has.</summary>
+    internal static void EnsureSamePlacement(PlateauImportReferenceContext built, PlateauImportReferenceContext? current)
+    {
+        string? change = PlateauGroundPlacement.Change(built, current);
+        if (change is not null)
+        {
+            throw new PlateauGroundRefusedException(
+                $"The ground was not imported because {change} while GSI elevation was loading. The model is unchanged. Import the ground again.");
+        }
+    }
+
+    private static PlateauImportReferenceContext? ResolveReference(Document doc, CoordinateTransformer transformer)
+    {
+        var geoStore = new GeoProjectInfoStorage();
+        var moduleStateStore = new ModuleStateStorage();
+        var reader = new ProjectLocationReader(geoStore, moduleStateStore: moduleStateStore);
+        var currentState = reader.Read(doc);
+        var handle = new RevitDocumentHandle(doc);
+        var info = geoStore.Load(handle);
+        var resolver = new PlateauImportReferenceResolver(transformer, new RevitPlateauImportLocalBasisProvider(doc));
+        return resolver.Resolve(currentState, info, PlateauImportReferenceSource.WorkingProjectBasePoint);
     }
 
     internal static PlateauFolderScanResult ScanLocalGroundFolder(
@@ -261,6 +364,10 @@ public sealed class PlateauGroundImportHandler : IRpcHandler
             // Already a complete, user-facing reason, and the model is unchanged.
             throw;
         }
+        catch (GsiDemException)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
             throw new InvalidOperationException($"[{stage}] {ex.GetType().Name}: {ex.Message} @ {FirstAppFrame(ex)}", ex);
@@ -275,6 +382,11 @@ public sealed class PlateauGroundImportHandler : IRpcHandler
         }
         catch (OperationCanceledException)
         {
+            throw;
+        }
+        catch (GsiDemException)
+        {
+            // Already a complete, user-facing reason, and nothing was changed.
             throw;
         }
         catch (Exception ex)

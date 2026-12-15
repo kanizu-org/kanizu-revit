@@ -30,6 +30,7 @@ const JOBS = [
 const WRITES = /(^|\.)(run|apply\w*|keep|setup|prepare\w*|confirm\w*|start|cancel|save\w*|write\w*|export|import|send|publish|delete\w*|remove\w*|create\w*|set\w*)$/
 
 describe('App', () => {
+  let App: typeof import('../App.svelte').default
   let web: WebView
   let cleanup: (() => void) | undefined
   let flush: () => Promise<void>
@@ -65,7 +66,6 @@ describe('App', () => {
   async function open(hash: string) {
     window.location.hash = hash
     const { flushSync, mount, unmount } = await import('svelte')
-    const { default: App } = await import('../App.svelte')
     flush = async () => {
       await Promise.resolve()
       await new Promise((resolve) => setTimeout(resolve, 0))
@@ -106,9 +106,10 @@ describe('App', () => {
       /^(Check model|モデルをチェック)$/.test(button.textContent?.trim() ?? '')
     )
 
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.resetModules()
     web = installWebView()
+    App = (await import('../App.svelte')).default
     project = activeProject()
     language = 'english'
   })

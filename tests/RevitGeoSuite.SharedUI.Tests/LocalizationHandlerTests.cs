@@ -7,6 +7,7 @@ using Xunit;
 
 namespace RevitGeoSuite.SharedUI.Tests;
 
+[Collection("UiLocalizer")]
 public class LocalizationHandlerTests
 {
     [Fact]

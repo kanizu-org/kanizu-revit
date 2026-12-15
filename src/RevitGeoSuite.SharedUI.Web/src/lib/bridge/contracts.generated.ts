@@ -1065,19 +1065,24 @@ export interface PlateauCkanDownloadCheckRequest {
   areaName?: string | null
   code: string
   destinationFolder?: string | null
+  inspectMeshes?: boolean | null
   resourceUrls: string[]
   year?: string | null
 }
 
 export interface PlateauCkanDownloadCheckResponse {
+  archiveStamp?: string | null
   existingUrls: string[]
+  meshes?: PlateauCkanMeshCoverage[] | null
 }
 
 export interface PlateauCkanDownloadRequest {
+  archiveStamp?: string | null
   areaName?: string | null
   code: string
   destinationFolder?: string | null
   force?: boolean | null
+  meshIds?: string[] | null
   resourceUrls: string[]
   year?: string | null
 }
@@ -1086,6 +1091,13 @@ export interface PlateauCkanDownloadResponse {
   filesExtracted: number
   folderPath: string
   warnings: string[]
+}
+
+export interface PlateauCkanMeshCoverage {
+  compressedBytes: number
+  fileCount: number
+  meshId: string
+  themes: string[]
 }
 
 export interface PlateauCkanResource {
@@ -1253,11 +1265,14 @@ export interface PlateauOnlineCatalogResponse {
 export interface PlateauOnlineGrid {
   areaCodes: string[]
   areaLabels: string[]
+  buildingTileAreaCodes?: string[] | null
   geometry?: unknown | null
   id: string
   label: string
   lod: string
+  noBuildingTileAreaCodes?: string[] | null
   texture?: boolean | null
+  unknownBuildingTileAreaCodes?: string[] | null
 }
 
 export interface PlateauOnlineGridsRequest {

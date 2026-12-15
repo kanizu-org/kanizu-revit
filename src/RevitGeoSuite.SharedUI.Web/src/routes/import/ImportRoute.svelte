@@ -4,6 +4,7 @@
   import { onDestroy, onMount, tick, untrack } from 'svelte'
   import { t } from '$lib/i18n'
   import LeafletMap from '$lib/ui/LeafletMap.svelte'
+  import { readBuildingTileEvidence } from '$lib/plateau/buildingTiles'
   import { DEFAULT_RADIUS_METERS, selectCellsWithinRadius, type RadiusMeters } from '$lib/plateau/radius'
   import { buildLocalImportRequest, readSelectionContext, type FeatureType, type SelectionContext, type SolidGeometry } from '$lib/plateau/selection'
   import { Banner, Button, Progress } from '$lib/kit'
@@ -38,6 +39,8 @@
   import SourceChooser from './steps/SourceChooser.svelte'
   import TileSelectionOverlay from './steps/TileSelectionOverlay.svelte'
   import LocalOptions from './steps/LocalOptions.svelte'
+  import { singleZipResource } from './steps/ckanMeshes'
+  import { createCkanMeshController } from './steps/ckanMeshController.svelte'
   import OsmOptions from './steps/OsmOptions.svelte'
   import OnlineOptions from './steps/OnlineOptions.svelte'
   import ScanStep from './steps/ScanStep.svelte'
@@ -73,6 +76,9 @@
   const DEFAULT_GROUND_RADIUS_METERS = 600
   let groundRadiusMeters = $state(DEFAULT_GROUND_RADIUS_METERS)
   let groundGeoidOffsetMeters = $state<number | null>(null)
+  // Online terrain comes from PLATEAU terrain on Cesium ion unless the user picks the GSI elevation
+  // tiles, which need no ion account. Only the user changes it; a failed request never does.
+  let groundTerrainSource = $state<'plateau' | 'gsi'>('plateau')
   let onlineBasemapCategories = $state<Set<OnlineBasemapCategory>>(new Set(['buildings', 'roads', 'landuse']))
   let importing = $state(false)
   let importProgress = $state<any>(null)
@@ -108,6 +114,24 @@
   // Re-download confirmation: shown only when ≥1 selected resource already exists on disk.
   let ckanConfirmVisible = $state(false)
   let ckanExistingUrls = $state<Set<string>>(new Set())
+  // True while the whole-file download asks what is already on disk.
+  let ckanWholeChecking = $state(false)
+  // Grid coverage of the one ticked ZIP and a partial download of some of its grids.
+  const ckanMesh = createCkanMeshController({
+    context: () => selectedCkanArea && {
+      code: selectedCkanArea.code,
+      year: ckanSelectedYear,
+      areaName: selectedCkanArea.englishName ?? '',
+      destinationFolder: ckanDownloadFolder,
+      resource: singleZipResource(ckanResources, ckanSelectedResourceIds)
+    },
+    blocked: () => ckanDownloading || ckanResourcesLoading || ckanWholeChecking || ckanConfirmVisible,
+    // The same scan → select → import path as a whole download, on the partial package's own folder.
+    onDownloaded: async (path) => {
+      folderPath = path
+      await startScan()
+    }
+  })
 
   // OSM Buildings import state.
   let osmIonToken = $state<string>(localStorage.getItem('import.osm.ionToken') ?? '')
@@ -152,7 +176,7 @@
   const submission = $derived({
     step, source, folderPath, tiles, selectedTiles, geometryMode, uncheckedFeatureTypes,
     selectionContext, solidGeometry, groundRadiusMeters, groundSpacingMeters,
-    groundGeoidOffsetMeters, osmIonToken, selectedOnlineAreaCodes, onlineBasemapCategories
+    groundGeoidOffsetMeters, groundTerrainSource, osmIonToken, selectedOnlineAreaCodes, onlineBasemapCategories
   })
 
   let mapRef = $state<LeafletMap | null>(null)
@@ -190,10 +214,11 @@
     activeDocumentTitle = documentId ? title : ''
     if (documentKnown && documentId === activeDocumentId) return
     activeDocumentId = documentId
-    // The terrain radius and a manual geoid offset were entered for the previous site. They go for
-    // every other project, for none, and for a first project a failed read left unidentified.
+    // The inspection and terrain settings belong to the project that supplied them.
+    ckanMesh.clear()
     groundRadiusMeters = DEFAULT_GROUND_RADIUS_METERS
     groundGeoidOffsetMeters = null
+    groundTerrainSource = 'plateau'
     // A failed initial read can leave choices with no confirmed project.
     // Obtain fresh choices once the project is known, even on the first event.
     const initializing = !documentKnown && step !== 'select' && step !== 'import' && !onlineGridLoading
@@ -229,6 +254,9 @@
         : $t('Import.Selection.ProjectChanged', 'The active project changed, so the selection was cleared. Check the project, then select again.')
     }
     selectedTiles = new Set()
+    // The building tile evidence was read for the previous project's grids. Until they are loaded
+    // again every grid is unknown, which blocks nothing.
+    if (source === 'online') tiles = tiles.map(({ buildingTiles, ...tile }) => tile)
     loadTilesOnMap()
   }
 
@@ -535,7 +563,17 @@
     importProgress = null
     step = 'import'
 
-    const payload = source === 'online'
+    // GSI heights are already elevations and need no ion account, so that request carries the extent
+    // and the project only: no folder, grids, ion token or geoid offset.
+    const gsi = source === 'online' && groundTerrainSource === 'gsi'
+    const payload = gsi
+      ? {
+          source: 'gsi',
+          radiusMeters: groundRadiusMeters,
+          gridSpacingMeters: groundSpacingMeters,
+          documentId
+        }
+      : source === 'online'
       ? {
           source: 'online',
           radiusMeters: groundRadiusMeters,
@@ -554,7 +592,7 @@
           documentId
         }
 
-    if (source === 'online' && osmIonToken.trim()) {
+    if (source === 'online' && !gsi && osmIonToken.trim()) {
       localStorage.setItem('import.osm.ionToken', osmIonToken.trim())
     }
 
@@ -675,7 +713,8 @@
         texture: grid.texture ?? result.datasetTexture,
         geometry: grid.geometry,
         areaCodes: grid.areaCodes || [],
-        areaLabels: grid.areaLabels || []
+        areaLabels: grid.areaLabels || [],
+        buildingTiles: readBuildingTileEvidence(grid)
       }))
       selectedOnlineAreaCodes = new Set(result.areaCodes?.length ? result.areaCodes : distinctAreaCodes)
       onlineGridLoading = false
@@ -860,6 +899,7 @@
   })
 
   async function selectCkanArea(area: PlateauCkanArea) {
+    ckanMesh.clear()
     selectedCkanArea = area
     ckanSelectedYear = area.latestYear
     ckanResources = []
@@ -868,6 +908,7 @@
   }
 
   async function loadCkanResources() {
+    ckanMesh.clear()
     if (!selectedCkanArea) return
     const slug = selectedCkanArea.slugByYear[ckanSelectedYear]
     if (!slug) return
@@ -883,6 +924,8 @@
       ckanResources = []
     } finally {
       ckanResourcesLoading = false
+      // The list an inspection was made against may just have been replaced.
+      ckanMesh.clear()
     }
   }
 
@@ -899,6 +942,7 @@
     else next.add(id)
     ckanSelectedResourceIds = next
     ckanConfirmVisible = false
+    ckanMesh.clear()
   }
 
   let ckanSelectedSize = $derived(
@@ -952,6 +996,7 @@
   }
 
   function clearCkanSelection() {
+    ckanMesh.clear()
     selectedCkanArea = null
     ckanResources = []
     ckanSelectedResourceIds = new Set()
@@ -969,6 +1014,7 @@
         ckanDownloadFolder = result.path
         localStorage.setItem('import.ckanDownloadFolder', result.path)
         ckanConfirmVisible = false
+        ckanMesh.clear()
       }
     } catch (err: any) {
       error = err.message || $t('Import.Error.FolderDialog', 'Failed to open folder dialog')
@@ -979,6 +1025,7 @@
     ckanDownloadFolder = ''
     localStorage.removeItem('import.ckanDownloadFolder')
     ckanConfirmVisible = false
+    ckanMesh.clear()
   }
 
   // The package subfolder the download creates, e.g. "13107-2025 (Sumida-ku)".
@@ -1012,6 +1059,7 @@
     const urls = ckanResources.filter(r => ckanSelectedResourceIds.has(r.id)).map(r => r.url)
 
     // Warn only if one or more selected resources already exist in the target folder.
+    ckanWholeChecking = true
     try {
       const check = await request<PlateauCkanDownloadCheckResponse>('plateau.ckanDownloadCheck', {
         code: selectedCkanArea.code,
@@ -1027,6 +1075,8 @@
       }
     } catch {
       // If the check fails, don't block — fall through to a normal download.
+    } finally {
+      ckanWholeChecking = false
     }
 
     await runCkanDownload(false)
@@ -1415,6 +1465,7 @@
           {ckanDownloading}
           {ckanExistingResources}
           {ckanFilteredAreas}
+          {ckanMesh}
           {ckanNewSelectedCount}
           {ckanResources}
           {ckanResourcesLoading}
@@ -1502,6 +1553,7 @@
       bind:groundGeoidOffsetMeters
       bind:groundRadiusMeters
       bind:groundSpacingMeters
+      bind:groundTerrainSource
       bind:ionToken={osmIonToken}
       {onlineBasemapCategories}
       {onlineBasemapCategoryOptions}

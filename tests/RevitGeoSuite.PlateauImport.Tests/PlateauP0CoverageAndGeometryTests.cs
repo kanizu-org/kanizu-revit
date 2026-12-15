@@ -992,7 +992,7 @@ public sealed class PlateauP0CoverageAndGeometryTests
         };
     }
 
-    private static PlateauImportReferenceContext BuildIdentityReferenceContext()
+    internal static PlateauImportReferenceContext BuildIdentityReferenceContext()
     {
         return new PlateauImportReferenceContext
         {
@@ -1005,7 +1005,7 @@ public sealed class PlateauP0CoverageAndGeometryTests
         };
     }
 
-    private static void WriteSimpleFeatureGml(
+    internal static void WriteSimpleFeatureGml(
         string path,
         string theme,
         string featureId,
@@ -1054,7 +1054,7 @@ public sealed class PlateauP0CoverageAndGeometryTests
         File.WriteAllText(path, xml);
     }
 
-    private static void WriteDemGmlInTile(string path, string tileId, double elevationMeters, bool withBrokenTriangle = false, bool onlyBrokenTriangle = false)
+    internal static void WriteDemGmlInTile(string path, string tileId, double elevationMeters, bool withBrokenTriangle = false, bool onlyBrokenTriangle = false)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         ProjectedCoordinate c = GetTileCenterProjected(tileId);
@@ -1130,14 +1130,14 @@ public sealed class PlateauP0CoverageAndGeometryTests
             z);
     }
 
-    private static string CreateTempDirectory(string prefix)
+    internal static string CreateTempDirectory(string prefix)
     {
         string path = Path.Combine(Path.GetTempPath(), "RevitGeoSuite_" + prefix + "_" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(path);
         return path;
     }
 
-    private static void DeleteTempDirectory(string path)
+    internal static void DeleteTempDirectory(string path)
     {
         if (Directory.Exists(path))
         {
