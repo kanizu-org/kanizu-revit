@@ -1,8 +1,6 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
-using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Autodesk.Revit.DB;
@@ -174,6 +172,7 @@ public sealed class ExportWorkflowCoordinator
             cancellationToken: cancellationToken);
         session.OutputFormat = request.OutputFormat;
         session.OutputNamePrefix = request.OutputNamePrefix;
+        session.StageVerticalCirculationForPackage = request.StageVerticalCirculationForPackage;
 
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -299,6 +298,7 @@ public sealed class ExportWorkflowCoordinator
 
         session.OutputFormat = effectiveRequest.OutputFormat;
         session.OutputNamePrefix = effectiveRequest.OutputNamePrefix;
+        session.StageVerticalCirculationForPackage = effectiveRequest.StageVerticalCirculationForPackage;
 
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -417,124 +417,39 @@ public sealed class ExportWorkflowCoordinator
         ExportCommitPoint commit)
     {
         FloorGeoPackageExporter exporter = new(_document);
-        FloorGeoPackageExportResult result;
-        Stopwatch stopwatch = Stopwatch.StartNew();
-        Stopwatch phaseStopwatch = Stopwatch.StartNew();
-        result = exporter.WritePreparedExport(
-            session,
-            progressCallback: progressCallback,
-            cancellationToken: cancellationToken,
-            onOutputWritten: onOutputWritten);
-
-        phaseStopwatch.Stop();
-        result.AddPhaseTiming("Artifact writing", phaseStopwatch.Elapsed);
-
-        stopwatch.Stop();
-        cancellationToken.ThrowIfCancellationRequested();
-
         ExportDiagnosticsReportBuilder diagnosticsBuilder = new();
-        ExportDiagnosticsReport diagnosticsReport = diagnosticsBuilder.Build(
-            session,
-            validationResult,
-            result,
-            DateTimeOffset.UtcNow,
-            stopwatch.Elapsed);
-
-        if (request.GenerateDiagnosticsReport)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            try
-            {
-                phaseStopwatch.Restart();
-                ExportDiagnosticsWriter diagnosticsWriter = new();
-                string diagnosticsPath = diagnosticsWriter.WriteJson(request.OutputDirectory, diagnosticsReport);
-                phaseStopwatch.Stop();
-                result.AddPhaseTiming("Diagnostics report", phaseStopwatch.Elapsed);
-                result.SetDiagnosticsReportPath(diagnosticsPath);
-                onOutputWritten?.Invoke(request.OutputDirectory);
-            }
-            catch (Exception diagnosticsException)
-            {
-                result.AddWarnings(
-                    new[]
-                    {
-                        $"Diagnostics report could not be written: {diagnosticsException.Message}",
-                    });
-            }
-        }
-
-        cancellationToken.ThrowIfCancellationRequested();
         ExportPackageService packageService = new();
-        phaseStopwatch.Restart();
-        ExportPackageResult packageResult = packageService.BuildPackage(
-            session,
-            diagnosticsReport,
-            result,
-            cancellationToken,
-            onOutputWritten);
-        phaseStopwatch.Stop();
-        result.AddPhaseTiming("Package build", phaseStopwatch.Elapsed);
-        result.SetPackagePaths(packageResult.PackageDirectory, packageResult.ManifestPath);
-        result.SetQgisProjectPath(packageResult.QgisProjectPath);
-        result.SetQgisArtifactPaths(packageResult.QgisArtifactPaths);
-        result.SetPackageValidationResult(packageResult.ValidationResult);
-
-        cancellationToken.ThrowIfCancellationRequested();
-        phaseStopwatch.Restart();
         ExportBaselineStore baselineStore = new();
-        ExportBaselineLoadResult baseline = baselineStore.Load(session.BaselineKey);
-        result.AddWarnings(baseline.Warnings);
-        ChangeSummaryService changeSummaryService = new();
-        result.SetChangeSummary(changeSummaryService.Compare(
-            baseline.Snapshot,
-            baseline.Report,
-            diagnosticsReport,
-            baseline.Manifest,
-            packageResult.Manifest,
-            result.ExecutionSummary?.ChangedViewCount ?? session.Prepared.Views.Count,
-            result.ExecutionSummary?.ReusedViewCount ?? 0,
-            result.ArtifactResults.Count(artifact => artifact.Disposition == ArtifactDisposition.Written),
-            result.ArtifactResults.Count(artifact => artifact.Disposition == ArtifactDisposition.ReusedFromBaseline),
-            result.ExecutionSummary?.MissingBaselineArtifactCount ?? 0,
-            result.ExecutionSummary?.FullRewriteReason));
 
-        ExportBaselineCommit.Run(
-            baselineStore,
-            session.BaselineKey,
-            diagnosticsReport,
-            packageResult.Manifest,
-            packageResult.ValidationResult,
-            result,
-            persistBaseline,
-            commit,
-            cancellationToken);
-
-        phaseStopwatch.Stop();
-        result.AddPhaseTiming("Baseline update", phaseStopwatch.Elapsed);
-
-        if (request.GenerateDiagnosticsReport && !string.IsNullOrWhiteSpace(result.DiagnosticsReportPath))
-        {
-            diagnosticsReport.PhaseTimings = result.PhaseTimings.ToList();
-            diagnosticsReport.PackageValidationResult = result.PackageValidationResult;
-            try
-            {
-                File.WriteAllText(result.DiagnosticsReportPath, Newtonsoft.Json.JsonConvert.SerializeObject(diagnosticsReport, Newtonsoft.Json.Formatting.Indented));
-                if (!string.IsNullOrWhiteSpace(result.PackageDirectoryPath))
-                {
-                    string packagedDiagnosticsPath = Path.Combine(result.PackageDirectoryPath, Path.GetFileName(result.DiagnosticsReportPath));
-                    if (File.Exists(packagedDiagnosticsPath))
-                    {
-                        File.Copy(result.DiagnosticsReportPath, packagedDiagnosticsPath, overwrite: true);
-                    }
-                }
-            }
-            catch (Exception diagnosticsException)
-            {
-                result.AddWarning($"Diagnostics report timing details could not be refreshed: {diagnosticsException.Message}");
-            }
-        }
-
-        return result;
+        return StandaloneExportCompletion.Run(
+            writePreparedExport: ct => exporter.WritePreparedExport(
+                session,
+                progressCallback: progressCallback,
+                cancellationToken: ct,
+                onOutputWritten: onOutputWritten,
+                deferStandaloneVerticalCirculationPublication: true),
+            buildDiagnosticsReport: (result, duration) => diagnosticsBuilder.Build(
+                session,
+                validationResult,
+                result,
+                DateTimeOffset.UtcNow,
+                duration),
+            buildPackage: (diagnosticsReport, result, ct) => packageService.BuildPackage(
+                session,
+                diagnosticsReport,
+                result,
+                ct,
+                onOutputWritten),
+            packageService: packageService,
+            baselineStore: baselineStore,
+            outputDirectory: request.OutputDirectory,
+            baselineKey: session.BaselineKey,
+            fallbackViewCount: session.Prepared.Views.Count,
+            generateDiagnosticsReport: request.GenerateDiagnosticsReport,
+            persistBaseline: persistBaseline,
+            commit: commit,
+            onOutputWritten: onOutputWritten,
+            cancellationToken: cancellationToken);
     }
 
     private static string BuildBaselineKey(string projectKey, string? profileName)

@@ -791,12 +791,7 @@ public sealed class FloorExportDataPreparer
                 !handoverEscalatorsByKey.ContainsKey(kvp.Value))
             {
                 handoverEscalatorsByKey.Remove(kvp.Key);
-                handoverEscalatorsByKey[kvp.Value] = new VerticalHandoverEscalatorInput(
-                    groupKey: kvp.Value,
-                    envelope: escalator.Envelope,
-                    baseLevelLabel: escalator.BaseLevelLabel,
-                    upperLevelLabel: escalator.UpperLevelLabel,
-                    familyName: escalator.FamilyName);
+                handoverEscalatorsByKey[kvp.Value] = escalator.WithGroupKey(kvp.Value);
             }
         }
 
@@ -1640,7 +1635,8 @@ public sealed class FloorExportDataPreparer
                 feature,
                 visibilityWithEnvelope,
                 out VerticalCirculationExportAttributes? exportAttributes);
-            VerticalCirculationVisibilityResult stored = visibilityWithEnvelope.WithExportFeature(attributedFeature, exportAttributes);
+            VerticalCirculationVisibilityResult stored = visibilityWithEnvelope.WithExportFeature(
+                attributedFeature, exportAttributes, ReadUpperBridgeFeet(familyUnit, warnings));
             results[familyUnit.Id.Value] = stored;
 
             if (floorProjection != null && envelope != null)
@@ -2525,6 +2521,39 @@ public sealed class FloorExportDataPreparer
             stairsTypeName: stairsType);
     }
 
+    // Forward placement stores UpperBridgeLength on the type. Read the actual family
+    // (including linked instances) and keep the value out of the GIS attribute table.
+    private static double? ReadUpperBridgeFeet(FamilyInstance instance, ICollection<string> warnings)
+    {
+        const string name = "UpperBridgeLength";
+        try
+        {
+            var parameters = instance.Symbol?.GetParameters(name);
+            if (parameters == null || parameters.Count == 0)
+            {
+                return null;
+            }
+
+            if (parameters.Count == 1 && parameters[0].HasValue &&
+                parameters[0].StorageType == StorageType.Double &&
+                parameters[0].Definition.GetDataType().Equals(SpecTypeId.Length))
+            {
+                double length = parameters[0].AsDouble();
+                if (length >= 0d && !double.IsInfinity(length))
+                {
+                    return length;
+                }
+            }
+        }
+        catch (Autodesk.Revit.Exceptions.InvalidOperationException)
+        {
+            // The family type is unavailable in this document.
+        }
+
+        warnings.Add($"Escalator {instance.Id.Value}: could not verify {name}. Its bridge length was omitted from the handover.");
+        return null;
+    }
+
     private static void TryRegisterHandoverEscalator(
         IDictionary<string, VerticalHandoverEscalatorInput> target,
         ExportPolygon feature,
@@ -2536,7 +2565,48 @@ public sealed class FloorExportDataPreparer
             return;
         }
 
-        string? groupKey = visibility.ExportAttributes?.GroupId;
+        List<(string LevelId, string Name, double ElevationMeters)> levelRefs = new(referenceLevels.Count);
+        for (int i = 0; i < referenceLevels.Count; i++)
+        {
+            Level level = referenceLevels[i];
+            if (level == null)
+            {
+                continue;
+            }
+
+            levelRefs.Add((
+                RevitMeshStairCollector.FormatLevelId(level.Id.Value),
+                level.Name ?? string.Empty,
+                level.ProjectElevation * FeetToMeters));
+        }
+
+        VerticalHandoverEscalatorInput? input = BuildHandoverEscalatorInput(
+            feature,
+            visibility.EscalatorEnvelope,
+            visibility.ExportAttributes,
+            levelRefs,
+            visibility.UpperBridgeFeet);
+        if (input == null || target.ContainsKey(input.GroupKey))
+        {
+            return;
+        }
+
+        target[input.GroupKey] = input;
+    }
+
+    internal static VerticalHandoverEscalatorInput? BuildHandoverEscalatorInput(
+        ExportPolygon feature,
+        EscalatorEnvelopeResult? envelope,
+        VerticalCirculationExportAttributes? exportAttributes,
+        IReadOnlyList<(string LevelId, string Name, double ElevationMeters)> referenceLevels,
+        double? upperBridgeFeet = null)
+    {
+        if (feature == null || envelope == null || !envelope.Success)
+        {
+            return null;
+        }
+
+        string? groupKey = exportAttributes?.GroupId;
         if (string.IsNullOrWhiteSpace(groupKey) && feature.Attributes.TryGetValue(RevitKey.AttributeName, out object? rawKey))
         {
             groupKey = rawKey?.ToString();
@@ -2544,32 +2614,179 @@ public sealed class FloorExportDataPreparer
 
         if (string.IsNullOrWhiteSpace(groupKey))
         {
-            groupKey = visibility.EscalatorEnvelope.ElementKey;
+            groupKey = envelope.ElementKey;
         }
 
-        if (target.ContainsKey(groupKey!))
+        if (string.IsNullOrWhiteSpace(groupKey))
         {
-            return;
+            return null;
         }
 
-        string baseLabel = ResolveLevelLabelByElevation(
+        (string baseLabel, double? baseLevelElevationMeters) = ResolveHandoverLevel(
             referenceLevels,
-            visibility.EscalatorEnvelope.BaseElevationMeters,
-            visibility.EscalatorEnvelope.BaseLevelId ?? "L0");
-        string upperLabel = ResolveLevelLabelByElevation(
-            referenceLevels,
-            visibility.EscalatorEnvelope.TopElevationMeters,
-            visibility.EscalatorEnvelope.TopLevelId ?? baseLabel);
-        string? familyName = feature.Attributes.TryGetValue("source_label", out object? rawFamily)
+            envelope.BaseLevelId,
+            envelope.BaseElevationMeters,
+            envelope.BaseSnapStatus,
+            fallbackLabel: string.IsNullOrWhiteSpace(envelope.BaseLevelId) ? "L0" : envelope.BaseLevelId!.Trim(),
+            allowEmptyWhenUnresolved: false);
+
+        string upperLabel;
+        if (envelope.IsFlatMovingWalkway)
+        {
+            upperLabel = string.Empty;
+        }
+        else
+        {
+            (upperLabel, _) = ResolveHandoverLevel(
+                referenceLevels,
+                envelope.TopLevelId,
+                envelope.TopElevationMeters,
+                envelope.TopSnapStatus,
+                fallbackLabel: string.IsNullOrWhiteSpace(envelope.TopLevelId) ? string.Empty : envelope.TopLevelId!.Trim(),
+                allowEmptyWhenUnresolved: true);
+        }
+
+        string? sourceFamilyName = feature.Attributes.TryGetValue("source_label", out object? rawFamily)
             ? rawFamily?.ToString()
             : null;
+        if (string.IsNullOrWhiteSpace(sourceFamilyName))
+        {
+            sourceFamilyName = null;
+        }
+        else
+        {
+            sourceFamilyName = sourceFamilyName!.Trim();
+        }
 
-        target[groupKey!] = new VerticalHandoverEscalatorInput(
+        string canonicalFamily = VerticalHandoverEscalatorInput.ResolveCanonicalFamilyName(
+            envelope.Kind,
+            envelope.IsFlatMovingWalkway,
+            sourceFamilyName);
+
+        string? directionOverride = null;
+        if (string.IsNullOrWhiteSpace(envelope.Direction) &&
+            feature.Attributes.TryGetValue(VerticalCirculation.DirectionAttributeName, out object? rawDirection))
+        {
+            string? candidateDir = rawDirection?.ToString()?.Trim();
+            if (!string.IsNullOrWhiteSpace(candidateDir))
+            {
+                directionOverride = candidateDir;
+            }
+        }
+
+        double? upperBridgeMeters = upperBridgeFeet * FeetToMeters
+            ?? TryReadNonNegativeFiniteDoubleAttribute(feature.Attributes, "upper_bridge_s_m");
+
+        return new VerticalHandoverEscalatorInput(
             groupKey: groupKey!,
-            envelope: visibility.EscalatorEnvelope,
+            envelope: envelope,
             baseLevelLabel: baseLabel,
             upperLevelLabel: upperLabel,
-            familyName: familyName);
+            familyName: canonicalFamily,
+            adoptsKey: null,
+            baseLevelElevationMeters: baseLevelElevationMeters,
+            upperBridgeMeters: upperBridgeMeters,
+            sourceFamilyName: sourceFamilyName,
+            directionOverride: directionOverride);
+    }
+
+    private static (string Label, double? ElevationMeters) ResolveHandoverLevel(
+        IReadOnlyList<(string LevelId, string Name, double ElevationMeters)> levels,
+        string? levelIdHint,
+        double elevationMeters,
+        EscalatorLevelSnapStatus snapStatus,
+        string fallbackLabel,
+        bool allowEmptyWhenUnresolved)
+    {
+        if (levels != null && levels.Count > 0)
+        {
+            if (snapStatus != EscalatorLevelSnapStatus.Unresolved && !string.IsNullOrWhiteSpace(levelIdHint))
+            {
+                string trimmedHint = levelIdHint!.Trim();
+                for (int i = 0; i < levels.Count; i++)
+                {
+                    var level = levels[i];
+                    if (string.Equals(level.LevelId, trimmedHint, StringComparison.Ordinal) ||
+                        (!string.IsNullOrWhiteSpace(level.Name) &&
+                         string.Equals(level.Name.Trim(), trimmedHint, StringComparison.Ordinal)))
+                    {
+                        string matchedLabel = string.IsNullOrWhiteSpace(level.Name) ? fallbackLabel : level.Name.Trim();
+                        return (matchedLabel, level.ElevationMeters);
+                    }
+                }
+            }
+
+            (string LevelId, string Name, double ElevationMeters)? best = null;
+            double bestDiff = double.PositiveInfinity;
+            for (int i = 0; i < levels.Count; i++)
+            {
+                var level = levels[i];
+                double diff = Math.Abs(level.ElevationMeters - elevationMeters);
+                if (diff < bestDiff)
+                {
+                    bestDiff = diff;
+                    best = level;
+                }
+            }
+
+            if (best.HasValue && bestDiff <= 0.50d && !string.IsNullOrWhiteSpace(best.Value.Name))
+            {
+                return (best.Value.Name.Trim(), best.Value.ElevationMeters);
+            }
+        }
+
+        if (allowEmptyWhenUnresolved && snapStatus == EscalatorLevelSnapStatus.Unresolved)
+        {
+            return (string.Empty, null);
+        }
+
+        return (fallbackLabel, null);
+    }
+
+    private static double? TryReadNonNegativeFiniteDoubleAttribute(
+        IReadOnlyDictionary<string, object?> attributes,
+        string key)
+    {
+        if (attributes == null || !attributes.TryGetValue(key, out object? raw) || raw == null)
+        {
+            return null;
+        }
+
+        double value;
+        switch (raw)
+        {
+            case double d:
+                value = d;
+                break;
+            case float f:
+                value = f;
+                break;
+            case decimal dec:
+                value = (double)dec;
+                break;
+            case int i:
+                value = i;
+                break;
+            case long l:
+                value = l;
+                break;
+            case string s when double.TryParse(
+                s,
+                System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture,
+                out double parsed):
+                value = parsed;
+                break;
+            default:
+                return null;
+        }
+
+        if (double.IsNaN(value) || double.IsInfinity(value) || value < 0d)
+        {
+            return null;
+        }
+
+        return value;
     }
 
     private static IReadOnlyList<VerticalHandoverShaftInput> BuildHandoverShafts(

@@ -45,7 +45,8 @@ public sealed class FloorPlanHeadlessExporter
         Action<ExportProgressUpdate>? progressCallback = null,
         CancellationToken cancellationToken = default,
         string? baselineKeyOverride = null,
-        bool persistBaseline = true)
+        bool persistBaseline = true,
+        bool stageVerticalCirculationForPackage = false)
     {
         if (profile is null)
         {
@@ -124,6 +125,7 @@ public sealed class FloorPlanHeadlessExporter
         {
             OutputFormat = outputFormatOverride ?? settings.OutputFormat,
             OutputNamePrefix = settings.OutputNamePrefix,
+            StageVerticalCirculationForPackage = stageVerticalCirculationForPackage,
         };
 
         string projectKey = DocumentProjectKeyBuilder.Create(_document);

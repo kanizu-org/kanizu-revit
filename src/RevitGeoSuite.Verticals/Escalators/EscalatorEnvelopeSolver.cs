@@ -37,6 +37,7 @@ public static class EscalatorEnvelopeSolver
         ["下り"] = "down",
         ["下"] = "down",
         ["both"] = "both",
+        ["bidirectional"] = "both",
         ["両方向"] = "both",
         ["双方向"] = "both",
         ["reversible"] = "both",

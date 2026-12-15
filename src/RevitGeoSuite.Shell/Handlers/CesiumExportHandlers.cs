@@ -26,6 +26,7 @@ using RevitGeoSuite.SharedUI.Shell;
 using RevitGeoSuite.SharedUI.Web.Contracts;
 using RevitGeoSuite.Tiles3DExport;
 using RevitGeoSuite.Shell.Standards;
+using RevitGeoSuite.Verticals.Handover;
 
 namespace RevitGeoSuite.Shell.Handlers;
 
@@ -104,7 +105,8 @@ internal static class CesiumExportSupport
             progressCallback: null,
             cancellationToken: cancellationToken,
             baselineKeyOverride: $"{projectKey}__{profile.Name}__{baselineName}",
-            persistBaseline: false);
+            persistBaseline: false,
+            stageVerticalCirculationForPackage: true);
         warnings.AddRange(result.Warnings);
 
         return new GisStepResult
@@ -310,7 +312,7 @@ public sealed class CesiumExportRunHandler : IRpcHandler
                     warnings.Add(UiLocalizer.Instance.Get("HeightDatum.Warning.NotVerified"));
                 }
 
-                CesiumPackageManifest manifest = builder.WriteManifest(layout, new CesiumPackageBuildInputs
+                var packageInputs = new CesiumPackageBuildInputs
                 {
                 BuildingId = CesiumBuildingIdentity.CreateId(gis.ProjectKey, gis.BuildingName),
                 BuildingName = gis.BuildingName,
@@ -342,13 +344,25 @@ public sealed class CesiumExportRunHandler : IRpcHandler
                 GisDiagnosticsPath = gis.ExportResult.DiagnosticsReportPath,
                 GisGeneratedFilePaths = gis.ExportResult.QgisArtifactPaths.ToList(),
                 Export = tiles.Export,
-                });
+                };
 
+                // Holding the destination's publication lock, the vertical-circulation handover continues this
+                // model's sequence there (the station folder's versions, or the package it replaces), and the
+                // package is published and committed.
                 string stagedRoot = layout.RootDirectory;
-                layout = request.KeepVersions
-                    ? CesiumStationFolder.Publish(layout, request.OutputFolder, manifest)
-                    : builder.PublishLayout(layout, request.OutputFolder);
-                jobContext.MarkCommitted();
+                layout = CesiumVerticalCirculationV2.PublishPackage(
+                    request.KeepVersions
+                        ? CesiumVerticalCirculationDestination.StationFolder(request.OutputFolder)
+                        : CesiumVerticalCirculationDestination.InPlace(request.OutputFolder),
+                    builder,
+                    layout,
+                    packageInputs,
+                    gis.ExportResult.VerticalCirculationSidecarPath,
+                    VerticalHandoverV2Lineage.Resequence,
+                    warnings,
+                    jobContext.MarkCommitted,
+                    ct,
+                    out _);
                 if (request.KeepVersions)
                 {
                     GisStandardNotifier.Instance.NoteExportPublished();

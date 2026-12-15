@@ -254,22 +254,46 @@ public sealed class VerticalCirculationHandoverV2Tests
         Assert.Equal("L:landing-mid", tElem.Sync.Facets.Attrs!["flights"]!["run-lower"]!["to"]!.Value<string>());
         Assert.Equal(3, ((JArray)tElem.Sync.Facets.Attrs!["mouths"]!).Count);
 
-        // Validate escalator & flat moving walkway
+        // Validate escalator & flat moving walkway canonical facets and supplementary preservation
         VerticalHandoverV2Element escElem = doc.Elements[2];
         Assert.Equal("escalator", escElem.Kind);
-        Assert.Equal("escalator", escElem.Sync.Facets.Type!["kind"]!.Value<string>());
+        Assert.Equal(new[] { "path", "width_m" }, escElem.Sync.Facets.Geometry.Properties().Select(p => p.Name).OrderBy(n => n, StringComparer.Ordinal).ToArray());
+        Assert.Equal(new[] { "family" }, escElem.Sync.Facets.Type!.Properties().Select(p => p.Name).OrderBy(n => n, StringComparer.Ordinal).ToArray());
+        Assert.Equal("KNZ_CIRC_Escalator", escElem.Sync.Facets.Type!["family"]!.Value<string>());
+        Assert.Equal(new[] { "direction", "upper_level" }, escElem.Sync.Facets.Attrs!.Properties().Select(p => p.Name).OrderBy(n => n, StringComparer.Ordinal).ToArray());
         Assert.Equal("up", escElem.Sync.Facets.Attrs!["direction"]!.Value<string>());
         Assert.Equal("2F", escElem.Sync.Facets.Attrs!["upper_level"]!.Value<string>());
-        Assert.Equal(4.0d, escElem.Sync.Facets.Geometry["rise_m"]!.Value<double>(), 3);
         Assert.Equal(1.2d, escElem.Sync.Facets.Geometry["width_m"]!.Value<double>(), 3);
-        Assert.Equal(2, ((JArray)escElem.Sync.Facets.Attrs!["mouths"]!).Count);
+        Assert.Equal(0.0d, escElem.Sync.Facets.Geometry["path"]![0]![2]!.Value<double>(), 3);
+        Assert.Equal(4.0d, escElem.Sync.Facets.Geometry["path"]![1]![2]!.Value<double>(), 3);
+        Assert.Null(escElem.Sync.Facets.Rails);
+        Assert.NotNull(escElem.Supplementary);
+        Assert.Equal("escalator", escElem.Supplementary!["kind"]!.Value<string>());
+        Assert.Equal(10.0d, escElem.Supplementary!["length_m"]!.Value<double>(), 3);
+        Assert.Equal(4.0d, escElem.Supplementary!["rise_m"]!.Value<double>(), 3);
+        Assert.Equal(0.0d, escElem.Supplementary!["base_elevation_m"]!.Value<double>(), 3);
+        Assert.Equal(4.0d, escElem.Supplementary!["top_elevation_m"]!.Value<double>(), 3);
+        Assert.False(escElem.Supplementary!["is_flat_walkway"]!.Value<bool>());
+        Assert.Equal(2, ((JArray)escElem.Supplementary!["mouths"]!).Count);
 
         VerticalHandoverV2Element mwElem = doc.Elements[3];
         Assert.Equal("escalator", mwElem.Kind);
-        Assert.Equal("moving_walkway", mwElem.Sync.Facets.Type!["kind"]!.Value<string>());
+        Assert.Equal(new[] { "path", "width_m" }, mwElem.Sync.Facets.Geometry.Properties().Select(p => p.Name).OrderBy(n => n, StringComparer.Ordinal).ToArray());
+        Assert.Equal(new[] { "family" }, mwElem.Sync.Facets.Type!.Properties().Select(p => p.Name).OrderBy(n => n, StringComparer.Ordinal).ToArray());
+        Assert.Equal("KNZ_CIRC_MovingWalkway", mwElem.Sync.Facets.Type!["family"]!.Value<string>());
+        Assert.Equal(new[] { "direction", "upper_level" }, mwElem.Sync.Facets.Attrs!.Properties().Select(p => p.Name).OrderBy(n => n, StringComparer.Ordinal).ToArray());
         Assert.Equal("bidirectional", mwElem.Sync.Facets.Attrs!["direction"]!.Value<string>());
-        Assert.True(mwElem.Sync.Facets.Attrs!["is_flat_walkway"]!.Value<bool>());
-        Assert.Equal(0.0d, mwElem.Sync.Facets.Geometry["rise_m"]!.Value<double>(), 3);
+        Assert.Equal(string.Empty, mwElem.Sync.Facets.Attrs!["upper_level"]!.Value<string>());
+        Assert.Equal(0.0d, mwElem.Sync.Facets.Geometry["path"]![0]![2]!.Value<double>(), 3);
+        Assert.Equal(0.0d, mwElem.Sync.Facets.Geometry["path"]![1]![2]!.Value<double>(), 3);
+        Assert.Null(mwElem.Sync.Facets.Rails);
+        Assert.NotNull(mwElem.Supplementary);
+        Assert.Equal("moving_walkway", mwElem.Supplementary!["kind"]!.Value<string>());
+        Assert.True(mwElem.Supplementary!["is_flat_walkway"]!.Value<bool>());
+        Assert.Equal(0.0d, mwElem.Supplementary!["rise_m"]!.Value<double>(), 3);
+        Assert.Equal(18.0d, mwElem.Supplementary!["length_m"]!.Value<double>(), 3);
+        Assert.Null(tElem.Supplementary);
+        Assert.Null(doc.Elements[4].Supplementary);
 
         // Validate elevator shaft
         VerticalHandoverV2Element shaftElem = doc.Elements[4];
@@ -470,5 +494,426 @@ public sealed class VerticalCirculationHandoverV2Tests
         Assert.DoesNotContain("doc:", json, StringComparison.Ordinal);
         Assert.StartsWith("h:", emptyModelDoc.HandoverId, StringComparison.Ordinal);
         Assert.NotEqual(emptyModelDoc.HandoverId, guidModelDoc.HandoverId);
+    }
+
+    [Fact]
+    public void Build_Escalator_ReproducesExactRustCanonGoldenHashes()
+    {
+        // Exact coordinates and attributes from kanizu-core/src/revit/sync/canon.rs lines 838-858.
+        VerticalPoint2D p0 = new VerticalPoint2D(-12031.013954220492d, -44349.56833887114d);
+        VerticalPoint2D p1 = new VerticalPoint2D(-12019.755141020687d, -44349.58359084817d);
+        VerticalPoint2D delta = p1 - p0;
+        double lengthM = delta.Length;
+        VerticalPoint2D axis = delta.Normalized();
+        VerticalPoint2D center = new VerticalPoint2D((p0.X + p1.X) * 0.5d, (p0.Y + p1.Y) * 0.5d);
+
+        EscalatorEnvelopeSpec spec = new EscalatorEnvelopeSpec(
+            elementKey: "es1",
+            center: center,
+            longitudinalAxis: axis,
+            lengthMeters: lengthM,
+            widthMeters: 1.2d,
+            baseElevationMeters: 3.2d,
+            topElevationMeters: 7.7d,
+            kind: MovingCirculationKind.Escalator,
+            direction: "up",
+            sourceKind: EscalatorSolverSourceKind.StarterKitFootprint);
+        EscalatorEnvelopeResult env = EscalatorEnvelopeSolver.SolveFromEnvelopeSpec(
+            spec,
+            new[]
+            {
+                new KnownLevelElevation("1F", 3.2d),
+                new KnownLevelElevation("2F", 7.7d),
+            });
+
+        VerticalHandoverV2Document doc = VerticalCirculationHandoverV2Exporter.Build(
+            new VerticalHandoverV2Options
+            {
+                Epsg = 6677,
+                StationName = "SampleInterchange",
+                Model = "5a3c9e10-0000-4000-8000-00000000e5c1",
+                Seq = 1,
+                Complete = false,
+            },
+            escalators: new[] { new VerticalHandoverEscalatorInput("es1", env, "1F", "2F") });
+
+        VerticalHandoverV2Element el = Assert.Single(doc.Elements);
+        Assert.Equal("escalator:es1", el.Sync.Key);
+        Assert.Equal("fbd188d30c57dae8", el.Sync.Hashes["geometry"]);
+        Assert.Equal("f29fc16cd26929d7", el.Sync.Hashes["type"]);
+        Assert.Equal("2969bdd097f438aa", el.Sync.Hashes["attrs"]);
+    }
+
+    [Fact]
+    public void Build_CustomRevitFamilyNames_EmitCanonicalFamiliesForEscalatorAndMovingWalkway()
+    {
+        EscalatorEnvelopeResult esc = SolveSampleEscalator(
+            key: "esc-custom",
+            center: new VerticalPoint2D(10d, 5d),
+            axis: new VerticalPoint2D(1d, 0d),
+            lengthM: 10d,
+            widthM: 1.2d,
+            baseZ: 0d,
+            topZ: 4d,
+            kind: MovingCirculationKind.Escalator,
+            direction: "up");
+        EscalatorEnvelopeResult mw = SolveSampleEscalator(
+            key: "mw-custom",
+            center: new VerticalPoint2D(30d, 5d),
+            axis: new VerticalPoint2D(1d, 0d),
+            lengthM: 16d,
+            widthM: 1.4d,
+            baseZ: 0d,
+            topZ: 0d,
+            kind: MovingCirculationKind.MovingWalkway,
+            direction: "bidirectional");
+
+        VerticalHandoverV2Document doc = VerticalCirculationHandoverV2Exporter.Build(
+            new VerticalHandoverV2Options { Epsg = 6677, Model = "m-1", Complete = false },
+            escalators: new[]
+            {
+                new VerticalHandoverEscalatorInput("esc-custom", esc, "1F", "2F", familyName: "Mitsubishi_Escalator_S1200"),
+                new VerticalHandoverEscalatorInput("mw-custom", mw, "1F", "1F", familyName: "Otis_AutoWalk_1400"),
+            });
+
+        VerticalHandoverV2Element escEl = doc.Elements.Single(e => e.Id == "esc-custom");
+        VerticalHandoverV2Element mwEl = doc.Elements.Single(e => e.Id == "mw-custom");
+
+        Assert.Equal("KNZ_CIRC_Escalator", escEl.Sync.Facets.Type!["family"]!.Value<string>());
+        Assert.Equal("f29fc16cd26929d7", escEl.Sync.Hashes["type"]);
+        Assert.Equal("Mitsubishi_Escalator_S1200", escEl.Supplementary!["source_family"]!.Value<string>());
+        Assert.Equal("KNZ_CIRC_MovingWalkway", mwEl.Sync.Facets.Type!["family"]!.Value<string>());
+        Assert.Equal("Otis_AutoWalk_1400", mwEl.Supplementary!["source_family"]!.Value<string>());
+        Assert.Equal("bidirectional", mwEl.Sync.Facets.Attrs!["direction"]!.Value<string>());
+        Assert.Equal(string.Empty, mwEl.Sync.Facets.Attrs!["upper_level"]!.Value<string>());
+    }
+
+    [Fact]
+    public void Build_Escalator_ReproducesSampleHubRustFixtureHashes()
+    {
+        VerticalPoint2D p0 = new VerticalPoint2D(-11977.99868278004d, -44347.42985771914d);
+        VerticalPoint2D p1 = new VerticalPoint2D(-11969.99947589287d, -44347.44062134809d);
+        VerticalPoint2D delta = p1 - p0;
+        EscalatorEnvelopeSpec spec = new EscalatorEnvelopeSpec(
+            elementKey: "sample-es",
+            center: new VerticalPoint2D((p0.X + p1.X) * 0.5d, (p0.Y + p1.Y) * 0.5d),
+            longitudinalAxis: delta.Normalized(),
+            lengthMeters: delta.Length,
+            widthMeters: 1.2d,
+            baseElevationMeters: 3.2d,
+            topElevationMeters: 7.7d,
+            kind: MovingCirculationKind.Escalator,
+            direction: "up",
+            sourceKind: EscalatorSolverSourceKind.StarterKitFootprint);
+        EscalatorEnvelopeResult env = EscalatorEnvelopeSolver.SolveFromEnvelopeSpec(
+            spec,
+            new[]
+            {
+                new KnownLevelElevation("1F", 3.2d),
+                new KnownLevelElevation("2F", 7.7d),
+            });
+
+        VerticalHandoverV2Document doc = VerticalCirculationHandoverV2Exporter.Build(
+            new VerticalHandoverV2Options { Epsg = 6677, StationName = "SampleHub", Model = "m-sample", Seq = 1, Complete = false },
+            escalators: new[] { new VerticalHandoverEscalatorInput("10000000-0000-4000-8000-0000000003e9", env, "1F", "2F", baseLevelElevationMeters: 3.2d) });
+
+        VerticalHandoverV2Element el = Assert.Single(doc.Elements);
+        Assert.Equal("30e211760132cea2", el.Sync.Hashes["geometry"]);
+        Assert.Equal("f29fc16cd26929d7", el.Sync.Hashes["type"]);
+        Assert.Equal("2969bdd097f438aa", el.Sync.Hashes["attrs"]);
+    }
+
+    [Theory]
+    [InlineData(null, false, false)]
+    [InlineData(0.0d, false, false)]
+    [InlineData(0.015d, false, true)]
+    [InlineData(0.0199d, false, true)]
+    [InlineData(0.02d, false, true)]
+    [InlineData(0.0000001d, false, true)]
+    [InlineData(0.0200001d, true, false)]
+    [InlineData(0.0200501d, true, false)]
+    [InlineData(0.020001d, true, false)]
+    [InlineData(0.02004d, true, false)]
+    [InlineData(0.02005d, true, false)]
+    [InlineData(0.0201d, true, false)]
+    [InlineData(1.25d, true, false)]
+    public void Build_Escalator_UpperBridgeThresholdBoundaries_MatchRustExactGreaterThan20Mm(
+        double? bridgeMeters,
+        bool expectedInAttrs,
+        bool expectedInSupplementary)
+    {
+        EscalatorEnvelopeResult env = SolveSampleEscalator(
+            key: "esc-bridge",
+            center: new VerticalPoint2D(20d, 10d),
+            axis: new VerticalPoint2D(1d, 0d),
+            lengthM: 10d,
+            widthM: 1.2d,
+            baseZ: 0d,
+            topZ: 4d,
+            kind: MovingCirculationKind.Escalator,
+            direction: "up");
+
+        VerticalHandoverV2Document doc = VerticalCirculationHandoverV2Exporter.Build(
+            new VerticalHandoverV2Options { Epsg = 6677, Model = "m-bridge", Complete = false },
+            escalators: new[]
+            {
+                new VerticalHandoverEscalatorInput("esc-bridge", env, "1F", "2F", upperBridgeMeters: bridgeMeters),
+            });
+
+        VerticalHandoverV2Element el = Assert.Single(doc.Elements);
+        JObject attrs = el.Sync.Facets.Attrs!;
+        Assert.Equal(expectedInAttrs, attrs.ContainsKey("upper_bridge_s_m"));
+        if (expectedInAttrs)
+        {
+            double emitted = attrs["upper_bridge_s_m"]!.Value<double>();
+            Assert.True(emitted > VerticalCirculationHandoverV2Exporter.UpperBridgeEmitThresholdMeters);
+            Assert.Equal(bridgeMeters!.Value, emitted);
+            var expected = (JObject)attrs.DeepClone();
+            expected["upper_bridge_s_m"] = bridgeMeters.Value;
+            Assert.Equal(CanonicalFacetHasher.HashFacet(expected), el.Sync.Hashes["attrs"]);
+            Assert.NotEqual("2969bdd097f438aa", el.Sync.Hashes["attrs"]);
+        }
+        else
+        {
+            Assert.Equal("2969bdd097f438aa", el.Sync.Hashes["attrs"]);
+        }
+
+        Assert.Equal(expectedInSupplementary, el.Supplementary!.ContainsKey("upper_bridge_s_m"));
+        if (expectedInSupplementary)
+        {
+            Assert.Equal(bridgeMeters!.Value, el.Supplementary!["upper_bridge_s_m"]!.Value<double>());
+        }
+    }
+
+    [Fact]
+    public void Build_Escalator_UpperBridgeQuantization_DiffersAtHalfQuantumBoundary()
+    {
+        EscalatorEnvelopeResult env = SolveSampleEscalator(
+            key: "esc-q",
+            center: new VerticalPoint2D(20d, 10d),
+            axis: new VerticalPoint2D(1d, 0d),
+            lengthM: 10d,
+            widthM: 1.2d,
+            baseZ: 0d,
+            topZ: 4d,
+            kind: MovingCirculationKind.Escalator,
+            direction: "up");
+
+        VerticalHandoverV2Options opts = new VerticalHandoverV2Options { Epsg = 6677, Model = "m-q", Complete = false };
+        VerticalHandoverV2Document doc200a = VerticalCirculationHandoverV2Exporter.Build(
+            opts,
+            escalators: new[] { new VerticalHandoverEscalatorInput("esc-q", env, "1F", "2F", upperBridgeMeters: 0.02004d) });
+        VerticalHandoverV2Document doc200b = VerticalCirculationHandoverV2Exporter.Build(
+            opts,
+            escalators: new[] { new VerticalHandoverEscalatorInput("esc-q", env, "1F", "2F", upperBridgeMeters: 0.02005d) });
+        VerticalHandoverV2Document doc201 = VerticalCirculationHandoverV2Exporter.Build(
+            opts,
+            escalators: new[] { new VerticalHandoverEscalatorInput("esc-q", env, "1F", "2F", upperBridgeMeters: 0.020051d) });
+
+        // IEEE-754 double: 0.02005 / 1e-4 = 200.49999999999997 -> floor(+0.5) = 200 (identical in Rust & C#);
+        // 0.020051 / 1e-4 = 200.51 -> floor(+0.5) = 201.
+        Assert.Equal(200L, CanonicalFacetHasher.QuantizeLengthMeters(0.02004d, "upper_bridge_s_m"));
+        Assert.Equal(200L, CanonicalFacetHasher.QuantizeLengthMeters(0.02005d, "upper_bridge_s_m"));
+        Assert.Equal(201L, CanonicalFacetHasher.QuantizeLengthMeters(0.020051d, "upper_bridge_s_m"));
+        Assert.Equal(doc200a.Elements[0].Sync.Hashes["attrs"], doc200b.Elements[0].Sync.Hashes["attrs"]);
+        Assert.NotEqual(doc200a.Elements[0].Sync.Hashes["attrs"], doc201.Elements[0].Sync.Hashes["attrs"]);
+    }
+
+    [Fact]
+    public void EscalatorInput_RejectsNegativeOrNonFiniteUpperBridgeAndNonFiniteBaseLevelElevation()
+    {
+        EscalatorEnvelopeResult env = SolveSampleEscalator(
+            key: "esc-neg",
+            center: new VerticalPoint2D(20d, 10d),
+            axis: new VerticalPoint2D(1d, 0d),
+            lengthM: 10d,
+            widthM: 1.2d,
+            baseZ: 0d,
+            topZ: 4d,
+            kind: MovingCirculationKind.Escalator,
+            direction: "up");
+
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            new VerticalHandoverEscalatorInput("esc-neg", env, "1F", "2F", upperBridgeMeters: -0.01d));
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            new VerticalHandoverEscalatorInput("esc-neg", env, "1F", "2F", upperBridgeMeters: double.NaN));
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            new VerticalHandoverEscalatorInput("esc-neg", env, "1F", "2F", upperBridgeMeters: double.PositiveInfinity));
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            new VerticalHandoverEscalatorInput("esc-neg", env, "1F", "2F", baseLevelElevationMeters: double.NaN));
+    }
+
+    [Fact]
+    public void Build_EscalatorAndInclinedWalkway_UsesLevelRelativePathAndPreservesSupplementaryOutsideHashes()
+    {
+        // Escalator starts 0.25 m above 1F (levelZ = 3.20 m, baseZ = 3.45 m, topZ = 7.70 m -> h0 = 0.25, h1 = 4.50).
+        EscalatorEnvelopeSpec escSpec = new EscalatorEnvelopeSpec(
+            elementKey: "esc-offset",
+            center: new VerticalPoint2D(15d, 10d),
+            longitudinalAxis: new VerticalPoint2D(1d, 0d),
+            lengthMeters: 10d,
+            widthMeters: 1.2d,
+            baseElevationMeters: 3.45d,
+            topElevationMeters: 7.70d,
+            kind: MovingCirculationKind.Escalator,
+            direction: null,
+            sourceKind: EscalatorSolverSourceKind.StarterKitFootprint);
+        EscalatorEnvelopeResult escEnv = EscalatorEnvelopeSolver.SolveFromEnvelopeSpec(escSpec, knownLevels: null);
+
+        // Inclined moving walkway from 1F (3.20 m) to 2F (7.70 m) with custom Revit family.
+        EscalatorEnvelopeSpec walkSpec = new EscalatorEnvelopeSpec(
+            elementKey: "mw-inclined",
+            center: new VerticalPoint2D(40d, 10d),
+            longitudinalAxis: new VerticalPoint2D(1d, 0d),
+            lengthMeters: 24d,
+            widthMeters: 1.4d,
+            baseElevationMeters: 3.20d,
+            topElevationMeters: 7.70d,
+            kind: MovingCirculationKind.MovingWalkway,
+            direction: "bidirectional",
+            sourceKind: EscalatorSolverSourceKind.StarterKitFootprint);
+        EscalatorEnvelopeResult walkEnv = EscalatorEnvelopeSolver.SolveFromEnvelopeSpec(
+            walkSpec,
+            new[]
+            {
+                new KnownLevelElevation("1F", 3.20d),
+                new KnownLevelElevation("2F", 7.70d),
+            });
+
+        VerticalHandoverV2Options opts = new VerticalHandoverV2Options
+        {
+            Epsg = 6677,
+            StationName = "OffsetStation",
+            Model = "5a3c9e10-0000-4000-8000-00000000e5c1",
+            Seq = 2,
+            Complete = false,
+        };
+
+        VerticalHandoverV2Document doc = VerticalCirculationHandoverV2Exporter.Build(
+            opts,
+            escalators: new[]
+            {
+                new VerticalHandoverEscalatorInput(
+                    groupKey: "esc-offset",
+                    envelope: escEnv,
+                    baseLevelLabel: "1F",
+                    upperLevelLabel: "2F",
+                    familyName: "Mitsubishi_ESC_Custom",
+                    baseLevelElevationMeters: 3.20d,
+                    directionOverride: "上り"),
+                new VerticalHandoverEscalatorInput(
+                    groupKey: "mw-inclined",
+                    envelope: walkEnv,
+                    baseLevelLabel: "1F",
+                    upperLevelLabel: "2F",
+                    familyName: "Hitachi_RampWalk_1400",
+                    baseLevelElevationMeters: 3.20d),
+            });
+
+        VerticalHandoverV2Element escEl = doc.Elements.Single(e => e.Id == "esc-offset");
+        JArray escPath = (JArray)escEl.Sync.Facets.Geometry["path"]!;
+        Assert.Equal(0.25d, escPath[0]![2]!.Value<double>(), 6);
+        Assert.Equal(4.50d, escPath[1]![2]!.Value<double>(), 6);
+        Assert.Equal("up", escEl.Sync.Facets.Attrs!["direction"]!.Value<string>());
+        Assert.Equal("2F", escEl.Sync.Facets.Attrs!["upper_level"]!.Value<string>());
+        Assert.Equal("KNZ_CIRC_Escalator", escEl.Sync.Facets.Type!["family"]!.Value<string>());
+        Assert.Equal(3.20d, escEl.Supplementary!["base_level_elevation_m"]!.Value<double>(), 6);
+        Assert.Equal(3.45d, escEl.Supplementary!["base_elevation_m"]!.Value<double>(), 6);
+        Assert.Equal(7.70d, escEl.Supplementary!["top_elevation_m"]!.Value<double>(), 6);
+        Assert.Equal("Mitsubishi_ESC_Custom", escEl.Supplementary!["source_family"]!.Value<string>());
+        JArray escMouths = (JArray)escEl.Supplementary!["mouths"]!;
+        Assert.Equal(2, escMouths.Count);
+        Assert.Equal(0.25d, escMouths[0]!["pts"]![0]![2]!.Value<double>(), 6);
+        Assert.Equal(4.50d, escMouths[1]!["pts"]![0]![2]!.Value<double>(), 6);
+
+        VerticalHandoverV2Element walkEl = doc.Elements.Single(e => e.Id == "mw-inclined");
+        Assert.Equal("KNZ_CIRC_MovingWalkway", walkEl.Sync.Facets.Type!["family"]!.Value<string>());
+        Assert.Equal("bidirectional", walkEl.Sync.Facets.Attrs!["direction"]!.Value<string>());
+        Assert.Equal("2F", walkEl.Sync.Facets.Attrs!["upper_level"]!.Value<string>());
+        Assert.False(walkEl.Supplementary!["is_flat_walkway"]!.Value<bool>());
+        Assert.Equal("moving_walkway", walkEl.Supplementary!["kind"]!.Value<string>());
+        Assert.Equal("Hitachi_RampWalk_1400", walkEl.Supplementary!["source_family"]!.Value<string>());
+
+        // Supplementary metadata is outside sync.facets and never alters hashes or handover_id.
+        string expectedHandoverId = doc.HandoverId;
+        VerticalHandoverV2Document docWithoutCustomSource = VerticalCirculationHandoverV2Exporter.Build(
+            opts,
+            escalators: new[]
+            {
+                new VerticalHandoverEscalatorInput("esc-offset", escEnv, "1F", "2F", baseLevelElevationMeters: 3.20d, directionOverride: "up"),
+                new VerticalHandoverEscalatorInput("mw-inclined", walkEnv, "1F", "2F", baseLevelElevationMeters: 3.20d),
+            });
+        Assert.Equal(expectedHandoverId, docWithoutCustomSource.HandoverId);
+        Assert.Equal(escEl.Sync.Hashes, docWithoutCustomSource.Elements.Single(e => e.Id == "esc-offset").Sync.Hashes);
+        Assert.Equal(walkEl.Sync.Hashes, docWithoutCustomSource.Elements.Single(e => e.Id == "mw-inclined").Sync.Hashes);
+
+        // EscalatorEnvelopeSolver also normalizes "bidirectional" to "both".
+        Assert.Equal("both", EscalatorEnvelopeSolver.NormalizeDirection("bidirectional"));
+    }
+
+    [Theory]
+    [InlineData("up", "up")]
+    [InlineData("上り", "up")]
+    [InlineData("上", "up")]
+    [InlineData("down", "down")]
+    [InlineData("下り", "down")]
+    [InlineData("下", "down")]
+    [InlineData("both", "bidirectional")]
+    [InlineData("bidirectional", "bidirectional")]
+    [InlineData("両方向", "bidirectional")]
+    [InlineData("双方向", "bidirectional")]
+    [InlineData("reversible", "bidirectional")]
+    [InlineData("", "unknown")]
+    [InlineData(null, "unknown")]
+    [InlineData("sideways", "unknown")]
+    public void NormalizeHandoverDirection_MapsAllSupportedTokens(string? raw, string expected)
+    {
+        Assert.Equal(expected, VerticalCirculationHandoverV2Exporter.NormalizeHandoverDirection(raw));
+    }
+
+    [Fact]
+    public void Build_Escalator_RejectsNonFiniteAndNonPositiveWidthWithExactContext()
+    {
+        VerticalPolygon2D rect = new VerticalPolygon2D(new[]
+        {
+            new VerticalPoint2D(0d, 0d),
+            new VerticalPoint2D(8d, 0d),
+            new VerticalPoint2D(8d, 1.2d),
+            new VerticalPoint2D(0d, 1.2d),
+            new VerticalPoint2D(0d, 0d),
+        });
+        EscalatorObb2D negInfWidthObb = new EscalatorObb2D(
+            new VerticalPoint2D(4d, 0.6d),
+            new VerticalPoint2D(1d, 0d),
+            8d,
+            double.NegativeInfinity,
+            rect);
+        EscalatorEnvelopeResult badEnv = new EscalatorEnvelopeResult(
+            elementKey: "esc-bad-w",
+            kind: MovingCirculationKind.Escalator,
+            isFlatMovingWalkway: false,
+            sourceKind: EscalatorSolverSourceKind.StarterKitFootprint,
+            direction: "up",
+            obb: negInfWidthObb,
+            baseElevationMeters: 0d,
+            topElevationMeters: 4d,
+            baseLevelId: "1F",
+            topLevelId: "2F",
+            baseSnapStatus: EscalatorLevelSnapStatus.Snapped,
+            topSnapStatus: EscalatorLevelSnapStatus.Snapped,
+            hasDetectedBottomComb: true,
+            hasDetectedTopComb: true,
+            suppressedIntermediateLevelIds: Array.Empty<string>(),
+            floorProjections: Array.Empty<EscalatorFloorProjection>(),
+            totalTriangleCount: 0,
+            walkableTriangleCount: 0,
+            filteredPitTriangleCount: 0,
+            diagnostics: Array.Empty<RevitGeoSuite.Verticals.Diagnostics.VerticalDiagnostic>());
+
+        InvalidOperationException ex = Assert.Throws<InvalidOperationException>(() =>
+            VerticalCirculationHandoverV2Exporter.Build(
+                new VerticalHandoverV2Options { Epsg = 6677, Complete = false },
+                escalators: new[] { new VerticalHandoverEscalatorInput("esc-bad-w", badEnv, "1F", "2F") }));
+        Assert.Contains("escalator:esc-bad-w/width_m", ex.Message, StringComparison.Ordinal);
     }
 }

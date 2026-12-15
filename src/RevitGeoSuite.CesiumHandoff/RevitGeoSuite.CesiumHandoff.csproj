@@ -8,6 +8,11 @@
     <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- One lock protocol and lineage layout with Verticals, without a project reference (see the file). -->
+    <Compile Include="..\RevitGeoSuite.Verticals\Handover\HandoverLineageFiles.cs" Link="Lineage\HandoverLineageFiles.cs" />
+  </ItemGroup>
+
   <ItemGroup Condition="'$(TargetFrameworkIdentifier)' == '.NETFramework'">
     <Reference Include="System.Net.Http" />
   </ItemGroup>

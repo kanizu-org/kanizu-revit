@@ -44,7 +44,8 @@ internal sealed class VerticalCirculationVisibilityResult
         EscalatorFloorProjection? escalatorProjection = null,
         StairSpec? stairSpec = null,
         EscalatorEnvelopeResult? escalatorEnvelope = null,
-        VerticalCirculationExportAttributes? exportAttributes = null)
+        VerticalCirculationExportAttributes? exportAttributes = null,
+        double? upperBridgeFeet = null)
     {
         VisiblePolygons = visiblePolygons ?? throw new ArgumentNullException(nameof(visiblePolygons));
         if (visiblePolygons.Count == 0)
@@ -69,6 +70,7 @@ internal sealed class VerticalCirculationVisibilityResult
         StairSpec = stairSpec;
         EscalatorEnvelope = escalatorEnvelope;
         ExportAttributes = exportAttributes;
+        UpperBridgeFeet = upperBridgeFeet;
     }
 
     public IReadOnlyList<Polygon2D> VisiblePolygons { get; }
@@ -116,6 +118,8 @@ internal sealed class VerticalCirculationVisibilityResult
 
     public VerticalCirculationExportAttributes? ExportAttributes { get; }
 
+    public double? UpperBridgeFeet { get; }
+
     internal Geometry Geometry { get; }
 
     internal VerticalCirculationVisibilityEvidence Evidence { get; }
@@ -126,7 +130,8 @@ internal sealed class VerticalCirculationVisibilityResult
 
     public VerticalCirculationVisibilityResult WithExportFeature(
         ExportPolygon exportFeature,
-        VerticalCirculationExportAttributes? exportAttributes = null)
+        VerticalCirculationExportAttributes? exportAttributes = null,
+        double? upperBridgeFeet = null)
     {
         return new VerticalCirculationVisibilityResult(
             VisiblePolygons,
@@ -146,7 +151,8 @@ internal sealed class VerticalCirculationVisibilityResult
             EscalatorProjection,
             StairSpec,
             EscalatorEnvelope,
-            exportAttributes ?? ExportAttributes);
+            exportAttributes ?? ExportAttributes,
+            upperBridgeFeet ?? UpperBridgeFeet);
     }
 
     public VerticalCirculationVisibilityResult WithClippedPolygons(
@@ -176,7 +182,8 @@ internal sealed class VerticalCirculationVisibilityResult
             EscalatorProjection,
             StairSpec,
             EscalatorEnvelope,
-            ExportAttributes);
+            ExportAttributes,
+            UpperBridgeFeet);
     }
 
     public VerticalCirculationVisibilityResult WithMaskApplied(
@@ -206,7 +213,8 @@ internal sealed class VerticalCirculationVisibilityResult
             EscalatorProjection,
             StairSpec,
             EscalatorEnvelope,
-            ExportAttributes);
+            ExportAttributes,
+            UpperBridgeFeet);
     }
 
     public VerticalCirculationVisibilityResult WithWarning(string warning)
@@ -229,7 +237,8 @@ internal sealed class VerticalCirculationVisibilityResult
             EscalatorProjection,
             StairSpec,
             EscalatorEnvelope,
-            ExportAttributes);
+            ExportAttributes,
+            UpperBridgeFeet);
     }
 
     public IReadOnlyDictionary<string, object?> BuildDebugAttributes()

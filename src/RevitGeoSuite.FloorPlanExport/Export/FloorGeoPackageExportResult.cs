@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using RevitGeoSuite.FloorPlanExport.Core.Diagnostics;
 using RevitGeoSuite.FloorPlanExport.Core.Models;
+using RevitGeoSuite.Verticals.Handover;
 
 namespace RevitGeoSuite.FloorPlanExport.Export;
 
@@ -43,6 +44,19 @@ public sealed class FloorGeoPackageExportResult
 
     /// <summary>The symmetrical <c>kanizu.vertical-circulation</c> v2 sidecar written beside the exported files, when vertical circulation elements were exported.</summary>
     public string? VerticalCirculationSidecarPath { get; private set; }
+
+    /// <summary>
+    /// Exact UTF-8 JSON bytes of <see cref="VerticalCirculationSidecarPath"/> captured when published under
+    /// the standalone lock, so packaging copies the current export's handover instead of rereading the public
+    /// file after lock release.
+    /// </summary>
+    public string? VerticalCirculationSidecarJson { get; private set; }
+
+    /// <summary>
+    /// Deferred standalone vertical-circulation handover waiting for <see cref="ExportBaselineCommit"/> to
+    /// succeed before touching the public file or durable lineage store.
+    /// </summary>
+    internal VerticalHandoverV2StandalonePlan? PendingStandaloneVerticalCirculation { get; private set; }
 
     /// <summary>
     /// The EPSG code the export wrote its files in: the model's shared CRS when it exports shared
@@ -132,6 +146,18 @@ public sealed class FloorGeoPackageExportResult
     public void SetVerticalCirculationSidecarPath(string? sidecarPath)
     {
         VerticalCirculationSidecarPath = string.IsNullOrWhiteSpace(sidecarPath) ? null : sidecarPath!.Trim();
+        VerticalCirculationSidecarJson = null;
+    }
+
+    public void SetVerticalCirculationSidecar(string? sidecarPath, string? sidecarJson)
+    {
+        VerticalCirculationSidecarPath = string.IsNullOrWhiteSpace(sidecarPath) ? null : sidecarPath!.Trim();
+        VerticalCirculationSidecarJson = VerticalCirculationSidecarPath == null ? null : sidecarJson;
+    }
+
+    internal void SetPendingStandaloneVerticalCirculation(VerticalHandoverV2StandalonePlan? plan)
+    {
+        PendingStandaloneVerticalCirculation = plan;
     }
 
     public void SetChangeSummary(ExportChangeSummary? changeSummary)

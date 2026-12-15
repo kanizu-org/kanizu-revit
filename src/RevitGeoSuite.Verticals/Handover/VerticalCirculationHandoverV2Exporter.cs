@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
-using System.Text;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using RevitGeoSuite.Verticals.Attributes;
@@ -39,8 +38,6 @@ public static class VerticalCirculationHandoverV2Exporter
         KindVoid,
     };
 
-    private static readonly Encoding Utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
-
     public static VerticalHandoverV2Document Build(
         VerticalHandoverV2Options options,
         IReadOnlyList<VerticalHandoverStairInput>? stairs = null,
@@ -55,6 +52,11 @@ public static class VerticalCirculationHandoverV2Exporter
         if (options.Epsg == 0)
         {
             throw new ArgumentOutOfRangeException(nameof(options), "A non-zero projected grid EPSG code is required.");
+        }
+
+        if (options.Seq == 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(options), "seq starts at 1; 0 is not a handover sequence number.");
         }
 
         if (options.RevitFrame != null && options.RevitFrame.Epsg != 0 && options.RevitFrame.Epsg != options.Epsg)
@@ -146,7 +148,7 @@ public static class VerticalCirculationHandoverV2Exporter
 
         string model = options.Model?.Trim() ?? string.Empty;
         string stationName = options.StationName?.Trim() ?? string.Empty;
-        ulong seq = options.Seq == 0 ? 1UL : options.Seq;
+        ulong seq = options.Seq;
         string handoverId = CanonicalFacetHasher.ComputeHandoverId(
             SchemaName,
             model,
@@ -208,7 +210,10 @@ public static class VerticalCirculationHandoverV2Exporter
             throw new ArgumentException("JSON content is required.", nameof(json));
         }
 
-        VerticalHandoverV2Document? doc = JsonConvert.DeserializeObject<VerticalHandoverV2Document>(json);
+        // Strings that look like dates stay strings, so facets keep the bytes their hashes cover.
+        VerticalHandoverV2Document? doc = JsonConvert.DeserializeObject<VerticalHandoverV2Document>(
+            json,
+            new JsonSerializerSettings { DateParseHandling = DateParseHandling.None });
         if (doc == null)
         {
             throw new InvalidDataException("Failed to deserialize kanizu.vertical-circulation v2 document.");
@@ -229,25 +234,20 @@ public static class VerticalCirculationHandoverV2Exporter
 
     public static void WriteToFile(string filePath, VerticalHandoverV2Document document, bool indented = true)
     {
-        if (string.IsNullOrWhiteSpace(filePath))
-        {
-            throw new ArgumentException("File path is required.", nameof(filePath));
-        }
-
         if (document is null)
         {
             throw new ArgumentNullException(nameof(document));
         }
 
-        string? directory = Path.GetDirectoryName(filePath);
-        if (!string.IsNullOrEmpty(directory))
-        {
-            Directory.CreateDirectory(directory!);
-        }
-
-        string json = Serialize(document, indented);
-        File.WriteAllText(filePath, json, Utf8NoBom);
+        WriteTextAtomically(filePath, Serialize(document, indented));
     }
+
+    /// <summary>
+    /// Writes <paramref name="text"/> to a hidden temporary file beside <paramref name="filePath"/> and then
+    /// swaps it into place, so a reader sees the old file or the whole new one and never a partial one.
+    /// </summary>
+    internal static void WriteTextAtomically(string filePath, string text) =>
+        HandoverLineageLayout.WriteTextAtomically(filePath, text);
 
     private static VerticalHandoverV2Element? BuildStairAssemblyElement(
         VerticalHandoverStairInput input,
@@ -446,6 +446,12 @@ public static class VerticalCirculationHandoverV2Exporter
         };
     }
 
+    /// <summary>
+    /// Strict lower bound in metres for emitting <c>attrs.upper_bridge_s_m</c>, matching Kanizu's
+    /// <c>if esc.upper_bridge_s_m &gt; 0.02</c> in <c>handover_v2.rs</c> (20 mm).
+    /// </summary>
+    public const double UpperBridgeEmitThresholdMeters = 0.02d;
+
     private static VerticalHandoverV2Element? BuildEscalatorElement(
         VerticalHandoverEscalatorInput input,
         Func<VerticalPoint2D, VerticalPoint2D> transform,
@@ -467,33 +473,84 @@ public static class VerticalCirculationHandoverV2Exporter
 
         double baseZ = ValidateFinite(env.BaseElevationMeters, $"{syncKey}.base_elevation_m");
         double topZ = ValidateFinite(env.TopElevationMeters, $"{syncKey}.top_elevation_m");
+        double levelZ = input.BaseLevelElevationMeters.HasValue
+            ? ValidateFinite(input.BaseLevelElevationMeters.Value, $"{syncKey}.base_level_elevation_m")
+            : baseZ;
+        double h0 = ValidateFinite(baseZ - levelZ, $"{syncKey}/path[0].h");
+        double h1 = ValidateFinite(topZ - levelZ, $"{syncKey}/path[1].h");
         double riseM = Math.Max(0d, topZ - baseZ);
 
         VerticalPoint2D p0 = TransformChecked(env.Obb.BottomCenter, transform, $"{syncKey}/path[0]");
         VerticalPoint2D p1 = TransformChecked(env.Obb.TopCenter, transform, $"{syncKey}/path[1]");
-        double lengthM = p0.DistanceTo(p1);
-        double widthM = ValidateFinite(Math.Max(0d, env.Obb.WidthMeters), $"{syncKey}/width_m");
+        double lengthM = ValidateFinite(p0.DistanceTo(p1), $"{syncKey}/length_m");
+        if (lengthM <= 0d)
+        {
+            throw new InvalidOperationException($"Degenerate zero-length path at '{syncKey}/path'.");
+        }
 
+        double widthM = ValidateFinite(env.Obb.WidthMeters, $"{syncKey}/width_m");
+        if (widthM <= 0d)
+        {
+            throw new InvalidOperationException(
+                $"Non-positive width_m ({widthM.ToString(CultureInfo.InvariantCulture)}) at '{syncKey}/width_m'.");
+        }
+
+        // The bridge is a measured length. Rounding it as a projected coordinate can
+        // change both the strict 20 mm inclusion test and the canonical length hash.
+        double? upperBridgeM = input.UpperBridgeMeters;
+        if (upperBridgeM.HasValue)
+        {
+            double rawBridge = ValidateFinite(upperBridgeM.Value, $"{syncKey}/attrs.upper_bridge_s_m");
+            if (rawBridge < 0d)
+            {
+                throw new InvalidOperationException(
+                    $"Negative upper_bridge_s_m ({rawBridge.ToString(CultureInfo.InvariantCulture)}) at '{syncKey}/attrs.upper_bridge_s_m'.");
+            }
+        }
+
+        // Canonical geometry facet matching kanizu-core handover_v2.rs:2645-2648.
         JObject geometry = new JObject
         {
-            ["length_m"] = Round(lengthM, decimals),
             ["path"] = new JArray
             {
-                Point3(p0, 0d, decimals),
-                Point3(p1, Round(riseM, decimals), decimals),
+                Point3(p0, h0, decimals),
+                Point3(p1, h1, decimals),
             },
-            ["rise_m"] = Round(riseM, decimals),
             ["width_m"] = Round(widthM, decimals),
         };
 
-        bool isWalkway = env.Kind == MovingCirculationKind.MovingWalkway || env.IsFlatMovingWalkway;
+        // Canonical type facet matching kanizu-core handover_v2.rs:2649.
+        string canonicalFamily = VerticalHandoverEscalatorInput.ResolveCanonicalFamilyName(
+            env.Kind,
+            env.IsFlatMovingWalkway,
+            input.FamilyName);
+        bool isWalkway = string.Equals(
+            canonicalFamily,
+            VerticalHandoverEscalatorInput.DefaultMovingWalkwayFamily,
+            StringComparison.Ordinal);
         JObject typeFacet = new JObject
         {
-            ["family"] = input.FamilyName,
-            ["kind"] = isWalkway ? "moving_walkway" : "escalator",
+            ["family"] = canonicalFamily,
         };
 
-        // Collect unique entry/exit mouths across floor projections in deterministic order.
+        // Canonical attrs facet matching kanizu-core handover_v2.rs:2654-2663.
+        string direction = NormalizeHandoverDirection(
+            !string.IsNullOrWhiteSpace(input.DirectionOverride) ? input.DirectionOverride : env.Direction);
+        string upperLevel = env.IsFlatMovingWalkway ? string.Empty : input.UpperLevelLabel;
+
+        JObject attrs = new JObject
+        {
+            ["direction"] = direction,
+        };
+        if (upperBridgeM > UpperBridgeEmitThresholdMeters)
+        {
+            attrs["upper_bridge_s_m"] = upperBridgeM.Value;
+        }
+
+        attrs["upper_level"] = upperLevel;
+
+        // Collect unique entry/exit mouths across floor projections in deterministic order
+        // for supplementary measurements (kept outside canonical facets and hashes).
         List<MouthSegment> collectedMouths = new List<MouthSegment>();
         HashSet<string> seenMouthKeys = new HashSet<string>(StringComparer.Ordinal);
         for (int i = 0; i < env.FloorProjections.Count; i++)
@@ -530,7 +587,7 @@ public static class VerticalCirculationHandoverV2Exporter
         {
             VerticalPoint2D s0 = TransformChecked(mouth.Segment.Start, transform, $"{syncKey}/mouth/start");
             VerticalPoint2D s1 = TransformChecked(mouth.Segment.End, transform, $"{syncKey}/mouth/end");
-            double hm = Round(ValidateFinite(mouth.ElevationMeters - baseZ, $"{syncKey}/mouth/h"), decimals);
+            double hm = Round(ValidateFinite(mouth.ElevationMeters - levelZ, $"{syncKey}/mouth/h"), decimals);
             mouthsArray.Add(new JObject
             {
                 ["pts"] = new JArray
@@ -543,15 +600,30 @@ public static class VerticalCirculationHandoverV2Exporter
             });
         }
 
-        JObject attrs = new JObject
+        JObject supplementary = new JObject
         {
             ["base_elevation_m"] = Round(baseZ, decimals),
-            ["direction"] = NormalizeHandoverDirection(env.Direction),
-            ["is_flat_walkway"] = env.IsFlatMovingWalkway,
-            ["mouths"] = mouthsArray,
-            ["top_elevation_m"] = Round(topZ, decimals),
-            ["upper_level"] = env.IsFlatMovingWalkway ? input.BaseLevelLabel : input.UpperLevelLabel,
         };
+        if (input.BaseLevelElevationMeters.HasValue)
+        {
+            supplementary["base_level_elevation_m"] = Round(levelZ, decimals);
+        }
+
+        supplementary["is_flat_walkway"] = env.IsFlatMovingWalkway;
+        supplementary["kind"] = isWalkway ? "moving_walkway" : "escalator";
+        supplementary["length_m"] = Round(lengthM, decimals);
+        supplementary["mouths"] = mouthsArray;
+        supplementary["rise_m"] = Round(riseM, decimals);
+        if (!string.IsNullOrWhiteSpace(input.SourceFamilyName))
+        {
+            supplementary["source_family"] = input.SourceFamilyName!.Trim();
+        }
+
+        supplementary["top_elevation_m"] = Round(topZ, decimals);
+        if (upperBridgeM is > 0d and <= UpperBridgeEmitThresholdMeters)
+        {
+            supplementary["upper_bridge_s_m"] = upperBridgeM.Value;
+        }
 
         VerticalHandoverV2Sync sync = BuildSync(syncKey, input.AdoptsKey, geometry, typeFacet, attrs, rails: null);
         return new VerticalHandoverV2Element
@@ -560,6 +632,7 @@ public static class VerticalCirculationHandoverV2Exporter
             Kind = KindEscalator,
             Level = input.BaseLevelLabel,
             Sync = sync,
+            Supplementary = supplementary,
         };
     }
 
@@ -707,11 +780,18 @@ public static class VerticalCirculationHandoverV2Exporter
         switch (rawDirection!.Trim().ToLowerInvariant())
         {
             case "up":
+            case "上り":
+            case "上":
                 return "up";
             case "down":
+            case "下り":
+            case "下":
                 return "down";
             case "both":
             case "bidirectional":
+            case "両方向":
+            case "双方向":
+            case "reversible":
                 return "bidirectional";
             default:
                 return "unknown";
