@@ -283,6 +283,12 @@ public sealed class PlateauOnlineGrid
     public object? Geometry { get; set; }
     public string[] AreaCodes { get; set; } = Array.Empty<string>();
     public string[] AreaLabels { get; set; } = Array.Empty<string>();
+    /// <summary>Area codes whose building tileset metadata has a downloadable leaf overlapping this grid.</summary>
+    public string[]? BuildingTileAreaCodes { get; set; }
+    /// <summary>Area codes whose complete, trusted building tileset metadata has no leaf for this grid.</summary>
+    public string[]? NoBuildingTileAreaCodes { get; set; }
+    /// <summary>Area codes whose building tileset metadata is inconclusive for this grid.</summary>
+    public string[]? UnknownBuildingTileAreaCodes { get; set; }
 }
 
 /// <summary>Result payload emitted by the <c>plateau.onlineGrids</c> job.</summary>
@@ -423,6 +429,15 @@ public sealed class PlateauCkanDownloadRequest
 
     /// <summary>When true, re-download and overwrite resources already present on disk.</summary>
     public bool? Force { get; set; }
+
+    /// <summary>
+    /// Optional mesh codes from a grid coverage check. Sent together with <see cref="ArchiveStamp"/> and exactly one
+    /// resource URL, it downloads only those grids into a new partial package. Omit both for the whole resource.
+    /// </summary>
+    public string[]? MeshIds { get; set; }
+
+    /// <summary>The <c>archiveStamp</c> of the grid coverage check that listed <see cref="MeshIds"/>.</summary>
+    public string? ArchiveStamp { get; set; }
 }
 
 /// <summary>Payload of the <c>plateau.ckanDownloadCheck</c> request.</summary>
@@ -438,6 +453,28 @@ public sealed class PlateauCkanDownloadCheckRequest
 
     /// <summary>Optional romanized area name appended to the package folder, e.g. "Sumida-ku".</summary>
     public string? AreaName { get; set; }
+
+    /// <summary>
+    /// When true, also reads the directory of the single selected ZIP through byte ranges and returns the mesh codes
+    /// it holds with <see cref="PlateauCkanDownloadCheckResponse.ArchiveStamp"/>. Requires exactly one resource URL.
+    /// </summary>
+    public bool? InspectMeshes { get; set; }
+}
+
+/// <summary>ZIP contents for one mesh code. Not a claim about geographic coverage.</summary>
+[TsExport]
+public sealed class PlateauCkanMeshCoverage
+{
+    /// <summary>6- or 8-digit mesh code exactly as found in member names; a parent and its children are separate.</summary>
+    public string MeshId { get; set; } = string.Empty;
+
+    /// <summary>Supported PLATEAU theme folders with members for this code, e.g. "bldg", "dem".</summary>
+    public string[] Themes { get; set; } = Array.Empty<string>();
+
+    public int FileCount { get; set; }
+
+    /// <summary>Compressed member bytes, without ZIP lookups or protocol overhead.</summary>
+    public long CompressedBytes { get; set; }
 }
 
 /// <summary>Result of <c>plateau.ckanDownloadCheck</c>: which selected resources already exist locally.</summary>
@@ -446,6 +483,12 @@ public sealed class PlateauCkanDownloadCheckResponse
 {
     /// <summary>URLs (from the request) already downloaded in the target folder.</summary>
     public string[] ExistingUrls { get; set; } = Array.Empty<string>();
+
+    /// <summary>With <c>inspectMeshes</c>: the mesh codes the ZIP holds, sorted. Absent otherwise.</summary>
+    public PlateauCkanMeshCoverage[]? Meshes { get; set; }
+
+    /// <summary>With <c>inspectMeshes</c>: opaque stamp of the inspected ZIP, URL, code, year, area and destination.</summary>
+    public string? ArchiveStamp { get; set; }
 }
 
 /// <summary>Result payload emitted by the <c>plateau.ckanDownload</c> job.</summary>

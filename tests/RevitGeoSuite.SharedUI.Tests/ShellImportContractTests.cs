@@ -12,6 +12,7 @@ using Xunit;
 namespace RevitGeoSuite.SharedUI.Tests;
 
 /// <summary>Verifies RPC registration, bridge round-trip serialization, and EN/JA localization for station shell import.</summary>
+[Collection("UiLocalizer")]
 public sealed class ShellImportContractTests
 {
     private sealed class InspectStubHandler : IRpcHandler

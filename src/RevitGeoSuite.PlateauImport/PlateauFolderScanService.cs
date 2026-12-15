@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using RevitGeoSuite.Core.Plateau.Catalog.RemoteZip;
 using RevitGeoSuite.Core.Plateau.Schema;
 
 namespace RevitGeoSuite.PlateauImport;
@@ -84,11 +85,19 @@ public sealed class PlateauFolderScanService
             .OrderBy(path => path, StringComparer.OrdinalIgnoreCase);
         IEnumerable<string> themeFilteredFiles = FilterFilesByFeatureTypes(discoveredFiles, scanTarget, selectedFeatureTypes);
         string[] supportedFiles = FilterFilesForSelectedTiles(themeFilteredFiles, scanTarget, selectedTileIds);
+        // A package may be inside a larger udx tree. A marker can also arrive
+        // without any of the GML files or their timestamps changing.
+        bool partialPackage = PlateauPartialPackage.FindMarker(folderPath) is not null
+            || (scanTarget.IsRecursivePackageScan && supportedFiles
+                .Select(path => Path.GetDirectoryName(path))
+                .Distinct(StringComparer.Ordinal)
+                .Any(directory => PlateauPartialPackage.FindMarker(directory) is not null));
         string cacheKey = PlateauScanSessionCache.BuildPlateauKey(
             folderPath,
             scanTarget.SearchRootPath,
             scanTarget.IsRecursivePackageScan,
             supportedFiles,
+            partialPackage,
             selectedTileIds,
             selectedFeatureTypes);
         if (PlateauScanSessionCache.TryGetPlateau(cacheKey, out PlateauFolderScanResult? cachedResult) && cachedResult is not null)
@@ -247,6 +256,11 @@ public sealed class PlateauFolderScanService
             }
         }
 
+        if (partialPackage)
+        {
+            warnings.Add("This folder is a grid download with only some of its source's grids, so imports from it never remove other geometry and can't create or replace the ground.");
+        }
+
         if (supportedFiles.Length == 0)
         {
             warnings.Add(scanTarget.IsRecursivePackageScan
@@ -264,7 +278,8 @@ public sealed class PlateauFolderScanService
             SupportedFilePaths = supportedFiles,
             CityModels = models,
             WarningMessages = warnings,
-            UnreadableFilePaths = unreadableFiles
+            UnreadableFilePaths = unreadableFiles,
+            IsPartialPackage = partialPackage
         };
         PlateauScanSessionCache.StorePlateau(cacheKey, result);
         return result;
@@ -599,7 +614,8 @@ public sealed class PlateauFolderScanService
             CityModels = cachedResult.CityModels,
             WarningMessages = cachedResult.WarningMessages,
             UnreadableFilePaths = cachedResult.UnreadableFilePaths,
-            IsFromCache = true
+            IsFromCache = true,
+            IsPartialPackage = cachedResult.IsPartialPackage
         };
     }
 

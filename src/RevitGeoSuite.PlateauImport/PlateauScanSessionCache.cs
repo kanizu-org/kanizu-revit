@@ -42,6 +42,7 @@ internal static class PlateauScanSessionCache
         string searchRootPath,
         bool isRecursivePackageScan,
         IReadOnlyCollection<string> supportedFiles,
+        bool partialPackage,
         IEnumerable<string>? selectedTileIds = null,
         IEnumerable<PlateauFeatureType>? selectedFeatureTypes = null)
     {
@@ -51,6 +52,7 @@ internal static class PlateauScanSessionCache
             NormalizePath(folderPath),
             NormalizePath(searchRootPath),
             isRecursivePackageScan ? "recursive" : "top-level",
+            partialPackage ? "partial" : "full",
             BuildNormalizedValueList(selectedTileIds),
             BuildNormalizedValueList(selectedFeatureTypes?.Select(type => type.ToString()))
         };

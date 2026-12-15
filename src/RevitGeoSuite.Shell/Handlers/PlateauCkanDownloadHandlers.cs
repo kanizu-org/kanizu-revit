@@ -7,6 +7,7 @@ using System.Threading.Tasks;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using RevitGeoSuite.Core.Plateau.Catalog;
+using RevitGeoSuite.Core.Plateau.Catalog.RemoteZip;
 using RevitGeoSuite.PlateauImport.Online;
 using RevitGeoSuite.SharedUI.Shell;
 using RevitGeoSuite.SharedUI.Web.Contracts;
@@ -242,14 +243,20 @@ public sealed class PlateauCkanResourcesHandler : IRpcHandler
     }
 }
 
-/// <summary>Streams and extracts the selected CityGML resource ZIPs, returning the package folder.</summary>
+/// <summary>
+/// Streams and extracts the selected CityGML resource ZIPs, returning the package folder. With <c>meshIds</c> and
+/// <c>archiveStamp</c> from a grid coverage check it instead downloads only those grids of the one selected ZIP into
+/// a new partial package.
+/// </summary>
 public sealed class PlateauCkanDownloadHandler : IRpcHandler
 {
     private readonly JobManager jobs;
+    private readonly Func<PlateauGridDownloader> gridDownloader;
 
-    public PlateauCkanDownloadHandler(JobManager jobs)
+    public PlateauCkanDownloadHandler(JobManager jobs, Func<PlateauGridDownloader>? gridDownloader = null)
     {
         this.jobs = jobs ?? throw new ArgumentNullException(nameof(jobs));
+        this.gridDownloader = gridDownloader ?? (() => new PlateauGridDownloader(new HttpClientRangeTransport()));
     }
 
     public string Method => "plateau.ckanDownload";
@@ -280,12 +287,44 @@ public sealed class PlateauCkanDownloadHandler : IRpcHandler
 
         foreach (string resourceUrl in resourceUrls)
         {
-            if (!Uri.TryCreate(resourceUrl, UriKind.Absolute, out Uri? parsedUri) ||
-                !string.Equals(parsedUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ||
-                parsedUri.IsLoopback)
+            RequireRemoteHttps(resourceUrl);
+        }
+
+        JToken? meshToken = request?["meshIds"];
+        JToken? stampToken = request?["archiveStamp"];
+        // Only omitted or null optional fields denote the legacy whole-resource request.
+        if (meshToken is { Type: not JTokenType.Null } || stampToken is { Type: not JTokenType.Null })
+        {
+            if (meshToken is not JArray meshArray || meshArray.Any(token => token.Type != JTokenType.String)
+                || stampToken?.Type != JTokenType.String || string.IsNullOrWhiteSpace(stampToken.Value<string>()))
             {
-                throw new InvalidOperationException($"Unsupported download URL '{resourceUrl}'. Only remote HTTPS dataset URLs are allowed.");
+                throw new InvalidOperationException("A grid download needs both the selected grid codes and the stamp of their coverage check. Check grid coverage again.");
             }
+
+            string archiveStamp = stampToken.Value<string>()!;
+            if (resourceUrls.Length != 1)
+            {
+                throw new InvalidOperationException("Select exactly one ZIP resource to download single grids from.");
+            }
+
+            PlateauGridDownloader grid = gridDownloader();
+            IReadOnlyList<string> meshIds = grid.NormalizeMeshIds(meshArray.Select(token => token.Value<string>()!));
+            PlateauGridArchive archive = new PlateauGridArchive(resourceUrls[0], code, year, areaName, destinationFolder);
+            string gridJobId = jobs.Start(async (ct, progress) =>
+            {
+                CityGmlPackageDownloadResult gridResult = await grid
+                    .DownloadAsync(archive, meshIds, archiveStamp!, ReportDownload(progress), ct)
+                    .ConfigureAwait(false);
+                progress.Report(new JobProgress { Phase = "completed", Percent = 100, Message = "Grid download complete" });
+                return (object?)new PlateauCkanDownloadResponse
+                {
+                    FolderPath = gridResult.FolderPath,
+                    FilesExtracted = gridResult.FilesExtracted,
+                    Warnings = gridResult.Warnings.ToArray()
+                };
+            });
+
+            return Task.FromResult<object?>(new JobStarted { JobId = gridJobId });
         }
 
         string jobId = jobs.Start(async (ct, progress) =>
@@ -295,20 +334,7 @@ public sealed class PlateauCkanDownloadHandler : IRpcHandler
                 ? new CityGmlPackageDownloader(httpClient)
                 : new CityGmlPackageDownloader(httpClient, destinationFolder);
 
-            IProgress<CityGmlPackageDownloadProgress> downloadProgress = new Progress<CityGmlPackageDownloadProgress>(p =>
-            {
-                int percent = p.Total > 0
-                    ? (int)Math.Round((p.Completed + p.CurrentFileFraction) / p.Total * 100.0)
-                    : 0;
-                progress.Report(new JobProgress
-                {
-                    Phase = "downloading",
-                    Current = p.Completed,
-                    Total = p.Total,
-                    Percent = Math.Max(0, Math.Min(99, percent)),
-                    Message = $"Downloading {p.CurrentItem}…"
-                });
-            });
+            IProgress<CityGmlPackageDownloadProgress> downloadProgress = ReportDownload(progress);
 
             CityGmlPackageDownloadResult result = await downloader
                 .DownloadAsync(code, year, resourceUrls, downloadProgress, ct, areaName, force)
@@ -326,14 +352,52 @@ public sealed class PlateauCkanDownloadHandler : IRpcHandler
 
         return Task.FromResult<object?>(new JobStarted { JobId = jobId });
     }
+
+    private static IProgress<CityGmlPackageDownloadProgress> ReportDownload(IProgress<JobProgress> progress)
+        => new Progress<CityGmlPackageDownloadProgress>(p =>
+        {
+            int percent = p.Total > 0
+                ? (int)Math.Round((p.Completed + p.CurrentFileFraction) / p.Total * 100.0)
+                : 0;
+            progress.Report(new JobProgress
+            {
+                Phase = "downloading",
+                Current = p.Completed,
+                Total = p.Total,
+                Percent = Math.Max(0, Math.Min(99, percent)),
+                Message = $"Downloading {p.CurrentItem}…"
+            });
+        });
+
+    internal static void RequireRemoteHttps(string resourceUrl)
+    {
+        if (!Uri.TryCreate(resourceUrl, UriKind.Absolute, out Uri? parsedUri) ||
+            !string.Equals(parsedUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ||
+            parsedUri.IsLoopback)
+        {
+            throw new InvalidOperationException($"Unsupported download URL '{resourceUrl}'. Only remote HTTPS dataset URLs are allowed.");
+        }
+    }
 }
 
-/// <summary>Reports which of the selected CityGML resources are already downloaded in the target folder.</summary>
+/// <summary>
+/// Reports which of the selected CityGML resources are already downloaded in the target folder. With
+/// <c>inspectMeshes</c> it also reads the one selected ZIP's directory through byte ranges and lists its mesh codes.
+/// </summary>
 public sealed class PlateauCkanDownloadCheckHandler : IRpcHandler
 {
+    private static readonly TimeSpan InspectTimeout = TimeSpan.FromMinutes(2);
+
+    private readonly Func<PlateauGridDownloader> gridDownloader;
+
+    public PlateauCkanDownloadCheckHandler(Func<PlateauGridDownloader>? gridDownloader = null)
+    {
+        this.gridDownloader = gridDownloader ?? (() => new PlateauGridDownloader(new HttpClientRangeTransport()));
+    }
+
     public string Method => "plateau.ckanDownloadCheck";
 
-    public Task<object?> HandleAsync(object? payload)
+    public async Task<object?> HandleAsync(object? payload)
     {
         JObject? request = payload as JObject;
         string code = request?.Value<string>("code") ?? string.Empty;
@@ -355,7 +419,52 @@ public sealed class PlateauCkanDownloadCheckHandler : IRpcHandler
             existing = downloader.GetAlreadyDownloaded(code, year, areaName, resourceUrls).ToArray();
         }
 
-        return Task.FromResult<object?>(new PlateauCkanDownloadCheckResponse { ExistingUrls = existing });
+        if (request?.Value<bool?>("inspectMeshes") != true)
+        {
+            return new PlateauCkanDownloadCheckResponse { ExistingUrls = existing };
+        }
+
+        if (string.IsNullOrWhiteSpace(code))
+        {
+            throw new InvalidOperationException("A municipality code is required.");
+        }
+
+        if (resourceUrls.Length != 1)
+        {
+            throw new InvalidOperationException("Select exactly one ZIP resource to check its grid coverage.");
+        }
+
+        PlateauCkanDownloadHandler.RequireRemoteHttps(resourceUrls[0]);
+        PlateauGridDownloader grid = gridDownloader();
+        PlateauGridInspection inspection;
+        using (CancellationTokenSource timeout = new CancellationTokenSource(InspectTimeout))
+        {
+            try
+            {
+                inspection = await grid
+                    .InspectAsync(new PlateauGridArchive(resourceUrls[0], code, year, areaName, destinationFolder), timeout.Token)
+                    .ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+            {
+                throw new TimeoutException("Checking grid coverage took too long. Try again, or download the whole resource.");
+            }
+        }
+
+        return new PlateauCkanDownloadCheckResponse
+        {
+            ExistingUrls = existing,
+            Meshes = inspection.Meshes
+                .Select(mesh => new PlateauCkanMeshCoverage
+                {
+                    MeshId = mesh.MeshId,
+                    Themes = mesh.Themes.ToArray(),
+                    FileCount = mesh.FileCount,
+                    CompressedBytes = mesh.CompressedBytes
+                })
+                .ToArray(),
+            ArchiveStamp = inspection.ArchiveStamp
+        };
     }
 }
 

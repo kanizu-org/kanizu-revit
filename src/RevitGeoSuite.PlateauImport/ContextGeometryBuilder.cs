@@ -325,7 +325,7 @@ public sealed class ContextGeometryBuilder
             SelectedTileIds = selectedTiles.OrderBy(tileId => tileId, StringComparer.Ordinal).ToArray(),
             Shapes = shapes,
             WarningMessages = warnings,
-            IncompleteScan = scanResult.WarningMessages.Count > 0,
+            IncompleteScan = scanResult.WarningMessages.Count > 0 || scanResult.IsPartialPackage,
             SkippedFeatures = skipped,
             SourceFeatureCount = sourceFeatureCount,
             PreparedSurfaceCount = preparedSurfaceCount,
@@ -359,6 +359,11 @@ public sealed class ContextGeometryBuilder
         // Terrain that the selection asked for but the scan could not deliver. The ground import must not
         // replace complete terrain with what is left, so each gap travels with the sampler.
         List<string> gaps = new List<string>();
+        if (scanResult.IsPartialPackage)
+        {
+            gaps.Add("This folder is a grid download with only some of its source's grids, so it can't show that the ground is complete. Import the ground from a complete package or from the online terrain.");
+        }
+
         foreach (string path in scanResult.UnreadableFilePaths)
         {
             gaps.Add(string.Format(

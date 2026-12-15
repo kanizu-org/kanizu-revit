@@ -2,10 +2,12 @@
 <script lang="ts">
   import type { OnlineBasemapCategory, RadiusOutcome, SelectionContextStatus, SourceType } from './types'
   import { t } from '$lib/i18n'
-  import { Button, Checkbox, Field, Input } from '$lib/kit'
+  import { Button, Checkbox, Field, Input, Segmented } from '$lib/kit'
+  import { countBuildingTiles, noSelectedGridHasBuildingTiles } from '$lib/plateau/buildingTiles'
   import type { RadiusMeters } from '$lib/plateau/radius'
   import { formatFileSize, resolveSolidsChoice, type FeatureType, type SelectionContext, type SolidGeometry } from '$lib/plateau/selection'
   import AreaControl from './AreaControl.svelte'
+  import BuildingTileCoverage from './BuildingTileCoverage.svelte'
   import RemovableChip from './RemovableChip.svelte'
   import SelectionReview from './SelectionReview.svelte'
   import SolidsOptions from './SolidsOptions.svelte'
@@ -21,6 +23,8 @@
     groundGeoidOffsetMeters: number | null
     groundRadiusMeters: number
     groundSpacingMeters: number
+    /** Where online terrain comes from: PLATEAU terrain on Cesium ion, or the GSI elevation tiles. */
+    groundTerrainSource: 'plateau' | 'gsi'
     ionToken: string
     onlineBasemapCategories: Set<OnlineBasemapCategory>
     onlineBasemapCategoryOptions: { id: OnlineBasemapCategory; label: string; description: string }[]
@@ -43,7 +47,7 @@
     uncheckedFeatureTypes: Set<FeatureType>
   }
 
-  let { activeOnlineAreas, context, contextStatus, fmt, folderPath, geometryMode = $bindable(), groundGeoidOffsetMeters = $bindable(), groundRadiusMeters = $bindable(), groundSpacingMeters = $bindable(), ionToken = $bindable(), onlineBasemapCategories, onlineBasemapCategoryOptions, projectTitle, radiusMeters = $bindable(), radiusOutcome, removeOnlineArea, runImport, selectGeometry, selectWithinRadius, selectedTiles, solidGeometry, source, submitting, tiles, toggleFeatureType, toggleOnlineBasemapCategory, uncheckedFeatureTypes }: Props = $props()
+  let { activeOnlineAreas, context, contextStatus, fmt, folderPath, geometryMode = $bindable(), groundGeoidOffsetMeters = $bindable(), groundRadiusMeters = $bindable(), groundSpacingMeters = $bindable(), groundTerrainSource = $bindable(), ionToken = $bindable(), onlineBasemapCategories, onlineBasemapCategoryOptions, projectTitle, radiusMeters = $bindable(), radiusOutcome, removeOnlineArea, runImport, selectGeometry, selectWithinRadius, selectedTiles, solidGeometry, source, submitting, tiles, toggleFeatureType, toggleOnlineBasemapCategory, uncheckedFeatureTypes }: Props = $props()
 
   const modes = $derived([
     {
@@ -64,7 +68,9 @@
       id: 'ground' as const,
       label: $t('Import.GeometryMode.Ground', 'Ground / terrain (topography)'),
       description: source === 'online'
-        ? $t('Import.Online.GeometryMode.GroundDesc', 'Native Revit topography from PLATEAU terrain (Cesium Ion), around the project')
+        ? groundTerrainSource === 'gsi'
+          ? $t('Import.Online.GeometryMode.GroundDescGsi', 'Native Revit topography from GSI elevation tiles, around the project')
+          : $t('Import.Online.GeometryMode.GroundDesc', 'Native Revit topography from PLATEAU terrain (Cesium Ion), around the project')
         : $t('Import.GeometryMode.GroundDesc', 'Native Revit topography from the PLATEAU DEM, at correct heights')
     }
   ])
@@ -72,7 +78,16 @@
   // The solids controls belong to a local solids import only; every other output keeps its own request.
   const solidsChoice = $derived(resolveSolidsChoice(source === 'local' && geometryMode === 'solids' ? context : null, uncheckedFeatureTypes, solidGeometry))
   const onlineGround = $derived(source === 'online' && geometryMode === 'ground')
+  const gsiGround = $derived(onlineGround && groundTerrainSource === 'gsi')
+  const terrainSources = $derived([
+    { value: 'plateau' as const, label: $t('Import.Ground.Source.Plateau', 'PLATEAU (Cesium ion)') },
+    { value: 'gsi' as const, label: $t('Import.Ground.Source.Gsi', 'GSI elevation tiles') }
+  ])
   const noCategory = $derived(solidsChoice.featureTypes?.length === 0)
+  // Building tiles matter to online building solids only. DXF and ground keep every grid: roads and
+  // water can lie where the building dataset has no tile.
+  const buildingTiles = $derived(source === 'online' && geometryMode === 'solids' ? countBuildingTiles(tiles, selectedTiles) : null)
+  const noBuildingTiles = $derived(!!buildingTiles && noSelectedGridHasBuildingTiles(buildingTiles))
 </script>
 
 <div class="flex flex-col gap-3">
@@ -147,6 +162,26 @@
     <SolidsOptions choice={solidsChoice} featureTypes={context.featureTypes} solidGeometries={context.solidGeometries} {selectGeometry} {toggleFeatureType} />
   {/if}
 
+  {#if buildingTiles}
+    <BuildingTileCoverage blocked={noBuildingTiles} counts={buildingTiles} {fmt} />
+  {/if}
+
+  {#if onlineGround}
+    <!-- Which dataset the terrain comes from. Choosing one sends nothing; only the import button does. -->
+    <section aria-labelledby="ground-source-title" aria-describedby="ground-source-note" class="flex flex-col gap-1.5">
+      <h2 id="ground-source-title" class="text-small font-medium text-foreground">{$t('Import.Ground.Source.Title', 'Terrain source')}</h2>
+      <Segmented fill options={terrainSources} bind:value={groundTerrainSource} label={$t('Import.Ground.Source.Title', 'Terrain source')} />
+      <div id="ground-source-note" class="flex flex-col gap-1 text-small text-muted-foreground">
+        {#if gsiGround}
+          <p>{$t('Import.Ground.Source.GsiNote', 'Elevation tiles published by the Geospatial Information Authority of Japan (GSI), fetched around the georeferenced project. No Cesium ion account or token is needed. The heights are already elevations, so no geoid correction is applied. The result states the resolution that was used.')}</p>
+          <p>{$t('Import.Ground.Source.GsiAttribution', 'Source: GSI elevation tiles, Geospatial Information Authority of Japan (国土地理院)')}</p>
+        {:else}
+          <p>{$t('Import.Ground.Source.PlateauNote', 'PLATEAU terrain streamed from Cesium ion. A Cesium ion access token is needed. Without an ion account, choose GSI elevation tiles instead.')}</p>
+        {/if}
+      </div>
+    </section>
+  {/if}
+
   {#if geometryMode === 'ground'}
     <div class="flex flex-col gap-2">
       <span class="text-small font-medium text-foreground">{$t('Import.Ground.Title', 'Ground resolution')}</span>
@@ -154,18 +189,23 @@
         <Input id="ground-spacing" type="number" mono min="2" max="100" step="1" bind:value={groundSpacingMeters} />
       </Field>
       {#if source === 'online'}
-        <Field label={$t('Import.Osm.TokenLabel', 'Cesium Ion Access Token')} id="ground-ion-token" hint={$t('Import.Osm.TokenHelp', 'Get a free token at ion.cesium.com')}>
-          <Input id="ground-ion-token" type="password" mono bind:value={ionToken} placeholder={$t('Import.Osm.TokenPlaceholder', 'Paste your Cesium Ion token...')} />
-        </Field>
+        <!-- GSI needs no ion token, and its heights are elevations already: no geoid control. -->
+        {#if !gsiGround}
+          <Field label={$t('Import.Osm.TokenLabel', 'Cesium Ion Access Token')} id="ground-ion-token" hint={$t('Import.Osm.TokenHelp', 'Get a free token at ion.cesium.com')}>
+            <Input id="ground-ion-token" type="password" mono bind:value={ionToken} placeholder={$t('Import.Osm.TokenPlaceholder', 'Paste your Cesium Ion token...')} />
+          </Field>
+        {/if}
         <Field label={$t('Import.Ground.Radius', 'Radius around project (m)')} id="ground-radius">
           <Input id="ground-radius" type="number" mono min="100" max="5000" step="50" bind:value={groundRadiusMeters} />
         </Field>
-        <Field label={$t('Import.Ground.GeoidOffset', 'Geoid undulation (m)')} id="ground-geoid">
-          <Input id="ground-geoid" type="number" mono min="-150" max="150" step="0.1" placeholder="EGM2008" bind:value={groundGeoidOffsetMeters} />
-        </Field>
-        <p class="text-small text-muted-foreground">
-          {$t('Import.Ground.OnlineHint', 'PLATEAU terrain is fetched around the georeferenced project. Cesium heights are ellipsoidal — local EGM2008 geoid correction is applied automatically by default. Leave blank for EGM2008, or enter a manual override in metres.')}
-        </p>
+        {#if !gsiGround}
+          <Field label={$t('Import.Ground.GeoidOffset', 'Geoid undulation (m)')} id="ground-geoid">
+            <Input id="ground-geoid" type="number" mono min="-150" max="150" step="0.1" placeholder="EGM2008" bind:value={groundGeoidOffsetMeters} />
+          </Field>
+          <p class="text-small text-muted-foreground">
+            {$t('Import.Ground.OnlineHint', 'PLATEAU terrain is fetched around the georeferenced project. Cesium heights are ellipsoidal — local EGM2008 geoid correction is applied automatically by default. Leave blank for EGM2008, or enter a manual override in metres.')}
+          </p>
+        {/if}
       {:else}
         <p class="text-small text-muted-foreground">
           {$t('Import.Ground.Hint', 'Smaller spacing = more detail and more points. Requires tiles that include a dem (Relief) dataset.')}
@@ -217,9 +257,9 @@
     class="w-full"
     icon="download"
     busy={submitting}
-    aria-describedby={geometryMode === 'dxf' ? 'import-dxf-note' : undefined}
+    aria-describedby={geometryMode === 'dxf' ? 'import-dxf-note' : noBuildingTiles ? 'import-building-tiles-blocked' : undefined}
     onclick={runImport}
-    disabled={(selectedTiles.size === 0 && !onlineGround) || (source === 'online' && geometryMode === 'dxf' && onlineBasemapCategories.size === 0) || noCategory}
+    disabled={(selectedTiles.size === 0 && !onlineGround) || (source === 'online' && geometryMode === 'dxf' && onlineBasemapCategories.size === 0) || noCategory || noBuildingTiles}
   >
     {#if geometryMode === 'ground'}
       {$t('Import.Button.ImportGround', 'Import Ground')}

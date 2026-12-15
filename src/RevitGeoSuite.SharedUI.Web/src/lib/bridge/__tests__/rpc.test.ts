@@ -266,6 +266,40 @@ describe('rpc bridge', () => {
     }
   })
 
+  it.each([
+    ['plateau.context.inspect', { documentId: 'project' }],
+    ['plateau.ckanDownloadCheck', { inspectMeshes: true }]
+  ] as const)('lets %s finish a slow inspection and times out a stalled one', async (method, payload) => {
+    vi.useFakeTimers()
+    try {
+      const { request, LONG_REQUEST_TIMEOUT_MS } = await import('../rpc')
+      const completed = request(method, payload)
+      const response = expect(completed).resolves.toEqual({ ok: true })
+      const stalled = expect(request(method, payload)).rejects.toMatchObject({ code: 'RPC_TIMEOUT' })
+      const sent = postedMessages[0] as RpcEnvelope
+
+      await vi.advanceTimersByTimeAsync(90_000)
+      simulateResponse({ kind: 'res', id: sent.id, method, payload: { ok: true } })
+      await response
+      await vi.advanceTimersByTimeAsync(LONG_REQUEST_TIMEOUT_MS)
+      await stalled
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps the quick local ZIP presence check on the default timeout', async () => {
+    vi.useFakeTimers()
+    try {
+      const { request, DEFAULT_REQUEST_TIMEOUT_MS } = await import('../rpc')
+      const result = expect(request('plateau.ckanDownloadCheck', {})).rejects.toMatchObject({ code: 'RPC_TIMEOUT' })
+      await vi.advanceTimersByTimeAsync(DEFAULT_REQUEST_TIMEOUT_MS + 10)
+      await result
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('still times out hung job-start RPCs at the default timeout', async () => {
     vi.useFakeTimers()
     try {

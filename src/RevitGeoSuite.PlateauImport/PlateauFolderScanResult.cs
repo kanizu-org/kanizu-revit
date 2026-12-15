@@ -25,6 +25,12 @@ public sealed class PlateauFolderScanResult
 
     public bool IsFromCache { get; set; }
 
+    /// <summary>
+    /// The folder belongs to a grid (partial) package: it holds only some meshes of its source, so nothing missing
+    /// from it may be treated as removed. Set from the package marker alone, whatever the individual files say.
+    /// </summary>
+    public bool IsPartialPackage { get; set; }
+
     /// <summary>Keep the scan and its warnings intact in the cache. Mixed files can contribute several themes.</summary>
     public PlateauFolderScanResult ForFeatureTypes(IReadOnlyCollection<PlateauFeatureType> types)
     {
@@ -68,7 +74,8 @@ public sealed class PlateauFolderScanResult
             CityModels = models,
             WarningMessages = WarningMessages,
             UnreadableFilePaths = UnreadableFilePaths,
-            IsFromCache = IsFromCache
+            IsFromCache = IsFromCache,
+            IsPartialPackage = IsPartialPackage
         };
     }
 }
