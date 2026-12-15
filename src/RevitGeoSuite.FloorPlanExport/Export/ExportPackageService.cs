@@ -4,6 +4,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
 using System.Linq;
+using System.Text;
 using System.Threading;
 using Newtonsoft.Json;
 using RevitGeoSuite.FloorPlanExport.Core.Coordinates;
@@ -17,6 +18,8 @@ namespace RevitGeoSuite.FloorPlanExport.Export;
 
 public sealed class ExportPackageService
 {
+    private static readonly Encoding Utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+
     public ExportPackageResult BuildPackage(
         PreparedExportSession session,
         ExportDiagnosticsReport report,
@@ -71,21 +74,16 @@ public sealed class ExportPackageService
         }
 
         string? verticalSidecarPath = exportResult.VerticalCirculationSidecarPath;
-        if (!string.IsNullOrWhiteSpace(verticalSidecarPath) && File.Exists(verticalSidecarPath))
+        string? verticalSidecarJson = exportResult.VerticalCirculationSidecarJson;
+        if (!string.IsNullOrWhiteSpace(verticalSidecarPath)
+            && (verticalSidecarJson != null || File.Exists(verticalSidecarPath)))
         {
-            string sidecarOutputPath = verticalSidecarPath!;
-            if (!string.IsNullOrWhiteSpace(packageDirectory))
-            {
-                sidecarOutputPath = Path.Combine(packageDirectory!, Path.GetFileName(verticalSidecarPath));
-                File.Copy(verticalSidecarPath, sidecarOutputPath, overwrite: true);
-            }
-
-            manifest.Files.Add(new ExportPackageManifestFile
-            {
-                Kind = "vertical-circulation-v2",
-                RelativePath = Path.GetFileName(sidecarOutputPath) ?? string.Empty,
-                OutputFilePath = sidecarOutputPath,
-            });
+            WriteVerticalCirculationSidecar(
+                manifest,
+                packageDirectory,
+                verticalSidecarPath!,
+                verticalSidecarJson,
+                onOutputWritten);
         }
 
         if (!string.IsNullOrWhiteSpace(packageDirectory))
@@ -165,6 +163,153 @@ public sealed class ExportPackageService
         }
 
         return new ExportPackageResult(manifest, packageDirectory, manifestPath, validationResult, qgisProjectPath, qgisArtifactPaths);
+    }
+
+    /// <summary>
+    /// Attaches a standalone vertical-circulation v2 handover published at export commit to an already
+    /// built <see cref="ExportPackageResult"/>: writes the exact committed JSON text captured under the
+    /// standalone lock into the handoff package (never rereading the public output file) and updates
+    /// <c>package-manifest.json</c>.
+    /// </summary>
+    public void AttachPublishedVerticalCirculation(
+        ExportPackageResult packageResult,
+        string sidecarPath,
+        string exactSidecarJson,
+        Action<string>? onOutputWritten = null)
+    {
+        if (packageResult is null)
+        {
+            throw new ArgumentNullException(nameof(packageResult));
+        }
+
+        if (string.IsNullOrWhiteSpace(sidecarPath))
+        {
+            throw new ArgumentException("Sidecar path is required.", nameof(sidecarPath));
+        }
+
+        if (exactSidecarJson is null)
+        {
+            throw new ArgumentNullException(nameof(exactSidecarJson));
+        }
+
+        WriteVerticalCirculationSidecar(
+            packageResult.Manifest,
+            packageResult.PackageDirectory,
+            sidecarPath,
+            exactSidecarJson,
+            onOutputWritten);
+
+        if (!string.IsNullOrWhiteSpace(packageResult.ManifestPath))
+        {
+            WriteUtf8NoBomAtomically(
+                packageResult.ManifestPath!,
+                JsonConvert.SerializeObject(packageResult.Manifest, Formatting.Indented));
+        }
+    }
+
+    /// <summary>
+    /// Refreshes <c>qa-report.json</c> inside an existing handoff package after post-commit warnings
+    /// (for example standalone handover publication warnings) are recorded.
+    /// </summary>
+    public void RefreshQaReport(ExportDiagnosticsReport report, ExportPackageResult packageResult)
+    {
+        if (report is null || packageResult is null || string.IsNullOrWhiteSpace(packageResult.PackageDirectory))
+        {
+            return;
+        }
+
+        string qaPath = Path.Combine(packageResult.PackageDirectory!, "qa-report.json");
+        if (!File.Exists(qaPath))
+        {
+            return;
+        }
+
+        WriteQaReportContent(report, packageResult.Manifest, qaPath);
+    }
+
+    internal static void WriteVerticalCirculationSidecar(
+        ExportPackageManifest manifest,
+        string? packageDirectory,
+        string sidecarPath,
+        string? exactSidecarJson,
+        Action<string>? onOutputWritten = null)
+    {
+        if (manifest is null)
+        {
+            throw new ArgumentNullException(nameof(manifest));
+        }
+
+        if (string.IsNullOrWhiteSpace(sidecarPath))
+        {
+            throw new ArgumentException("Sidecar path is required.", nameof(sidecarPath));
+        }
+
+        string sidecarOutputPath = sidecarPath;
+        if (!string.IsNullOrWhiteSpace(packageDirectory))
+        {
+            sidecarOutputPath = Path.Combine(packageDirectory!, Path.GetFileName(sidecarPath));
+            if (exactSidecarJson != null)
+            {
+                WriteUtf8NoBomAtomically(sidecarOutputPath, exactSidecarJson);
+            }
+            else
+            {
+                File.Copy(sidecarPath, sidecarOutputPath, overwrite: true);
+            }
+
+            onOutputWritten?.Invoke(packageDirectory!);
+        }
+
+        manifest.Files.RemoveAll(file =>
+            string.Equals(file.Kind, "vertical-circulation-v2", StringComparison.Ordinal));
+        manifest.Files.Add(new ExportPackageManifestFile
+        {
+            Kind = "vertical-circulation-v2",
+            RelativePath = Path.GetFileName(sidecarOutputPath) ?? string.Empty,
+            OutputFilePath = sidecarOutputPath,
+        });
+    }
+
+    private static void WriteUtf8NoBomAtomically(string filePath, string text)
+    {
+        string fullPath = Path.GetFullPath(filePath);
+        string directory = Path.GetDirectoryName(fullPath)
+            ?? throw new ArgumentException($"'{filePath}' has no directory.", nameof(filePath));
+        Directory.CreateDirectory(directory);
+        string temp = Path.Combine(directory, $".{Path.GetFileName(fullPath)}.{Guid.NewGuid():N}.tmp");
+        try
+        {
+            byte[] bytes = Utf8NoBom.GetBytes(text);
+            using (FileStream stream = new(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                stream.Write(bytes, 0, bytes.Length);
+                stream.Flush(flushToDisk: true);
+            }
+
+            if (File.Exists(fullPath))
+            {
+                try
+                {
+                    File.Replace(temp, fullPath, destinationBackupFileName: null);
+                }
+                catch (Exception ex) when ((ex is IOException || ex is PlatformNotSupportedException) && File.Exists(temp))
+                {
+                    File.Delete(fullPath);
+                    File.Move(temp, fullPath);
+                }
+            }
+            else
+            {
+                File.Move(temp, fullPath);
+            }
+        }
+        finally
+        {
+            if (File.Exists(temp))
+            {
+                File.Delete(temp);
+            }
+        }
     }
 
     private static ExportPackageManifest BuildManifest(
@@ -307,6 +452,17 @@ public sealed class ExportPackageService
     private static void WriteQaReport(ExportDiagnosticsReport report, ExportPackageManifest manifest, string packageDirectory)
     {
         string qaPath = Path.Combine(packageDirectory, "qa-report.json");
+        WriteQaReportContent(report, manifest, qaPath);
+        manifest.Files.Add(new ExportPackageManifestFile
+        {
+            Kind = "qa-report",
+            RelativePath = "qa-report.json",
+            OutputFilePath = qaPath,
+        });
+    }
+
+    private static void WriteQaReportContent(ExportDiagnosticsReport report, ExportPackageManifest manifest, string qaPath)
+    {
         object qaReport = new
         {
             report.SourceModelName,
@@ -336,13 +492,7 @@ public sealed class ExportPackageService
             }),
             PackageValidation = manifest.ValidationResult,
         };
-        File.WriteAllText(qaPath, JsonConvert.SerializeObject(qaReport, Formatting.Indented));
-        manifest.Files.Add(new ExportPackageManifestFile
-        {
-            Kind = "qa-report",
-            RelativePath = "qa-report.json",
-            OutputFilePath = qaPath,
-        });
+        WriteUtf8NoBomAtomically(qaPath, JsonConvert.SerializeObject(qaReport, Formatting.Indented));
     }
 
     private static string WriteQgisArtifacts(

@@ -222,4 +222,11 @@ public sealed class ExportDialogResult
     public ExportFormat OutputFormat { get; set; } = ExportFormat.GeoPackage;
 
     public string OutputNamePrefix { get; set; } = string.Empty;
+
+    /// <summary>
+    /// True when the output folder is a package's staging <c>gis/</c>: <c>vertical_circulation.v2.json</c> is
+    /// then a draft that the package publisher chains to its destination's lineage. False (default) for a
+    /// standalone export, which continues the output folder's own lineage.
+    /// </summary>
+    public bool StageVerticalCirculationForPackage { get; set; }
 }

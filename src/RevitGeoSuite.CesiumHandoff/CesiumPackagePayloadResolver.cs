@@ -16,8 +16,12 @@ internal static class CesiumPackagePayloadResolver
     /// <summary>Written by the GIS export beside its GeoPackage; Kanizu reads it by this name.</summary>
     private const string GisFieldListFileName = "gis-fields.json";
 
-    /// <summary>Additive symmetrical vertical-circulation v2 sidecar written beside GIS artifacts.</summary>
-    private const string VerticalCirculationSidecarFileName = "vertical_circulation.v2.json";
+    /// <summary>
+    /// Before <c>gis.verticalCirculationV2</c> existed, this sidecar beside a GIS artifact was part of
+    /// the payload wherever it was on disk. Packages without the field keep that meaning; new packages
+    /// never hold an undeclared one.
+    /// </summary>
+    private const string LegacyVerticalCirculationSidecarFileName = CesiumVerticalCirculationV2.FileName;
 
     /// <summary>
     /// Every file of the package but the manifest itself, relative to <paramref name="root"/>:
@@ -44,11 +48,32 @@ internal static class CesiumPackagePayloadResolver
 
         if (manifest.Gis is not null)
         {
+            string? verticalCirculation = manifest.Gis.VerticalCirculationV2;
+            if (verticalCirculation is not null)
+            {
+                string declared = string.IsNullOrWhiteSpace(verticalCirculation)
+                    || Path.IsPathRooted(verticalCirculation)
+                    || verticalCirculation.IndexOf('\\') >= 0
+                    ? string.Empty
+                    : NormalizeRelativePath(fullRoot, verticalCirculation);
+                if (!declared.StartsWith("gis/", StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new InvalidOperationException(
+                        $"gis.verticalCirculationV2 '{verticalCirculation}' is not a package-relative path inside 'gis/' with '/' separators.");
+                }
+
+                paths.Add(declared);
+            }
+
             foreach (CesiumPackageGisArtifact artifact in manifest.Gis.Artifacts ?? new List<CesiumPackageGisArtifact>())
             {
                 AddPath(fullRoot, paths, artifact.Path);
                 AddGisSidecar(fullRoot, paths, artifact.Path, GisFieldListFileName);
-                AddGisSidecar(fullRoot, paths, artifact.Path, VerticalCirculationSidecarFileName);
+                if (verticalCirculation is null)
+                {
+                    AddGisSidecar(fullRoot, paths, artifact.Path, LegacyVerticalCirculationSidecarFileName);
+                }
+
                 if (string.Equals(Path.GetExtension(artifact.Path), ".shp", StringComparison.OrdinalIgnoreCase))
                 {
                     AddShapefileComponents(fullRoot, paths, artifact.Path);

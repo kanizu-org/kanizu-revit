@@ -763,7 +763,20 @@ public sealed class FloorGeoPackageExporter
         PreparedExportSession session,
         Action<ExportProgressUpdate>? progressCallback = null,
         CancellationToken cancellationToken = default,
-        Action<string>? onOutputWritten = null)
+        Action<string>? onOutputWritten = null) =>
+        WritePreparedExport(
+            session,
+            progressCallback,
+            cancellationToken,
+            onOutputWritten,
+            deferStandaloneVerticalCirculationPublication: false);
+
+    internal FloorGeoPackageExportResult WritePreparedExport(
+        PreparedExportSession session,
+        Action<ExportProgressUpdate>? progressCallback,
+        CancellationToken cancellationToken,
+        Action<string>? onOutputWritten,
+        bool deferStandaloneVerticalCirculationPublication)
     {
         if (session is null)
         {
@@ -831,73 +844,114 @@ public sealed class FloorGeoPackageExporter
         GpkgWriter? gpkgWriter = session.OutputFormat == ExportFormat.GeoPackage ? new GpkgWriter() : null;
         ShapefileWriter? shpWriter = isShapefile ? new ShapefileWriter() : null;
 
-        foreach (ArtifactPlan plan in artifactPlans)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-
-            if (!plan.ShouldWrite)
-            {
-                ExportArtifactReuse.CopyReusableArtifact(plan.ReuseSourcePath!, plan.OutputFilePath);
-                onOutputWritten?.Invoke(session.OutputDirectory);
-                result.AddArtifactResult(plan.ToResult(ArtifactDisposition.ReusedFromBaseline));
-                continue;
-            }
-
-            progressCallback?.Invoke(new ExportProgressUpdate(completedSteps, totalSteps, $"Writing {plan.ArtifactName}..."));
-
-            ExportLayer[] layers = plan.Layers
-                .Select(layerPlan =>
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    ExportLayer prepared = PrepareLayerForWrite(layerPlan.Layer, shouldTransform, sourceCoordinateSystem, targetCoordinateSystem);
-                    return isLegacyShapefile ? LegacyShapefileLayerConverter.Convert(prepared) : prepared;
-                })
-                .ToArray();
-
-            if (shpWriter != null)
-            {
-                shpWriter.Write(plan.OutputFilePath, session.OutputEpsg, layers, cancellationToken);
-            }
-            else
-            {
-                gpkgWriter!.Write(plan.OutputFilePath, session.OutputEpsg, layers, cancellationToken);
-            }
-
-            onOutputWritten?.Invoke(session.OutputDirectory);
-            result.AddArtifactResult(plan.ToResult(ArtifactDisposition.Written));
-            completedSteps++;
-            progressCallback?.Invoke(new ExportProgressUpdate(completedSteps, totalSteps, $"Exported {plan.ArtifactName}"));
-        }
-
-        cancellationToken.ThrowIfCancellationRequested();
-
         string sidecarPath = Path.Combine(
             session.OutputDirectory,
             VerticalCirculationHandoverV2Exporter.DefaultFileName);
-        if (session.EmitVerticalCirculationSidecar && session.Prepared.HasVerticalHandoverElements)
+        try
         {
-            TryWriteVerticalCirculationSidecar(
+            foreach (ArtifactPlan plan in artifactPlans)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+
+                if (!plan.ShouldWrite)
+                {
+                    ExportArtifactReuse.CopyReusableArtifact(plan.ReuseSourcePath!, plan.OutputFilePath);
+                    onOutputWritten?.Invoke(session.OutputDirectory);
+                    result.AddArtifactResult(plan.ToResult(ArtifactDisposition.ReusedFromBaseline));
+                    continue;
+                }
+
+                progressCallback?.Invoke(new ExportProgressUpdate(completedSteps, totalSteps, $"Writing {plan.ArtifactName}..."));
+
+                ExportLayer[] layers = plan.Layers
+                    .Select(layerPlan =>
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        ExportLayer prepared = PrepareLayerForWrite(layerPlan.Layer, shouldTransform, sourceCoordinateSystem, targetCoordinateSystem);
+                        return isLegacyShapefile ? LegacyShapefileLayerConverter.Convert(prepared) : prepared;
+                    })
+                    .ToArray();
+
+                if (shpWriter != null)
+                {
+                    shpWriter.Write(plan.OutputFilePath, session.OutputEpsg, layers, cancellationToken);
+                }
+                else
+                {
+                    gpkgWriter!.Write(plan.OutputFilePath, session.OutputEpsg, layers, cancellationToken);
+                }
+
+                onOutputWritten?.Invoke(session.OutputDirectory);
+                result.AddArtifactResult(plan.ToResult(ArtifactDisposition.Written));
+                completedSteps++;
+                progressCallback?.Invoke(new ExportProgressUpdate(completedSteps, totalSteps, $"Exported {plan.ArtifactName}"));
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+        catch
+        {
+            // Package mode writes into a private staging gis/ folder owned exclusively by this export.
+            // Standalone mode has not published any handover yet, so failure or cancellation must not
+            // clear a previously committed or competing writer's sidecar.
+            if (session.StageVerticalCirculationForPackage)
+            {
+                TryDeleteStaleSidecar(sidecarPath, result);
+            }
+
+            throw;
+        }
+
+        if (session.StageVerticalCirculationForPackage)
+        {
+            if (session.EmitVerticalCirculationSidecar && session.Prepared.HasVerticalHandoverElements)
+            {
+                TryWritePackageVerticalCirculationDraft(
+                    session,
+                    sidecarPath,
+                    shouldTransform,
+                    sourceCoordinateSystem,
+                    targetCoordinateSystem,
+                    result);
+                if (!string.IsNullOrWhiteSpace(result.VerticalCirculationSidecarPath))
+                {
+                    onOutputWritten?.Invoke(session.OutputDirectory);
+                }
+            }
+            else
+            {
+                TryDeleteStaleSidecar(sidecarPath, result);
+            }
+        }
+        else
+        {
+            VerticalHandoverV2StandalonePlan standalonePlan = PrepareStandaloneVerticalCirculation(
                 session,
                 sidecarPath,
                 shouldTransform,
                 sourceCoordinateSystem,
                 targetCoordinateSystem,
                 result);
-            if (!string.IsNullOrWhiteSpace(result.VerticalCirculationSidecarPath))
+            if (deferStandaloneVerticalCirculationPublication)
             {
-                onOutputWritten?.Invoke(session.OutputDirectory);
+                result.SetPendingStandaloneVerticalCirculation(standalonePlan);
             }
-        }
-        else
-        {
-            TryDeleteStaleSidecar(sidecarPath, result);
+            else
+            {
+                PublishStandaloneVerticalCirculation(
+                    standalonePlan,
+                    session.OutputDirectory,
+                    result,
+                    onOutputWritten,
+                    cancellationToken);
+            }
         }
 
         result.SetPendingBaselineSnapshot(BuildBaselineSnapshot(session, viewDecisions, artifactPlans));
         return result;
     }
 
-    private static void TryWriteVerticalCirculationSidecar(
+    private static void TryWritePackageVerticalCirculationDraft(
         PreparedExportSession session,
         string sidecarPath,
         bool shouldTransform,
@@ -913,49 +967,110 @@ public sealed class FloorGeoPackageExporter
             return;
         }
 
-        try
-        {
-            Func<VerticalPoint2D, VerticalPoint2D>? pointTransform = null;
-            if (shouldTransform && sourceCoordinateSystem != null && targetCoordinateSystem != null)
-            {
-                pointTransform = pt =>
-                {
-                    Point2D projected = CoordinateSystemCatalog.ReprojectPoint(
-                        new Point2D(pt.X, pt.Y),
-                        sourceCoordinateSystem,
-                        targetCoordinateSystem);
-                    return new VerticalPoint2D(projected.X, projected.Y);
-                };
-            }
+        List<string> warnings = new();
+        VerticalHandoverV2Options options = BuildVerticalHandoverOptions(
+            session,
+            shouldTransform,
+            sourceCoordinateSystem,
+            targetCoordinateSystem);
+        string? written = VerticalHandoverV2SidecarWriter.WriteDraft(
+            sidecarPath,
+            options,
+            warnings,
+            session.Prepared.HandoverStairs,
+            session.Prepared.HandoverEscalators,
+            session.Prepared.HandoverShafts);
+        result.AddWarnings(warnings);
+        result.SetVerticalCirculationSidecarPath(written);
+    }
 
-            VerticalHandoverV2Options options = new()
+    private static VerticalHandoverV2StandalonePlan PrepareStandaloneVerticalCirculation(
+        PreparedExportSession session,
+        string sidecarPath,
+        bool shouldTransform,
+        CoordinateSystem? sourceCoordinateSystem,
+        CoordinateSystem? targetCoordinateSystem,
+        FloorGeoPackageExportResult result)
+    {
+        if (!session.EmitVerticalCirculationSidecar || !session.Prepared.HasVerticalHandoverElements)
+        {
+            return VerticalHandoverV2StandalonePlan.Empty(sidecarPath);
+        }
+
+        if (session.OutputEpsg <= 0)
+        {
+            result.AddWarning(
+                $"Skipped writing {VerticalCirculationHandoverV2Exporter.DefaultFileName} sidecar because the output projected CRS EPSG code is unknown ({session.OutputEpsg}).");
+            return VerticalHandoverV2StandalonePlan.Empty(sidecarPath);
+        }
+
+        List<string> warnings = new();
+        VerticalHandoverV2Options options = BuildVerticalHandoverOptions(
+            session,
+            shouldTransform,
+            sourceCoordinateSystem,
+            targetCoordinateSystem);
+        VerticalHandoverV2StandalonePlan plan = VerticalHandoverV2SidecarWriter.PrepareStandalone(
+            sidecarPath,
+            options,
+            warnings,
+            session.Prepared.HandoverStairs,
+            session.Prepared.HandoverEscalators,
+            session.Prepared.HandoverShafts);
+        result.AddWarnings(warnings);
+        return plan;
+    }
+
+    private static void PublishStandaloneVerticalCirculation(
+        VerticalHandoverV2StandalonePlan plan,
+        string outputDirectory,
+        FloorGeoPackageExportResult result,
+        Action<string>? onOutputWritten,
+        CancellationToken cancellationToken)
+    {
+        List<string> warnings = new();
+        VerticalHandoverV2PublishedSidecar? published = VerticalHandoverV2SidecarWriter.PublishStandalone(
+            plan,
+            warnings,
+            cancellationToken);
+        result.AddWarnings(warnings);
+        if (published != null)
+        {
+            result.SetVerticalCirculationSidecar(published.Path, published.Json);
+            onOutputWritten?.Invoke(outputDirectory);
+        }
+        else
+        {
+            result.SetVerticalCirculationSidecar(null, null);
+        }
+    }
+
+    private static VerticalHandoverV2Options BuildVerticalHandoverOptions(
+        PreparedExportSession session,
+        bool shouldTransform,
+        CoordinateSystem? sourceCoordinateSystem,
+        CoordinateSystem? targetCoordinateSystem)
+    {
+        Func<VerticalPoint2D, VerticalPoint2D>? pointTransform = null;
+        if (shouldTransform && sourceCoordinateSystem != null && targetCoordinateSystem != null)
+        {
+            pointTransform = pt =>
             {
-                Epsg = (uint)session.OutputEpsg,
-                StationName = session.SourceModelName,
-                Model = session.SourceModelId,
-                Seq = 1,
-                Complete = true,
-                PointTransform = pointTransform,
+                Point2D projected = CoordinateSystemCatalog.ReprojectPoint(
+                    new Point2D(pt.X, pt.Y),
+                    sourceCoordinateSystem,
+                    targetCoordinateSystem);
+                return new VerticalPoint2D(projected.X, projected.Y);
             };
-
-            VerticalHandoverV2Document document = VerticalCirculationHandoverV2Exporter.Build(
-                options,
-                session.Prepared.HandoverStairs,
-                session.Prepared.HandoverEscalators,
-                session.Prepared.HandoverShafts);
-            if (document.Elements.Count == 0)
-            {
-                TryDeleteStaleSidecar(sidecarPath, result);
-                return;
-            }
-
-            VerticalCirculationHandoverV2Exporter.WriteToFile(sidecarPath, document);
-            result.SetVerticalCirculationSidecarPath(sidecarPath);
         }
-        catch (Exception ex)
+
+        return new VerticalHandoverV2Options
         {
-            result.AddWarning($"Could not write {VerticalCirculationHandoverV2Exporter.DefaultFileName} sidecar: {ex.Message}");
-        }
+            Epsg = (uint)session.OutputEpsg,
+            StationName = session.SourceModelName,
+            Model = session.SourceModelId,
+            PointTransform = pointTransform,
+        };
     }
 
     private static void TryDeleteStaleSidecar(string sidecarPath, FloorGeoPackageExportResult result)

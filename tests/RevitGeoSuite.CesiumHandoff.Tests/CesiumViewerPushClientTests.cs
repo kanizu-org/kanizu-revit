@@ -333,19 +333,22 @@ public sealed class CesiumViewerPushClientTests : IDisposable
     }
 
     [Fact]
-    public async Task PushAsync_IncludesVerticalCirculationV2SidecarWhenPresent()
+    public async Task PushAsync_OlderManifestWithoutTheField_StillPushesItsVerticalCirculationSibling()
     {
         var layout = new CesiumPackageLayout(_packageRoot);
         const string sidecarPayload = "{\"schema_version\":\"2.0\",\"handover_id\":\"h:0123456789abcdef\",\"elements\":[]}";
         File.WriteAllText(
             Path.Combine(layout.GisDirectory, "vertical_circulation.v2.json"),
             sidecarPayload);
-        new CesiumPackageLayoutBuilder().WriteManifest(layout, new CesiumPackageBuildInputs
+        // Written as packages were before gis.verticalCirculationV2 existed, so its contentHash covered the sibling.
+        CesiumPackageManifest legacy = new CesiumPackageLayoutBuilder().WriteManifest(layout, new CesiumPackageBuildInputs
         {
             BuildingId = "tower",
             BuildingName = "Tower",
             GeneratorVersion = "1.0.0",
         });
+        File.WriteAllText(Path.Combine(layout.GisDirectory, "vertical_circulation.v2.json"), sidecarPayload);
+        File.WriteAllText(layout.ManifestPath, CesiumPackageManifestSerializer.Serialize(legacy));
         using var server = new StubServer(200, "{\"ok\":true}");
         var client = new CesiumViewerPushClient();
 

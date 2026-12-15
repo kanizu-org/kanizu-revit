@@ -129,6 +129,9 @@ public sealed class VerticalHandoverV2Element
 
     [JsonProperty("sync")]
     public VerticalHandoverV2Sync Sync { get; set; } = new VerticalHandoverV2Sync();
+
+    [JsonProperty("supplementary", NullValueHandling = NullValueHandling.Ignore)]
+    public JObject? Supplementary { get; set; }
 }
 
 /// <summary>
@@ -285,22 +288,76 @@ public sealed class VerticalHandoverEscalatorInput
         string baseLevelLabel,
         string? upperLevelLabel = null,
         string? familyName = null,
-        string? adoptsKey = null)
+        string? adoptsKey = null,
+        double? baseLevelElevationMeters = null,
+        double? upperBridgeMeters = null,
+        string? sourceFamilyName = null,
+        string? directionOverride = null)
     {
         GroupKey = string.IsNullOrWhiteSpace(groupKey)
             ? throw new ArgumentException("GroupKey is required.", nameof(groupKey))
             : groupKey.Trim();
         Envelope = envelope ?? throw new ArgumentNullException(nameof(envelope));
+
+        if (baseLevelElevationMeters.HasValue &&
+            (double.IsNaN(baseLevelElevationMeters.Value) || double.IsInfinity(baseLevelElevationMeters.Value)))
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(baseLevelElevationMeters),
+                "BaseLevelElevationMeters must be finite when specified.");
+        }
+
+        if (upperBridgeMeters.HasValue &&
+            (double.IsNaN(upperBridgeMeters.Value) || double.IsInfinity(upperBridgeMeters.Value) || upperBridgeMeters.Value < 0d))
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(upperBridgeMeters),
+                "UpperBridgeMeters must be finite and non-negative when specified.");
+        }
+
         BaseLevelLabel = string.IsNullOrWhiteSpace(baseLevelLabel)
             ? (envelope.BaseLevelId ?? "L0")
             : baseLevelLabel.Trim();
-        UpperLevelLabel = string.IsNullOrWhiteSpace(upperLevelLabel)
-            ? (envelope.TopLevelId ?? BaseLevelLabel)
-            : upperLevelLabel!.Trim();
-        FamilyName = string.IsNullOrWhiteSpace(familyName)
-            ? (envelope.Kind == MovingCirculationKind.MovingWalkway ? DefaultMovingWalkwayFamily : DefaultEscalatorFamily)
-            : familyName!.Trim();
+
+        if (envelope.IsFlatMovingWalkway)
+        {
+            UpperLevelLabel = string.Empty;
+        }
+        else if (upperLevelLabel != null)
+        {
+            UpperLevelLabel = upperLevelLabel.Trim();
+        }
+        else if (envelope.TopSnapStatus != EscalatorLevelSnapStatus.Unresolved &&
+                 !string.IsNullOrWhiteSpace(envelope.TopLevelId))
+        {
+            UpperLevelLabel = envelope.TopLevelId!.Trim();
+        }
+        else
+        {
+            UpperLevelLabel = string.Empty;
+        }
+
+        string? trimmedFamily = string.IsNullOrWhiteSpace(familyName) ? null : familyName!.Trim();
+        FamilyName = ResolveCanonicalFamilyName(envelope.Kind, envelope.IsFlatMovingWalkway, trimmedFamily);
+
+        string? trimmedSourceFamily = string.IsNullOrWhiteSpace(sourceFamilyName) ? null : sourceFamilyName!.Trim();
+        if (trimmedSourceFamily != null)
+        {
+            SourceFamilyName = trimmedSourceFamily;
+        }
+        else if (trimmedFamily != null && !string.Equals(trimmedFamily, FamilyName, StringComparison.Ordinal))
+        {
+            SourceFamilyName = trimmedFamily;
+        }
+        else
+        {
+            SourceFamilyName = null;
+        }
+
         AdoptsKey = string.IsNullOrWhiteSpace(adoptsKey) ? null : adoptsKey!.Trim();
+        BaseLevelElevationMeters = baseLevelElevationMeters;
+        UpperBridgeMeters = upperBridgeMeters;
+        DirectionOverride = string.IsNullOrWhiteSpace(directionOverride) ? null : directionOverride!.Trim();
     }
 
     public string GroupKey { get; }
@@ -314,6 +371,51 @@ public sealed class VerticalHandoverEscalatorInput
     public string FamilyName { get; }
 
     public string? AdoptsKey { get; }
+
+    public double? BaseLevelElevationMeters { get; }
+
+    public double? UpperBridgeMeters { get; }
+
+    public string? SourceFamilyName { get; }
+
+    public string? DirectionOverride { get; }
+
+    public bool IsMovingWalkway =>
+        string.Equals(FamilyName, DefaultMovingWalkwayFamily, StringComparison.Ordinal);
+
+    public VerticalHandoverEscalatorInput WithGroupKey(string newGroupKey)
+    {
+        return new VerticalHandoverEscalatorInput(
+            groupKey: newGroupKey,
+            envelope: Envelope,
+            baseLevelLabel: BaseLevelLabel,
+            upperLevelLabel: UpperLevelLabel,
+            familyName: FamilyName,
+            adoptsKey: AdoptsKey,
+            baseLevelElevationMeters: BaseLevelElevationMeters,
+            upperBridgeMeters: UpperBridgeMeters,
+            sourceFamilyName: SourceFamilyName,
+            directionOverride: DirectionOverride);
+    }
+
+    public static string ResolveCanonicalFamilyName(
+        MovingCirculationKind kind,
+        bool isFlatMovingWalkway,
+        string? rawFamilyName = null)
+    {
+        if (kind == MovingCirculationKind.MovingWalkway || isFlatMovingWalkway)
+        {
+            return DefaultMovingWalkwayFamily;
+        }
+
+        if (!string.IsNullOrWhiteSpace(rawFamilyName) &&
+            string.Equals(rawFamilyName!.Trim(), DefaultMovingWalkwayFamily, StringComparison.OrdinalIgnoreCase))
+        {
+            return DefaultMovingWalkwayFamily;
+        }
+
+        return DefaultEscalatorFamily;
+    }
 }
 
 /// <summary>

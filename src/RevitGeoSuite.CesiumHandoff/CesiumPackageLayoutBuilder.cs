@@ -107,6 +107,13 @@ public sealed class CesiumPackageBuildInputs
 
     /// <summary>What the 3D Tiles export covered and how; written as the manifest's <c>export</c>.</summary>
     public CesiumPackageExport? Export { get; set; }
+
+    /// <summary>
+    /// The freshly exported vertical-circulation handover to declare as <c>gis.verticalCirculationV2</c>,
+    /// from <see cref="CesiumVerticalCirculationV2.Prepare"/>. Null declares none, and a
+    /// <c>vertical_circulation.v2.json</c> found in the staged <c>gis/</c> is then removed, not shipped.
+    /// </summary>
+    public CesiumVerticalCirculationV2Input? GisVerticalCirculationV2 { get; set; }
 }
 
 /// <summary>
@@ -430,7 +437,8 @@ public sealed class CesiumPackageLayoutBuilder
         }
     }
 
-    public CesiumPackageManifest WriteManifest(CesiumPackageLayout layout, CesiumPackageBuildInputs inputs)
+    /// <param name="warnings">Receives why a staged vertical-circulation handover was left out, if it was.</param>
+    public CesiumPackageManifest WriteManifest(CesiumPackageLayout layout, CesiumPackageBuildInputs inputs, ICollection<string>? warnings = null)
     {
         if (layout is null)
         {
@@ -448,6 +456,12 @@ public sealed class CesiumPackageLayoutBuilder
         {
             throw new InvalidOperationException(
                 $"The package at '{layout.RootDirectory}' contains neither a tileset nor GIS artifacts; nothing to describe.");
+        }
+
+        string? verticalCirculation = DeclareVerticalCirculation(layout, inputs, gis is not null, warnings);
+        if (gis is not null)
+        {
+            gis.VerticalCirculationV2 = verticalCirculation;
         }
 
         var payloadManifest = new CesiumPackageManifest { Tiles = tiles, Gis = gis };
@@ -482,6 +496,69 @@ public sealed class CesiumPackageLayoutBuilder
 
         File.WriteAllText(layout.ManifestPath, CesiumPackageManifestSerializer.Serialize(manifest));
         return manifest;
+    }
+
+    /// <summary>
+    /// The package-relative path of the staged handover to declare, or null. A handover is declared only
+    /// when its model is <c>source.modelId</c>, its frame EPSG is <c>crs.gisEpsg</c>, its scope is partial,
+    /// and its seq and parent still follow the destination's latest handover; otherwise, and for any
+    /// <c>vertical_circulation.v2.json</c> nobody asked to declare, the staged file is removed.
+    /// </summary>
+    private static string? DeclareVerticalCirculation(
+        CesiumPackageLayout layout,
+        CesiumPackageBuildInputs inputs,
+        bool hasGis,
+        ICollection<string>? warnings)
+    {
+        string? declared = null;
+        string? declaredFull = null;
+        CesiumVerticalCirculationV2Input? input = inputs.GisVerticalCirculationV2;
+        if (input is not null)
+        {
+            string? reason;
+            string? relative = null;
+            try
+            {
+                relative = ResolveDeclaredGisFile(layout, input.Path, "vertical-circulation handover");
+                reason = relative is null ? "the staged file is missing" : null;
+            }
+            catch (InvalidOperationException ex)
+            {
+                reason = ex.Message;
+            }
+
+            if (relative is null)
+            {
+                warnings?.Add($"This package carries no vertical-circulation review data ({CesiumVerticalCirculationV2.FileName}): {reason}.");
+            }
+            else
+            {
+                string full = Path.Combine(Path.GetFullPath(layout.RootDirectory), relative.Replace('/', Path.DirectorySeparatorChar));
+                reason = hasGis
+                    ? CesiumVerticalCirculationV2.CheckDeclaration(full, inputs.ModelId, inputs.GisEpsg, input.CurrentHead())
+                    : "the package has no GIS artifacts";
+                if (reason is null)
+                {
+                    declared = relative;
+                    declaredFull = full;
+                }
+                else
+                {
+                    CesiumVerticalCirculationV2.Omit(full, reason, warnings);
+                }
+            }
+        }
+
+        string undeclared = Path.Combine(Path.GetFullPath(layout.GisDirectory), CesiumVerticalCirculationV2.FileName);
+        if (File.Exists(undeclared) && !string.Equals(undeclared, declaredFull, StringComparison.OrdinalIgnoreCase))
+        {
+            CesiumVerticalCirculationV2.Omit(
+                undeclared,
+                "the export did not ask for it to be declared, so it was removed from the package",
+                input is null ? warnings : null);
+        }
+
+        return declared;
     }
 
     internal static CesiumPackageCrs? CreateCrs(CesiumPackageBuildInputs inputs)

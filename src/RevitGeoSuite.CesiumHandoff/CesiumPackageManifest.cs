@@ -385,6 +385,15 @@ public sealed class CesiumPackageGis
 
     /// <summary>The category rules and profile the GIS export used, so a reader can tell when they changed between two exports.</summary>
     public CesiumPackageGisRules? Rules { get; set; }
+
+    /// <summary>
+    /// Package-relative path of Revit's <c>kanizu.vertical-circulation</c> v2 handover, normally
+    /// <c>gis/vertical_circulation.v2.json</c>. Written only for a fresh, verified export whose
+    /// <c>model</c> equals <c>source.modelId</c> and whose frame EPSG equals <c>crs.gisEpsg</c>; part
+    /// of <see cref="CesiumPackageManifest.ContentHash"/> and of the package's owned files. Absent
+    /// means the package carries no vertical-circulation review data.
+    /// </summary>
+    public string? VerticalCirculationV2 { get; set; }
 }
 
 /// <summary>

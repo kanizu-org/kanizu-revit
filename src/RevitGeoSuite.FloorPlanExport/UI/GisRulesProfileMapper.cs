@@ -176,6 +176,7 @@ internal static class GisRulesProfileMapper
         {
             OutputFormat = request.OutputFormat,
             OutputNamePrefix = request.OutputNamePrefix,
+            StageVerticalCirculationForPackage = request.StageVerticalCirculationForPackage,
         };
     }
 

@@ -23,6 +23,7 @@ using RevitGeoSuite.SharedUI.Shell;
 using RevitGeoSuite.SharedUI.Web.Contracts;
 using RevitGeoSuite.Shell.Standards;
 using RevitGeoSuite.Tiles3DExport;
+using RevitGeoSuite.Verticals.Handover;
 
 namespace RevitGeoSuite.Shell.Handlers;
 
@@ -201,10 +202,19 @@ public sealed class StationSendRunHandler : IRpcHandler
                 // the point of no return, so a cancel up to here restores the folder like any failure.
                 ct.ThrowIfCancellationRequested();
                 progress.Report(new JobProgress { Phase = "manifest", Percent = 80, Message = Text("Send.Progress.Manifest") });
-                manifest = builder.WriteManifest(staging, step.Inputs);
-                ct.ThrowIfCancellationRequested();
-                layout = CesiumStationFolder.Publish(staging, stationFolder, manifest);
-                jobContext.MarkCommitted();
+                // Holding the station folder's publication lock, the vertical-circulation handover continues
+                // this model's sequence there, and the version is published and committed.
+                layout = CesiumVerticalCirculationV2.PublishPackage(
+                    CesiumVerticalCirculationDestination.StationFolder(stationFolder),
+                    builder,
+                    staging,
+                    step.Inputs,
+                    step.Gis.ExportResult.VerticalCirculationSidecarPath,
+                    VerticalHandoverV2Lineage.Resequence,
+                    warnings,
+                    jobContext.MarkCommitted,
+                    ct,
+                    out manifest);
             }
             catch (Exception ex)
             {

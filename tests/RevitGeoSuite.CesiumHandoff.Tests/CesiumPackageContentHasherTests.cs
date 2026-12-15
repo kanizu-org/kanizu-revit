@@ -122,7 +122,7 @@ public sealed class CesiumPackageContentHasherTests : IDisposable
     }
 
     [Fact]
-    public void WriteManifest_IncludesVerticalCirculationSidecarInContentHash()
+    public void WriteManifest_LeavesAnUndeclaredVerticalCirculationSidecarOutOfTheContentHash()
     {
         var builder = new CesiumPackageLayoutBuilder();
         string packageRoot = Path.Combine(_root, "manifest-sidecar-pkg");
@@ -136,6 +136,7 @@ public sealed class CesiumPackageContentHasherTests : IDisposable
             GeneratorVersion = "1.0.0",
         });
 
+        // Declared files only: see CesiumVerticalCirculationV2PublicationTests for the declared case.
         string sidecarPath = Path.Combine(layout.GisDirectory, "vertical_circulation.v2.json");
         File.WriteAllText(sidecarPath, "{\"schema_version\":\"2.0\",\"handover_id\":\"h:0123456789abcdef\",\"elements\":[]}");
         CesiumPackageManifest withSidecar = builder.WriteManifest(layout, new CesiumPackageBuildInputs
@@ -145,16 +146,8 @@ public sealed class CesiumPackageContentHasherTests : IDisposable
             GeneratorVersion = "1.0.0",
         });
 
-        Assert.NotEqual(withoutSidecar.ContentHash, withSidecar.ContentHash);
-
-        File.WriteAllText(sidecarPath, "{\"schema_version\":\"2.0\",\"handover_id\":\"h:fedcba9876543210\",\"elements\":[]}");
-        CesiumPackageManifest withUpdatedSidecar = builder.WriteManifest(layout, new CesiumPackageBuildInputs
-        {
-            BuildingId = "tower",
-            BuildingName = "Tower",
-            GeneratorVersion = "1.0.0",
-        });
-
-        Assert.NotEqual(withSidecar.ContentHash, withUpdatedSidecar.ContentHash);
+        Assert.Equal(withoutSidecar.ContentHash, withSidecar.ContentHash);
+        Assert.Null(withSidecar.Gis!.VerticalCirculationV2);
+        Assert.False(File.Exists(sidecarPath));
     }
 }
