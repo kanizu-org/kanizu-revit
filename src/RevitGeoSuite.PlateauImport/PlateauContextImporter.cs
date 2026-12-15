@@ -271,7 +271,7 @@ public sealed class PlateauContextImporter
         }
     }
 
-    private static ElementId ResolveCategoryId(Document document, PlateauFeatureType featureType, ICollection<string> warnings)
+    internal static ElementId ResolveCategoryId(Document document, PlateauFeatureType featureType, ICollection<string> warnings)
     {
         BuiltInCategory preferredCategory = featureType switch
         {
@@ -370,7 +370,7 @@ public sealed class PlateauContextImporter
             return null;
         }
 
-        Solid solid = BuildSolid(shapePlan, profile, materialId);
+        Solid solid = BuildSolid(profile, shapePlan.BaseElevationFeet, shapePlan.HeightFeet, materialId);
         return new GeometryObject[] { solid };
     }
 
@@ -436,22 +436,23 @@ public sealed class PlateauContextImporter
         return $"'{displayName}' in tile {shapePlan.TileId} ({sourceFileName})";
     }
 
-    private static Solid BuildSolid(
-        ContextShapePlan shapePlan,
+    internal static Solid BuildSolid(
         PlateauExtrusionProfile profile,
+        double baseElevationFeet,
+        double heightFeet,
         ElementId materialId)
     {
-        CurveLoop outerLoop = BuildCurveLoop(profile.OuterRingFeet, shapePlan.BaseElevationFeet);
+        CurveLoop outerLoop = BuildCurveLoop(profile.OuterRingFeet, baseElevationFeet);
         List<CurveLoop> loops = new List<CurveLoop>(1 + profile.InteriorRingsFeet.Count) { outerLoop };
         foreach (IReadOnlyList<(double XFeet, double YFeet)> interiorRing in profile.InteriorRingsFeet)
         {
-            loops.Add(BuildCurveLoop(interiorRing, shapePlan.BaseElevationFeet));
+            loops.Add(BuildCurveLoop(interiorRing, baseElevationFeet));
         }
 
         SolidOptions solidOptions = new SolidOptions(materialId, ElementId.InvalidElementId);
         // If Revit rejects a valid courtyard, the caller preserves the previous partition.
         // Retrying with only the exterior would fill the courtyard.
-        return GeometryCreationUtilities.CreateExtrusionGeometry(loops, XYZ.BasisZ, shapePlan.HeightFeet, solidOptions);
+        return GeometryCreationUtilities.CreateExtrusionGeometry(loops, XYZ.BasisZ, heightFeet, solidOptions);
     }
 
     private static CurveLoop BuildCurveLoop(

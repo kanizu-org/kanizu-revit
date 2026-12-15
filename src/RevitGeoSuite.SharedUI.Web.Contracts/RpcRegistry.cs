@@ -18,6 +18,8 @@ using RevitGeoSuite.SharedUI.Web.Contracts;
 [assembly: RpcMethod("plateau.scanFolder", typeof(PlateauScanRequest), typeof(JobStarted))]
 [assembly: RpcMethod("plateau.importTiles", typeof(PlateauImportRequest), typeof(JobStarted))]
 [assembly: RpcMethod("plateau.selectionContext", typeof(PlateauSelectionContextRequest), typeof(PlateauSelectionContextResponse))]
+[assembly: RpcMethod("plateau.context.inspect", typeof(PlateauContextInspectRequest), typeof(PlateauContextInspectResponse))]
+[assembly: RpcMethod("plateau.context.select", typeof(PlateauContextSelectRequest), typeof(PlateauContextSelectResponse))]
 [assembly: RpcMethod("plateau.importGround", typeof(PlateauGroundImportRequest), typeof(JobStarted))]
 [assembly: RpcMethod("plateau.ckanCatalog", typeof(PlateauCkanCatalogRequest), typeof(JobStarted))]
 [assembly: RpcMethod("plateau.ckanResources", typeof(PlateauCkanResourcesRequest), typeof(PlateauCkanResourcesResponse))]
