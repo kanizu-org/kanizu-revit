@@ -3,11 +3,14 @@
   import type { PlateauCkanArea, PlateauCkanResource } from '$lib/bridge/contracts.generated'
   import { t } from '$lib/i18n'
   import { Banner, Button, Card, Checkbox, Field, Input, Progress, ProgressCard, Select } from '$lib/kit'
+  import CachedPackages from './CachedPackages.svelte'
+  import type { CachedPackagesController } from './cachedPackagesController.svelte'
   import CkanMeshSelection from './CkanMeshSelection.svelte'
   import type { CkanMeshController } from './ckanMeshController.svelte'
 
   interface Props {
     browseFolder: (...args: any[]) => any
+    cachedPackages: CachedPackagesController
     changeCkanYear: (...args: any[]) => any
     chooseCkanFolder: (...args: any[]) => any
     ckanAreas: PlateauCkanArea[]
@@ -46,7 +49,7 @@
     useCkanUrl: (...args: any[]) => any
   }
 
-  let { browseFolder, changeCkanYear, chooseCkanFolder, ckanAreas, ckanCatalogCancel, ckanCatalogLoading, ckanCatalogProgress, ckanConfirmVisible = $bindable(), ckanDestinationDisplay, ckanDownloadCancel, ckanDownloadFolder, ckanDownloadProgress, ckanDownloading, ckanExistingResources, ckanFilteredAreas, ckanMesh, ckanNewSelectedCount, ckanResources, ckanResourcesLoading, ckanSearchText = $bindable(), ckanSelectedResourceIds, ckanSelectedSize, ckanSelectedYear, ckanUrlInput = $bindable(), clearCkanSelection, fmt, folderPath = $bindable(), formatBytes, loadCkanCatalog, resetCkanFolder, runCkanDownload, selectCkanArea, selectedCkanArea, startCkanDownload, startScan, toggleCkanResource, useCkanUrl }: Props = $props()
+  let { browseFolder, cachedPackages, changeCkanYear, chooseCkanFolder, ckanAreas, ckanCatalogCancel, ckanCatalogLoading, ckanCatalogProgress, ckanConfirmVisible = $bindable(), ckanDestinationDisplay, ckanDownloadCancel, ckanDownloadFolder, ckanDownloadProgress, ckanDownloading, ckanExistingResources, ckanFilteredAreas, ckanMesh, ckanNewSelectedCount, ckanResources, ckanResourcesLoading, ckanSearchText = $bindable(), ckanSelectedResourceIds, ckanSelectedSize, ckanSelectedYear, ckanUrlInput = $bindable(), clearCkanSelection, fmt, folderPath = $bindable(), formatBytes, loadCkanCatalog, resetCkanFolder, runCkanDownload, selectCkanArea, selectedCkanArea, startCkanDownload, startScan, toggleCkanResource, useCkanUrl }: Props = $props()
 </script>
 
 <div class="flex flex-col gap-3">
@@ -185,6 +188,8 @@
 
   <p class="text-center text-small text-muted-foreground">{$t('Import.Download.OrManual', 'or import a folder you already have')}</p>
 
+  <CachedPackages cache={cachedPackages} {fmt} bind:folderPath />
+
   <Field label={$t('Import.FolderLabel', 'PLATEAU Folder')} id="import-folder-path">
     <div class="flex gap-1.5">
       <Input id="import-folder-path" class="min-w-0 flex-1" mono bind:value={folderPath} placeholder={$t('Import.SelectFolderPlaceholder', 'Select folder...')} />
@@ -192,7 +197,7 @@
     </div>
   </Field>
 
-  <Button variant="primary" size="lg" class="w-full" onclick={startScan} disabled={!folderPath}>
+  <Button variant="primary" size="lg" class="w-full" onclick={startScan} disabled={!folderPath || ckanDownloading || ckanMesh.downloading}>
     {$t('Common.ScanFolder', 'Scan Folder')}
   </Button>
 </div>

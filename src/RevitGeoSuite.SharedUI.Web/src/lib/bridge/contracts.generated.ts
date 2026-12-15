@@ -1040,6 +1040,21 @@ export interface PlateauAreaLocationResponse {
   zoom: number
 }
 
+export interface PlateauCachedPackage {
+  code: string
+  fileCount: number
+  folderPath: string
+  year: number
+}
+
+export interface PlateauCachedPackagesRequest {
+}
+
+export interface PlateauCachedPackagesResponse {
+  incomplete: boolean
+  packages: PlateauCachedPackage[]
+}
+
 export interface PlateauCkanArea {
   code: string
   codeLabel: string
@@ -2128,6 +2143,7 @@ export interface RpcMethods {
   'mesh.getOverlay': { request: MeshOverlayRequest; response: MeshOverlayResponse }
   'osm.importBuildings': { request: OsmBuildingsImportRequest; response: JobStarted }
   'plateau.areaLocation': { request: PlateauAreaLocationRequest; response: PlateauAreaLocationResponse }
+  'plateau.cachedPackages': { request: PlateauCachedPackagesRequest; response: PlateauCachedPackagesResponse }
   'plateau.ckanCatalog': { request: PlateauCkanCatalogRequest; response: JobStarted }
   'plateau.ckanDownload': { request: PlateauCkanDownloadRequest; response: JobStarted }
   'plateau.ckanDownloadCheck': { request: PlateauCkanDownloadCheckRequest; response: PlateauCkanDownloadCheckResponse }

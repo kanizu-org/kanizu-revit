@@ -2339,7 +2339,21 @@ public sealed class UiLocalizer : INotifyPropertyChanged
                 ["Import.Online.BuildingTiles.ScopeAll"] = "Available grids counted: {0}. Nothing is selected yet.",
                 ["Import.Online.BuildingTiles.ScopeSelected"] = "Selected grids counted: {0}.",
                 ["Import.Online.BuildingTiles.Note"] = "An estimate from the tile bounds of the building dataset. It cannot count buildings, and a grid with no building tile can still have buildings or other features on the ground.",
-                ["Import.Online.BuildingTiles.Blocked"] = "Every selected grid is confirmed to have no building tile, so there are no building solids to import from this selection. Select other grids, or choose the 2D basemap or the ground instead. The selection is unchanged."
+                ["Import.Online.BuildingTiles.Blocked"] = "Every selected grid is confirmed to have no building tile, so there are no building solids to import from this selection. Select other grids, or choose the 2D basemap or the ground instead. The selection is unchanged.",
+                ["Import.Cache.CheckButton"] = "Check Kanizu cache",
+                ["Import.Cache.Hint"] = "Lists CityGML folders the Kanizu desktop app has already extracted on this computer. Nothing is downloaded, scanned or imported.",
+                ["Import.Cache.Checking"] = "Reading the Kanizu cache…",
+                ["Import.Cache.Empty"] = "No extracted CityGML folders were found in the Kanizu cache.",
+                ["Import.Cache.Incomplete"] = "The cache could not be read in full, so folders may be missing from this list.",
+                ["Import.Cache.Failed.Title"] = "The Kanizu cache could not be read",
+                ["Import.Cache.Failed.Invalid"] = "The cache reply was not valid, so it was discarded.",
+                ["Import.Cache.Failed.Hint"] = "You can still enter or browse to a folder below.",
+                ["Import.Cache.SelectLabel"] = "Cached folder",
+                ["Import.Cache.Placeholder"] = "Choose a cached folder…",
+                ["Import.Cache.Option"] = "{0} · {1} · {2} CityGML file(s)",
+                ["Import.Cache.Use"] = "Use folder",
+                ["Import.Cache.PartialNote"] = "Cached folders are partial sources. An import from one cannot remove earlier geometry, and cannot create or replace ground.",
+                ["Import.Cache.UseHint"] = "Use folder only fills the folder field below. Scan Folder stays a separate step."
             },
             [UiLanguage.Japanese] = new Dictionary<string, string>(StringComparer.Ordinal)
             {
@@ -4589,7 +4603,21 @@ public sealed class UiLocalizer : INotifyPropertyChanged
                 ["Import.Online.BuildingTiles.ScopeAll"] = "集計対象：選択可能なメッシュ {0} 件。まだ何も選択されていません。",
                 ["Import.Online.BuildingTiles.ScopeSelected"] = "集計対象：選択中のメッシュ {0} 件。",
                 ["Import.Online.BuildingTiles.Note"] = "建物データセットのタイル範囲に基づく推定です。建物の数は数えられません。建物タイルがないメッシュでも、現地に建物やその他の地物がある場合があります。",
-                ["Import.Online.BuildingTiles.Blocked"] = "選択中のメッシュはすべて、建物タイルがないことが確認されています。そのため、この選択から取り込める建物ソリッドはありません。別のメッシュを選択するか、2Dベースマップまたは地形を選択してください。選択内容は変更していません。"
+                ["Import.Online.BuildingTiles.Blocked"] = "選択中のメッシュはすべて、建物タイルがないことが確認されています。そのため、この選択から取り込める建物ソリッドはありません。別のメッシュを選択するか、2Dベースマップまたは地形を選択してください。選択内容は変更していません。",
+                ["Import.Cache.CheckButton"] = "Kanizu のキャッシュを確認",
+                ["Import.Cache.Hint"] = "Kanizu デスクトップアプリがこのコンピューターに展開済みの CityGML フォルダーを一覧表示します。ダウンロード、スキャン、インポートは行いません。",
+                ["Import.Cache.Checking"] = "Kanizu のキャッシュを読み取り中…",
+                ["Import.Cache.Empty"] = "Kanizu のキャッシュに、展開済みの CityGML フォルダーは見つかりませんでした。",
+                ["Import.Cache.Incomplete"] = "キャッシュをすべて読み取れなかったため、この一覧にないフォルダーがある可能性があります。",
+                ["Import.Cache.Failed.Title"] = "Kanizu のキャッシュを読み取れませんでした",
+                ["Import.Cache.Failed.Invalid"] = "キャッシュの応答が正しくないため、破棄しました。",
+                ["Import.Cache.Failed.Hint"] = "下の欄でフォルダーを入力するか、参照して指定できます。",
+                ["Import.Cache.SelectLabel"] = "キャッシュ済みのフォルダー",
+                ["Import.Cache.Placeholder"] = "キャッシュ済みのフォルダーを選択…",
+                ["Import.Cache.Option"] = "{0} · {1} · CityGML ファイル {2} 件",
+                ["Import.Cache.Use"] = "フォルダーを使用",
+                ["Import.Cache.PartialNote"] = "キャッシュ済みのフォルダーは部分的なデータです。ここからインポートしても、以前のジオメトリは削除されず、地形の作成や置き換えも行われません。",
+                ["Import.Cache.UseHint"] = "「フォルダーを使用」は下のフォルダー欄に入力するだけです。「フォルダをスキャン」は別の操作のままです。"
             }
         };
     }

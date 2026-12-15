@@ -493,6 +493,32 @@ public sealed class RpcRegistryDriftTests
             .ToArray();
 
         Assert.Equal(hostResultProps, dtoRunProps);
+
+        // 7. PlateauCachedPackagesRequest & PlateauCachedPackagesResponse wire shapes
+        JObject cachedReqJson = JObject.Parse(JsonConvert.SerializeObject(new PlateauCachedPackagesRequest(), wireSettings));
+        Assert.Empty(cachedReqJson.Properties());
+
+        JObject cachedResJson = JObject.Parse(JsonConvert.SerializeObject(new PlateauCachedPackagesResponse
+        {
+            Packages = new[]
+            {
+                new PlateauCachedPackage
+                {
+                    Code = "13101",
+                    Year = 2023,
+                    FolderPath = @"C:\Users\u\AppData\Local\Kanizu\cache\plateau\13101-2023",
+                    FileCount = 4,
+                },
+            },
+            Incomplete = false,
+        }, wireSettings));
+        Assert.Equal(
+            new[] { "incomplete", "packages" },
+            cachedResJson.Properties().Select(p => p.Name).OrderBy(n => n, StringComparer.Ordinal).ToArray());
+        JObject cachedItemJson = Assert.IsType<JObject>(Assert.IsType<JArray>(cachedResJson["packages"])[0]);
+        Assert.Equal(
+            new[] { "code", "fileCount", "folderPath", "year" },
+            cachedItemJson.Properties().Select(p => p.Name).OrderBy(n => n, StringComparer.Ordinal).ToArray());
     }
 
     private static bool HasTsExportAttribute(Type type)
