@@ -268,6 +268,27 @@ Kanizu writes the whole file again each time it saves the network: when Save wri
 
 Each point sits at its level's `Level.ProjectElevation`, found by the level's `level_id` parameter, lifted 100 mm so the floor's top face does not hide it. Items on a `levelId` no level of the model has are counted, not drawn. In a host model only the host's own file is read; drawing linked models' files through the link transforms is not built yet.
 
+## `pedestrian_network.json` (`kanizu.pedestrian-network`, `schema_version: 2`)
+
+Kanizu emits `kanizu.pedestrian-network` (`schema_version: 2`) as an explicit forward Handover v2 sidecar from `kanizu-cli export-3d --handover-version 2` (`build_network_v2` / `build_handover_v2_bundle`) alongside `station_shell.json` (`kanizu.station-shell`, v2) and `vertical_circulation.json` (`kanizu.vertical-circulation`, v2). It is a separate contract from `gis-network/<model id>.gis-network.json` (version 1) and from the 2D `KNZ_GDB_NETWORK` layer inside `revit-bootstrap/gdb-2d/<floor-slug>.geojson`.
+
+| Aspect | `gis-network/<model id>.gis-network.json` (`kanizu.gis-network` v1) | `pedestrian_network.json` (`kanizu.pedestrian-network` v2) | `revit-bootstrap/gdb-2d/*.geojson` (`KNZ_GDB_NETWORK`) |
+|---|---|---|---|
+| **Producer** | Kanizu network save (GDB / project save) | `kanizu-cli export-3d --handover-version 2` | Kanizu bootstrap export |
+| **Discovery / loading** | Auto-read from `<station>/gis-network/` by the Network tab (`GisNetwork`) | **Explicitly provided path/JSON only** (`PedestrianNetworkV2ReviewReader`); never auto-discovered | Referenced by `kanizu-bootstrap.json` (`levels[].gdb2dGeoJsonPath`) |
+| **Consumer role** | Read-only DirectContext3D overlay + network findings audit | Strictly read-only validation & review summary; **no writes, no inferred deletions, no UI/RPC/bootstrap changes** | 2D per-floor view-only DXF reference link (`KNZ_Ref_GDB_<Floor>.dxf`) |
+| **Coordinates** | 2D `[E, N]` rounded to 1 mm in `crs.projectEpsg`, lifted 100 mm | Full IEEE-754 `f64` 3D `[E, N, h]` (`h` level-relative) in shared `frame.epsg` | 2D `[E, N]` in `crs.projectEpsg` |
+| **Identity & integrity** | `model`, `basedOn`, `epsg`; no sticky keys or hashes | Sticky `level:*`/`node:*`/`edge:*` keys, `seq >= 1`, `scope`, `origin`, `frame` (+ optional `revit_frame`), 0.1 mm canonical facet hashes (`CanonicalFacetHasher`), deterministic `handover_id` (`h:<16-hex>`) | Plain GeoJSON features |
+
+Key wire and validation rules for `kanizu.pedestrian-network` v2 (matching `kanizu-core/src/revit/sync/network_v2.rs`):
+
+- **Schema & version:** `schema` must be `"kanizu.pedestrian-network"` and `schema_version` must be integer `2`. `PedestrianNetworkV2ReviewReader` explicitly rejects `kanizu.gis-network` v1 (`NET-V2-SCHEMA`), `kanizu.station-shell`, and `kanizu.vertical-circulation`.
+- **Sequence, scope & suppression:** `seq` must be `>= 1` (zero is rejected). `scope.kinds` contains distinct entries from `["edge", "level", "node"]`; `scope.complete: true` requires all three, and any non-empty `levels`/`nodes`/`edges` collection requires its kind in `scope.kinds`. `suppressed` lists only network-owned keys (`node:*` and `edge:*`; level suppression stays owned by `kanizu.station-shell`) and must never overlap with emitted keys. Neither `scope.complete` nor `suppressed` ever authorizes inferred deletions on review.
+- **Frame & origin:** `frame` matches Handover v2 (`kind: "grid"`, supported metric projected `epsg`, `quantum_m: 0.0001`, `eq_tol_m: 0.0005`, `height_basis: "level"`, optional `revit_frame` whose `epsg` equals `frame.epsg`). `origin` carries WGS84 `[lon, lat]`, projected `grid_en`, and `elevation_tp_m`.
+- **Levels, nodes & edges:** Levels are stewarded by `"revit"` (`facets.geometry = { elevation_m }`, optional `adopts`). Nodes (`walk`, `connector_portal`, `landing_hub`) and edges (`walk`, `elevator`, `escalator`, `stairs`, `ramp`, `movingwalkway`) are stewarded by `"kanizu"`. Edge `level_id` uses the lower-floor endpoint level (or `from` on equal floor ordinals); `landing_hubs` must reference emitted `landing_hub` nodes; `sync.facets.attrs.cost_permille` matches `cost * 1000` rounded half away from zero (`f64::round()`). `width_m` carries no measured-vs-default flag and must be treated as a default unless matched externally to solved geometry.
+- **Sibling bundle checks (optional explicit context):** When reviewed alongside explicitly provided sibling `kanizu.station-shell` and/or `kanizu.vertical-circulation` v2 documents, `station_name`, `model`, `seq`, `scope.complete`, and `frame` (including `revit_frame`) must match, shared levels must agree on `sync_key`, `level_id`, `elevation_m`, and `adopts`, and `blocked_by` entries must not reference keys suppressed in a sibling document. Network-only levels absent from `station-shell` are permitted (matching `network_v2.rs`) and surfaced explicitly in the review summary.
+- **Bootstrap boundary:** `revit-bootstrap/kanizu-bootstrap.json` does not discover or load `pedestrian_network.json`; bootstrap sync continues to consume only `handover.stationShellPath` and `handover.verticalCirculationPath`.
+
 ## Round-trip state
 
 Both apps say where each model stands in the round trip with the same five words, read from the station folder alone, so they agree on the same folder. RevitGeoSuite shows the station's state on the GIS standard ribbon button and Kanizu beside its window title.
@@ -332,6 +353,7 @@ Kanizu writes `revit-bootstrap/` inside a station folder so RevitGeoSuite (**Syn
 | `gis-drift/*.gis-drift.json` | 1 | as above (`epsg` and `shapes` were added in version 1: a reader that ignores them still reads every value row right) |
 | `gis-drift/*.gis-keep.json` | 1 | an older reader or writer would misread it; unknown top-level/entry fields and unkeyed entries are preserved verbatim |
 | `gis-network/*.gis-network.json` | 1 | an older reader would misread it; new connector kinds, passage codes and finding kinds need no new version |
+| `pedestrian_network.json` (`kanizu.pedestrian-network`) | 2 (`schema_version`) | forward Handover v2 network sidecar (explicit read-only review only; distinct from `gis-network` v1) |
 | `revit-bootstrap/kanizu-bootstrap.json` | 1 | an older RevitGeoSuite would misread it |
 
 A reader refuses a file newer than it knows, naming the file and both versions, and reads a file without a version as it is.
