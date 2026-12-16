@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Xml;
 using System.Xml.Linq;
 using RevitGeoSuite.Core.Plateau.Schema;
 
@@ -26,7 +27,13 @@ public sealed class CodelistReader
             return Array.Empty<CodelistEntry>();
         }
 
-        XDocument document = XDocument.Parse(xmlContent, LoadOptions.PreserveWhitespace | LoadOptions.SetLineInfo);
+        XDocument document;
+        using (StringReader text = new StringReader(xmlContent))
+        using (XmlReader reader = XmlReader.Create(text, PlateauXmlReader.CreateSettings(ignoreWhitespace: false)))
+        {
+            document = XDocument.Load(reader, LoadOptions.PreserveWhitespace | LoadOptions.SetLineInfo);
+        }
+
         XNamespace gml = PlateauConstants.GmlNamespace;
         List<CodelistEntry> entries = new List<CodelistEntry>();
 

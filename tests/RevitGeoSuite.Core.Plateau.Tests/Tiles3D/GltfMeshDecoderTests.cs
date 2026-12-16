@@ -277,8 +277,141 @@ public sealed class GltfMeshDecoderTests
         Assert.Throws<InvalidOperationException>(() => decoder.Decode(B3dmParser.Parse(b3dm)));
     }
 
+    [Fact]
+    public void Decode_rejects_a_tile_whose_primitives_together_exceed_the_vertex_budget()
+    {
+        // Each primitive is valid and in range; only their sum is over the per-tile budget.
+        int perPrimitive = (Tiles3DLimits.MaxVerticesPerTile / 3) + 1;
+        byte[] bin = new byte[(perPrimitive * 12) + 4];
+        int indexOffset = perPrimitive * 12;
+        bin[indexOffset + 1] = 1;
+        bin[indexOffset + 2] = 2;
+        string primitive = "{\"attributes\":{\"POSITION\":0},\"indices\":1}";
+        string json = "{" +
+            "\"asset\":{\"version\":\"2.0\"}," +
+            "\"bufferViews\":[" +
+                "{\"buffer\":0,\"byteOffset\":0,\"byteLength\":" + indexOffset + "}," +
+                "{\"buffer\":0,\"byteOffset\":" + indexOffset + ",\"byteLength\":3}" +
+            "]," +
+            "\"accessors\":[" +
+                "{\"bufferView\":0,\"componentType\":5126,\"count\":" + perPrimitive + ",\"type\":\"VEC3\"}," +
+                "{\"bufferView\":1,\"componentType\":5121,\"count\":3,\"type\":\"SCALAR\"}" +
+            "]," +
+            "\"meshes\":[{\"primitives\":[" + primitive + "," + primitive + "," + primitive + "]}]" +
+        "}";
+
+        byte[] b3dm = BuildB3dm("{\"BATCH_LENGTH\":1}", string.Empty, BuildGlb(json, bin));
+        GltfMeshDecoder decoder = new GltfMeshDecoder(new MissingDracoMeshDecoder());
+
+        InvalidOperationException error = Assert.Throws<InvalidOperationException>(() => decoder.Decode(B3dmParser.Parse(b3dm)));
+        Assert.Contains("vertices", error.Message);
+    }
+
+    [Fact]
+    public void Decode_rejects_an_index_accessor_over_the_triangle_budget()
+    {
+        int indexCount = (Tiles3DLimits.MaxTrianglesPerTile + 1) * 3;
+        byte[] bin = new byte[36 + indexCount];
+        string json = "{" +
+            "\"asset\":{\"version\":\"2.0\"}," +
+            "\"bufferViews\":[" +
+                "{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36}," +
+                "{\"buffer\":0,\"byteOffset\":36,\"byteLength\":" + indexCount + "}" +
+            "]," +
+            "\"accessors\":[" +
+                "{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"}," +
+                "{\"bufferView\":1,\"componentType\":5121,\"count\":" + indexCount + ",\"type\":\"SCALAR\"}" +
+            "]," +
+            "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"indices\":1}]}]" +
+        "}";
+
+        byte[] b3dm = BuildB3dm("{\"BATCH_LENGTH\":1}", string.Empty, BuildGlb(json, bin));
+        GltfMeshDecoder decoder = new GltfMeshDecoder(new MissingDracoMeshDecoder());
+
+        InvalidOperationException error = Assert.Throws<InvalidOperationException>(() => decoder.Decode(B3dmParser.Parse(b3dm)));
+        Assert.Contains("fit this tile", error.Message);
+    }
+
+    [Fact]
+    public void Decode_rejects_a_tile_with_more_primitives_than_the_budget()
+    {
+        byte[] bin = new byte[36 + 4];
+        bin[37] = 1;
+        bin[38] = 2;
+        string primitive = "{\"attributes\":{\"POSITION\":0},\"indices\":1}";
+        string primitives = string.Join(",", Enumerable.Repeat(primitive, Tiles3DLimits.MaxPrimitivesPerTile + 1));
+        string json = "{" +
+            "\"asset\":{\"version\":\"2.0\"}," +
+            "\"bufferViews\":[" +
+                "{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36}," +
+                "{\"buffer\":0,\"byteOffset\":36,\"byteLength\":3}" +
+            "]," +
+            "\"accessors\":[" +
+                "{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"}," +
+                "{\"bufferView\":1,\"componentType\":5121,\"count\":3,\"type\":\"SCALAR\"}" +
+            "]," +
+            "\"meshes\":[{\"primitives\":[" + primitives + "]}]" +
+        "}";
+
+        byte[] b3dm = BuildB3dm("{\"BATCH_LENGTH\":1}", string.Empty, BuildGlb(json, bin));
+        GltfMeshDecoder decoder = new GltfMeshDecoder(new MissingDracoMeshDecoder());
+
+        InvalidOperationException error = Assert.Throws<InvalidOperationException>(() => decoder.Decode(B3dmParser.Parse(b3dm)));
+        Assert.Contains("primitives", error.Message);
+    }
+
+    [Fact]
+    public void Decode_rejects_a_batch_id_accessor_longer_than_its_positions()
+    {
+        float[] positions = { 0, 0, 0, 1, 0, 0, 0, 1, 0 };
+        ushort[] indices = { 0, 1, 2 };
+        ushort[] batchIds = { 0, 0, 0, 0 };
+        byte[] bin = ConcatLE(positions, indices, batchIds);
+        string json = "{" +
+            "\"asset\":{\"version\":\"2.0\"}," +
+            "\"bufferViews\":[" +
+                "{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36}," +
+                "{\"buffer\":0,\"byteOffset\":36,\"byteLength\":6}," +
+                "{\"buffer\":0,\"byteOffset\":42,\"byteLength\":8}" +
+            "]," +
+            "\"accessors\":[" +
+                "{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"}," +
+                "{\"bufferView\":1,\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\"}," +
+                "{\"bufferView\":2,\"componentType\":5123,\"count\":4,\"type\":\"SCALAR\"}" +
+            "]," +
+            "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0,\"_BATCHID\":2},\"indices\":1}]}]" +
+        "}";
+
+        byte[] b3dm = BuildB3dm("{\"BATCH_LENGTH\":1}", string.Empty, BuildGlb(json, bin));
+        GltfMeshDecoder decoder = new GltfMeshDecoder(new MissingDracoMeshDecoder());
+
+        Assert.Throws<InvalidOperationException>(() => decoder.Decode(B3dmParser.Parse(b3dm)));
+    }
+
+    [Fact]
+    public void Decode_rejects_a_Draco_mesh_over_the_triangle_budget()
+    {
+        string json = "{" +
+            "\"asset\":{\"version\":\"2.0\"}," +
+            "\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":4}]," +
+            "\"meshes\":[{\"primitives\":[{\"attributes\":{},\"extensions\":{\"KHR_draco_mesh_compression\":{\"bufferView\":0,\"attributes\":{\"POSITION\":0}}}}]}]" +
+        "}";
+        byte[] b3dm = BuildB3dm("{\"BATCH_LENGTH\":1}", string.Empty, BuildGlb(json, new byte[] { 0, 1, 2, 3 }));
+        GltfMeshDecoder decoder = new GltfMeshDecoder(new FakeDracoDecoder((Tiles3DLimits.MaxTrianglesPerTile + 1) * 3));
+
+        InvalidOperationException error = Assert.Throws<InvalidOperationException>(() => decoder.Decode(B3dmParser.Parse(b3dm)));
+        Assert.Contains("triangles", error.Message);
+    }
+
     private sealed class FakeDracoDecoder : IDracoMeshDecoder
     {
+        private readonly int indexCount;
+
+        public FakeDracoDecoder(int indexCount = 3)
+        {
+            this.indexCount = indexCount;
+        }
+
         public bool DecodeWasCalled { get; private set; }
 
         public DracoDecodedMesh Decode(ReadOnlySpan<byte> dracoBuffer, DracoMeshAttributes attributes)
@@ -286,7 +419,8 @@ public sealed class GltfMeshDecoderTests
             DecodeWasCalled = true;
             float[] positions = { 0, 0, 0, 1, 0, 0, 1, 1, 0 };
             uint[] batchIds = { 0, 0, 0 };
-            uint[] indices = { 0, 1, 2 };
+            uint[] indices = new uint[indexCount];
+            for (int i = 0; i < indices.Length; i++) indices[i] = (uint)(i % 3);
             return new DracoDecodedMesh(positions, batchIds, indices);
         }
     }

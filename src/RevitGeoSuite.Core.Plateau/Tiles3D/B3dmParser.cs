@@ -61,6 +61,10 @@ public static class B3dmParser
     {
         if (bytes is null) throw new ArgumentNullException(nameof(bytes));
         if (bytes.Length < HeaderSize) throw new InvalidOperationException("b3dm payload is shorter than the header.");
+        if (bytes.Length > Tiles3DLimits.MaxTileBytes)
+        {
+            throw new InvalidOperationException($"b3dm payload is {bytes.Length} bytes; the limit is {Tiles3DLimits.MaxTileBytes} bytes.");
+        }
 
         string magic = Encoding.ASCII.GetString(bytes, 0, 4);
         if (magic != "b3dm") throw new InvalidOperationException($"Unexpected b3dm magic '{magic}'.");
@@ -112,7 +116,20 @@ public static class B3dmParser
         int gltfLength = byteLength - offset;
         byte[] gltf = Slice(bytes, offset, gltfLength);
 
+        ValidateBatchLength(featureTableJson);
         return new B3dmContents(featureTableJson, featureTableBinary, batchTableJson, batchTableBinary, gltf);
+    }
+
+    // BATCH_LENGTH bounds every batch-table lookup, so it must be a count the tile could hold.
+    private static void ValidateBatchLength(JObject featureTableJson)
+    {
+        JToken? token = featureTableJson["BATCH_LENGTH"];
+        if (token is null || token.Type != JTokenType.Integer) return;
+        long batchLength = token.Value<long>();
+        if (batchLength < 0 || batchLength > Tiles3DLimits.MaxVerticesPerTile)
+        {
+            throw new InvalidOperationException($"b3dm BATCH_LENGTH {batchLength} is out of range.");
+        }
     }
 
     private static JObject ReadJsonChunk(byte[] bytes, int offset, int length)

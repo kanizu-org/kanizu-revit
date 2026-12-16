@@ -147,6 +147,13 @@ public sealed class PlateauTilesetCache
         {
             try
             {
+                // An oversized entry cannot be a tile this importer would accept; fetch it again.
+                if (new FileInfo(path).Length > Tiles3DLimits.MaxTileBytes)
+                {
+                    bytes = null;
+                    return false;
+                }
+
                 bytes = File.ReadAllBytes(path);
                 return true;
             }

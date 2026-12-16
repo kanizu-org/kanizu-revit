@@ -91,6 +91,29 @@ public sealed class B3dmParserTests
         Assert.Throws<InvalidOperationException>(() => B3dmParser.Parse(payload));
     }
 
+    [Fact]
+    public void Parse_rejects_a_payload_over_the_tile_byte_limit()
+    {
+        byte[] payload = new byte[Tiles3DLimits.MaxTileBytes + 1];
+        Encoding.ASCII.GetBytes("b3dm", 0, 4, payload, 0);
+        BitConverter.GetBytes(1).CopyTo(payload, 4);
+        BitConverter.GetBytes(payload.Length).CopyTo(payload, 8);
+
+        InvalidOperationException error = Assert.Throws<InvalidOperationException>(() => B3dmParser.Parse(payload));
+        Assert.Contains("limit", error.Message);
+    }
+
+    [Theory]
+    [InlineData("-1")]
+    [InlineData("4000001")]
+    [InlineData("9223372036854775807")]
+    public void Parse_rejects_an_out_of_range_batch_length(string batchLength)
+    {
+        byte[] payload = BuildB3dm("{\"BATCH_LENGTH\":" + batchLength + "}", Array.Empty<byte>(), string.Empty, Array.Empty<byte>(), new byte[] { 1, 2, 3, 4 });
+
+        Assert.Throws<InvalidOperationException>(() => B3dmParser.Parse(payload));
+    }
+
     private static byte[] BuildB3dm(string featureTableJson, byte[] featureTableBinary, string batchTableJson, byte[] batchTableBinary, byte[] gltf)
     {
         byte[] featureTableJsonBytes = Encoding.UTF8.GetBytes(PadTo4(featureTableJson));

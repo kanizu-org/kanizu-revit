@@ -262,6 +262,17 @@ public sealed class NativeDracoMeshDecoder : IDracoMeshDecoder
 
         try
         {
+            // The native counts size every managed copy below, so check them first.
+            if (vertexCount < 0 || vertexCount > Tiles3DLimits.MaxVerticesPerTile)
+            {
+                throw new InvalidDataException($"Draco mesh reports {vertexCount} vertices; the limit is {Tiles3DLimits.MaxVerticesPerTile}.");
+            }
+
+            if (indexCount < 0 || indexCount / 3 > Tiles3DLimits.MaxTrianglesPerTile)
+            {
+                throw new InvalidDataException($"Draco mesh reports {indexCount} indices; the limit is {Tiles3DLimits.MaxTrianglesPerTile} triangles.");
+            }
+
             float[] positions = new float[vertexCount * 3];
             Marshal.Copy(positionsPtr, positions, 0, positions.Length);
 

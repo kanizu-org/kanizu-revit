@@ -261,6 +261,76 @@ public sealed class CityGmlParserStreamingTests : IDisposable
         Assert.True(exclusive.Length > 0);
     }
 
+    [Fact]
+    public void Document_type_declaration_is_rejected_before_any_external_entity_is_read()
+    {
+        string secret = Path.Combine(directory, "secret.txt");
+        File.WriteAllText(secret, "synthetic-secret");
+        string xml = CityModel(rootSrs: ProjectedSrs, Member(@"<bldg:Building gml:id=""b1""><gml:name>&ext;</gml:name></bldg:Building>"))
+            .Replace("<core:CityModel", $"<!DOCTYPE core:CityModel [<!ENTITY ext SYSTEM \"{new Uri(secret).AbsoluteUri}\">]>\n<core:CityModel");
+
+        XmlException error = Assert.Throws<XmlException>(() => new CityGmlParser().ParseFile(Write(xml)));
+
+        Assert.DoesNotContain("synthetic-secret", error.Message);
+    }
+
+    [Fact]
+    public void Nested_entity_expansion_is_rejected()
+    {
+        string xml = @"<?xml version=""1.0""?>
+<!DOCTYPE lolz [<!ENTITY lol ""lol""><!ENTITY lol2 ""&lol;&lol;&lol;&lol;&lol;&lol;&lol;&lol;&lol;&lol;""><!ENTITY lol3 ""&lol2;&lol2;&lol2;&lol2;&lol2;&lol2;&lol2;&lol2;&lol2;&lol2;"">]>
+<lolz>&lol3;</lolz>";
+
+        Assert.Throws<XmlException>(() => new CityGmlParser().ParseFile(Write(xml)));
+    }
+
+    [Fact]
+    public void Cancelled_parse_stops_instead_of_returning_a_partial_model()
+    {
+        string path = Write(CityModel(ProjectedSrs, Member(Building("b1", 0, 0, 10)), Member(Building("b2", 20, 0, 10))));
+        using CancellationTokenSource cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+
+        Assert.ThrowsAny<OperationCanceledException>(() => new CityGmlParser().ParseFile(path, cancelled.Token));
+    }
+
+    [Fact]
+    public void Coordinate_list_over_the_size_limit_fails_the_file()
+    {
+        // One million and one 3D points: past the per-list limit of three million numbers.
+        StringBuilder posList = new StringBuilder();
+        for (int i = 0; i < 1_000_001; i++)
+        {
+            posList.Append("0 0 0 ");
+        }
+
+        string polygon = $@"<gml:Polygon><gml:exterior><gml:LinearRing><gml:posList>{posList}</gml:posList></gml:LinearRing></gml:exterior></gml:Polygon>";
+        string building = $@"<bldg:Building gml:id=""huge""><bldg:lod0FootPrint><gml:MultiSurface><gml:surfaceMember>{polygon}</gml:surfaceMember></gml:MultiSurface></bldg:lod0FootPrint></bldg:Building>";
+        string path = Write(CityModel(ProjectedSrs, Member(Building("b1", 0, 0, 10)), Member(building)));
+
+        Assert.Throws<InvalidDataException>(() => new CityGmlParser().ParseFile(path));
+    }
+
+    [Fact]
+    public void Comments_and_processing_instructions_do_not_change_the_parsed_features()
+    {
+        string plain = Write(CityModel(ProjectedSrs, Member(Building("b1", 0, 0, 10)), Member(Building("b2", 20, 0, 10))));
+        string annotated = Write(CityModel(
+            ProjectedSrs,
+            "<!-- exported by a synthetic tool -->",
+            Member(Building("b1", 0, 0, 10).Replace("<bldg:lod0FootPrint>", "<?synthetic hint?><!-- footprint --><bldg:lod0FootPrint>")),
+            Member(Building("b2", 20, 0, 10))));
+
+        PlateauCityModel expected = new CityGmlParser().ParseFile(plain);
+        PlateauCityModel actual = new CityGmlParser().ParseFile(annotated);
+
+        Assert.Equal(new[] { "b1", "b2" }, actual.Features.Select(feature => feature.Id));
+        Assert.Equal(expected.Features.Select(feature => feature.Id), actual.Features.Select(feature => feature.Id));
+        Assert.Equal(
+            expected.Features.SelectMany(feature => feature.ExteriorRing),
+            actual.Features.SelectMany(feature => feature.ExteriorRing));
+    }
+
     private string Write(string xml)
     {
         string path = Path.Combine(directory, Guid.NewGuid().ToString("N") + ".gml");

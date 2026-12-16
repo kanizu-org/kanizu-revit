@@ -2,6 +2,8 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Threading;
+using System.Xml;
 using Xunit;
 
 namespace RevitGeoSuite.PlateauImport.Tests;
@@ -82,6 +84,74 @@ public sealed class KibanGmlParserTests
             KibanParseResult parseResult = new KibanGmlParser().ParseFile(filePath);
 
             Assert.DoesNotContain(parseResult.Polygons, feature => feature.Layer == KibanGmlParser.LandUseLayer);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void ParseFile_streams_features_in_document_order_across_comments_and_mixed_types()
+    {
+        string directory = CreateTempDirectory();
+        try
+        {
+            string filePath = Path.Combine(directory, "FG-GML-533900-Mixed-20260401-0001.xml");
+            string green = BuildGreenLandUseFixtureXml();
+            string greenFeature = green.Substring(green.IndexOf("<GreenArea", StringComparison.Ordinal));
+            greenFeature = greenFeature.Substring(0, greenFeature.IndexOf("</Dataset>", StringComparison.Ordinal));
+            string xml = BuildFixtureXml()
+                .Replace("<RailCL gml:id=\"rail-visible-id\">", "<!-- synthetic comment -->" + greenFeature + "<RailCL gml:id=\"rail-visible-id\">");
+            File.WriteAllText(filePath, xml, Encoding.UTF8);
+
+            KibanParseResult parseResult = new KibanGmlParser().ParseFile(filePath);
+
+            Assert.Equal(new[] { "sidewalk-id", "rail-visible-id", "rail-hidden-id" }, parseResult.Lines.Select(feature => feature.SourceId).ToArray());
+            KibanParsedPolygonFeature landUse = Assert.Single(parseResult.Polygons);
+            Assert.Equal(KibanGmlParser.LandUseLayer, landUse.Layer);
+            Assert.Equal(5, Assert.Single(landUse.ExteriorRings).Count);
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void ParseFile_rejects_a_document_type_declaration()
+    {
+        string directory = CreateTempDirectory();
+        try
+        {
+            string secret = Path.Combine(directory, "secret.txt");
+            File.WriteAllText(secret, "synthetic-secret");
+            string filePath = Path.Combine(directory, "FG-GML-533900-RdCompt-20260401-0001.xml");
+            string xml = BuildFixtureXml()
+                .Replace("<Dataset ", "<!DOCTYPE Dataset [<!ENTITY ext SYSTEM \"" + new Uri(secret).AbsoluteUri + "\">]>\n<Dataset ")
+                .Replace("<fid>sidewalk-fid</fid>", "<fid>&ext;</fid>");
+            File.WriteAllText(filePath, xml, Encoding.UTF8);
+
+            Assert.Throws<XmlException>(() => new KibanGmlParser().ParseFile(filePath));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void ParseFile_stops_when_cancelled()
+    {
+        string directory = CreateTempDirectory();
+        try
+        {
+            string filePath = Path.Combine(directory, "FG-GML-533900-RdCompt-20260401-0001.xml");
+            File.WriteAllText(filePath, BuildFixtureXml(), Encoding.UTF8);
+            using CancellationTokenSource cancelled = new CancellationTokenSource();
+            cancelled.Cancel();
+
+            Assert.ThrowsAny<OperationCanceledException>(() => new KibanGmlParser().ParseFile(filePath, null, cancelled.Token));
         }
         finally
         {
