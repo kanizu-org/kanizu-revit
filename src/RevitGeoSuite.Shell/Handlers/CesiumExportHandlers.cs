@@ -221,6 +221,11 @@ public sealed class CesiumExportStateHandler : IRpcHandler
 /// </summary>
 public sealed class CesiumExportRunHandler : IRpcHandler
 {
+    public const string BusyCode = "CESIUM_EXPORT_BUSY";
+
+    // One Cesium export at a time: a second start from a reopened Export page must not run beside the first.
+    // The job manager frees the slot when the job ends, also when it is cancelled before it runs.
+    private static readonly ExclusiveJobSlot Slot = new();
     private readonly JobManager jobs;
 
     public CesiumExportRunHandler(JobManager jobs)
@@ -244,8 +249,11 @@ public sealed class CesiumExportRunHandler : IRpcHandler
         }
 
         string expectedDocumentKey = request.DocumentKey?.Trim() ?? string.Empty;
+        // The page saves the viewer settings just before it starts the export, so the push goes where they say now.
+        CesiumViewerSettings? viewerSettings = request.Push ? new CesiumViewerSettingsStore().Load() : null;
 
-        string jobId = jobs.Start(
+        string? jobId = jobs.StartExclusive(
+            Slot,
             new JobStartOptions
             {
                 JobType = "cesium.export",
@@ -385,10 +393,9 @@ public sealed class CesiumExportRunHandler : IRpcHandler
 
             bool pushed = false;
             string pushMessage = string.Empty;
-            if (request.Push)
+            if (viewerSettings is not null)
             {
                 progress.Report(new JobProgress { Phase = "push", Percent = 90, Message = "Pushing to Cesium viewer…" });
-                CesiumViewerSettings viewerSettings = new CesiumViewerSettingsStore().Load();
                 using var pushClient = new CesiumViewerPushClient();
                 CesiumViewerPushResult pushResult = await pushClient.PushAsync(
                     new CesiumViewerPushRequest
@@ -425,6 +432,10 @@ public sealed class CesiumExportRunHandler : IRpcHandler
                 builder.DeleteStagingLayout(stagingLayout);
             }
         });
+        if (jobId == null)
+        {
+            throw new RpcFailureException(BusyCode, UiLocalizer.Instance.Get("Export.Cesium.Error.Busy"));
+        }
 
         return Task.FromResult<object?>(new JobStarted { JobId = jobId });
     }

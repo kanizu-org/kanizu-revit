@@ -18,7 +18,9 @@ const bridge = vi.hoisted(() => ({
   getStateHandler: null as null | (() => Promise<any>),
   jobHandler: null as null | ((method: string, payload: any) => Promise<any>),
   listeners: new Map<string, Set<(payload: any) => void>>(),
-  jobs: [] as { method: string; payload: any }[]
+  jobs: [] as { method: string; payload: any }[],
+  // Fails every job a test left running, so the window's Cesium run never carries into the next test.
+  endJobs: [] as ((err: Error) => void)[]
 }))
 vi.mock('$lib/bridge/rpc', async (importOriginal) => {
   const real = await importOriginal<typeof import('$lib/bridge/rpc')>()
@@ -59,7 +61,10 @@ vi.mock('$lib/bridge/rpc', async (importOriginal) => {
 vi.mock('$lib/bridge/jobs', () => ({
   startJob: vi.fn((method: string, payload: any) => {
     bridge.jobs.push({ method, payload })
-    const result = bridge.jobHandler ? bridge.jobHandler(method, payload) : new Promise(() => {})
+    const result = new Promise((resolve, reject) => {
+      bridge.endJobs.push(reject)
+      ;(bridge.jobHandler ? bridge.jobHandler(method, payload) : new Promise(() => {})).then(resolve, reject)
+    })
     return { result, cancel: () => {} }
   })
 }))
@@ -189,9 +194,11 @@ describe('Export to Cesium from the export page', () => {
     // The app frame keeps the one project snapshot current; the export page only reads it.
     offSnapshot = watchProjectSnapshot()
   })
-  afterEach(() => {
+  afterEach(async () => {
     if (instance) unmount(instance)
     instance = undefined
+    bridge.endJobs.splice(0).forEach((end) => end(new Error('Test ended')))
+    await new Promise((resolve) => setTimeout(resolve, 0))
     offSnapshot?.()
     document.body.innerHTML = ''
     bridge.snapshot = { state: 'none', revision: 0 }
@@ -255,6 +262,53 @@ describe('Export to Cesium from the export page', () => {
     expect(runs()).toHaveLength(1)
     expect(backButton().disabled).toBe(true)
     expect(exportButton().disabled).toBe(true)
+  })
+
+  it.each([
+    ['finishes', (job: { resolve: (value: any) => void }) => job.resolve({
+      packageRoot: 'C:\\Other', manifestPath: '', tilesetPath: '', gisArtifacts: [], pushed: false, pushMessage: '',
+      summary: 'Package written to C:\\Other', warnings: []
+    }), 'Package written to C:\\Other'],
+    ['fails', (job: { reject: (err: Error) => void }) => job.reject(new Error('Revit stopped the export')), 'Revit stopped the export']
+  ])('shows a run again after a visit to another page and starts no second one until it %s', async (_end, end, outcome) => {
+    const job = {} as { resolve: (value: any) => void; reject: (err: Error) => void }
+    bridge.jobHandler = () => new Promise((resolve, reject) => Object.assign(job, { resolve, reject }))
+    await exportWith(project('doc-a', TP), 'TP')
+    const folder = document.getElementById('cesiumFolderInput') as HTMLInputElement
+    folder.value = 'C:\\Other'
+    folder.dispatchEvent(new Event('input', { bubbles: true }))
+    exportButton().click()
+    await settle()
+    expect(runs()).toHaveLength(1)
+
+    // The sidebar takes the user to Project and back to Export while the run goes on.
+    unmount(instance!)
+    document.body.innerHTML = ''
+    window.location.hash = '/project'
+    await settle()
+    window.location.hash = '/export'
+    const target = document.createElement('div')
+    document.body.appendChild(target)
+    instance = mount(ExportRoute, { target, props: {} })
+    await settle()
+
+    expect(document.querySelector(PANEL)).not.toBeNull()
+    expect(cesiumRow()).toBeUndefined()
+    expect((document.getElementById('cesiumFolderInput') as HTMLInputElement).value).toBe('C:\\Other')
+    expect(backButton().disabled).toBe(true)
+    expect(exportButton().disabled).toBe(true)
+    exportButton().click()
+    await settle()
+    expect(runs()).toHaveLength(1)
+
+    end(job as any)
+    await settle()
+    expect(document.querySelector(PANEL)!.textContent).toContain(outcome)
+    expect(backButton().disabled).toBe(false)
+    expect(exportButton().disabled).toBe(false)
+    exportButton().click()
+    await settle()
+    expect(runs()).toHaveLength(2)
   })
 
   it('sends unknown, with the document key, for a project that never answered, whatever an earlier export recorded', async () => {
