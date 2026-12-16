@@ -458,7 +458,7 @@ public sealed class RpcRegistryDriftTests
             new[]
             {
                 "crsEpsg", "documentId", "heightDatumAnswer", "heightDatumFrame", "heightDatumStale",
-                "lastOutcome", "modelId", "revision", "state", "station", "templateStatus", "title", "verticalDatumEpsg",
+                "lastOutcome", "modelId", "revision", "state", "station", "syncState", "templateStatus", "title", "verticalDatumEpsg",
             },
             emptySnapshotJson.Properties().Select(p => p.Name).OrderBy(n => n, StringComparer.Ordinal).ToArray());
         Assert.Equal("none", emptySnapshotJson.Value<string>("state"));
@@ -466,9 +466,13 @@ public sealed class RpcRegistryDriftTests
         Assert.Equal(JTokenType.Null, emptySnapshotJson["lastOutcome"]!.Type);
         Assert.Equal(JTokenType.Null, emptySnapshotJson["heightDatumAnswer"]!.Type);
         Assert.Equal(JTokenType.Null, emptySnapshotJson["heightDatumStale"]!.Type);
+        Assert.Equal(JTokenType.Null, emptySnapshotJson["syncState"]!.Type);
 
         JObject changedJson = JObject.Parse(JsonConvert.SerializeObject(new ProjectChangedEvent { DocumentId = "d1", Revision = 4 }, wireSettings));
         Assert.Equal(new[] { "documentId", "revision" }, changedJson.Properties().Select(p => p.Name).OrderBy(n => n, StringComparer.Ordinal).ToArray());
+
+        JObject statusChangedJson = JObject.Parse(JsonConvert.SerializeObject(new ProjectStatusChangedEvent { DocumentId = "d1" }, wireSettings));
+        Assert.Equal(new[] { "documentId" }, statusChangedJson.Properties().Select(p => p.Name).ToArray());
 
         // 6. BootstrapSyncRunResponse properties stay in exact 1-to-1 sync with KanizuBootstrapSyncResult
         string coordinatorText = File.ReadAllText(TestPaths.GetRepoPath(
