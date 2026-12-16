@@ -145,6 +145,7 @@ internal sealed class GisStandardNotifier
     private void OnModelChanged(object sender, DocumentChangedEventArgs e)
     {
         ProjectObserver.Instance.NoteModelChanged();
+        HandoverCheckReports.NoteChanged(ProjectObserver.IdentityOf(e.GetDocument()));
         if (!_modelChanged &&
             (e.GetDeletedElementIds().Count > 0 || e.GetAddedElementIds(CountedElements).Count > 0 || e.GetModifiedElementIds(CountedElements).Count > 0))
         {

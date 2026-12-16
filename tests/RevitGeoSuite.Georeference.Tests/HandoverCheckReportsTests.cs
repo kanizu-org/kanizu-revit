@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using RevitGeoSuite.FloorPlanExport.Core.Bootstrap;
 using RevitGeoSuite.FloorPlanExport.Core.Standards;
 using RevitGeoSuite.SharedUI.Shell;
 using RevitGeoSuite.SharedUI.Web.Contracts;
@@ -75,23 +76,55 @@ public sealed class HandoverCheckReportsTests
         HandoverCheckReport Checked(string documentId) =>
             HandoverCheckReports.Describe(Receipt(HandoverReceiptVerdict.Pass), Array.Empty<string>(), documentId, 7, "k.json", "k.html", current: true);
 
-        var clean = HandoverCheckReports.CurrencyOf("doc-clean", 7);
-        Assert.True(HandoverCheckReports.Keep(Checked("doc-clean"), clean, 7, liveCurrent: true).Current);
+        var clean = HandoverCheckReports.CurrencyOf("doc-clean");
+        Assert.True(HandoverCheckReports.Keep(Checked("doc-clean"), clean, liveCurrent: true).Current);
         Assert.True(HandoverCheckReports.Latest("doc-clean")!.Current);
 
         // A plain save between the check and the write: Revit's version may not move, the save still counts.
-        var beforeSave = HandoverCheckReports.CurrencyOf("doc-saved", 7);
+        var beforeSave = HandoverCheckReports.CurrencyOf("doc-saved");
         HandoverCheckReports.NoteSaved("doc-saved");
-        Assert.False(HandoverCheckReports.Keep(Checked("doc-saved"), beforeSave, 7, liveCurrent: true).Current);
+        Assert.False(HandoverCheckReports.Keep(Checked("doc-saved"), beforeSave, liveCurrent: true).Current);
         Assert.False(HandoverCheckReports.Latest("doc-saved")!.Current);
 
-        // An edit moves the project revision.
-        var beforeEdit = HandoverCheckReports.CurrencyOf("doc-edited", 7);
-        Assert.False(HandoverCheckReports.Keep(Checked("doc-edited"), beforeEdit, 8, liveCurrent: true).Current);
+        // An edit, undo or redo of the checked model.
+        var beforeEdit = HandoverCheckReports.CurrencyOf("doc-edited");
+        HandoverCheckReports.NoteChanged("doc-edited");
+        Assert.False(HandoverCheckReports.Keep(Checked("doc-edited"), beforeEdit, liveCurrent: true).Current);
 
         // A save after the receipt was kept outdates the kept report too.
         HandoverCheckReports.NoteSaved("doc-clean");
         Assert.False(HandoverCheckReports.Latest("doc-clean")!.Current);
+    }
+
+    [Fact]
+    public void Closing_the_scratch_copy_leaves_a_receipt_of_the_unchanged_host_current()
+    {
+        HandoverCheckReport Checked(string documentId) =>
+            HandoverCheckReports.Describe(Receipt(HandoverReceiptVerdict.Pass), Array.Empty<string>(), documentId, 1, "s.json", "s.html", current: true);
+
+        // The check reads the host, then edits and closes its scratch copy, and Revit reports the host active again,
+        // as the notifier relays those events: the project revision moves, the host's own changes do not.
+        var ledger = new ProjectReviewLedger();
+        ledger.Observe("doc-host");
+        long revisionAtCheck = ledger.Revision;
+        var checkedAt = HandoverCheckReports.CurrencyOf("doc-host");
+        ledger.NoteModelChanged();
+        HandoverCheckReports.NoteChanged("doc-scratch");
+        ledger.NoteDocumentClosed();
+        ledger.Observe("doc-host");
+        Assert.NotEqual(revisionAtCheck, ledger.Revision);
+
+        Assert.True(HandoverCheckReports.Keep(Checked("doc-host"), checkedAt, liveCurrent: true).Current);
+        Assert.True(HandoverCheckReports.Latest("doc-host")!.Current);
+
+        // A real edit or save of the host between the check and the keep still leaves the receipt stale.
+        var beforeEdit = HandoverCheckReports.CurrencyOf("doc-host");
+        HandoverCheckReports.NoteChanged("doc-host");
+        Assert.False(HandoverCheckReports.Keep(Checked("doc-host"), beforeEdit, liveCurrent: true).Current);
+
+        var beforeSave = HandoverCheckReports.CurrencyOf("doc-host");
+        HandoverCheckReports.NoteSaved("doc-host");
+        Assert.False(HandoverCheckReports.Keep(Checked("doc-host"), beforeSave, liveCurrent: true).Current);
     }
 
     [Fact]
@@ -117,8 +150,7 @@ public sealed class HandoverCheckReportsTests
                     },
                     paths => Task.FromResult(HandoverCheckReports.Keep(
                         HandoverCheckReports.Describe(Receipt(HandoverReceiptVerdict.Pass), Array.Empty<string>(), "doc-cancel", 7, paths.JsonPath, paths.HtmlPath, current: true),
-                        HandoverCheckReports.CurrencyOf("doc-cancel", 7),
-                        7,
+                        HandoverCheckReports.CurrencyOf("doc-cancel"),
                         liveCurrent: true)));
             });
 
@@ -153,8 +185,7 @@ public sealed class HandoverCheckReportsTests
                 },
                 paths => Task.FromResult(HandoverCheckReports.Keep(
                     HandoverCheckReports.Describe(Receipt(HandoverReceiptVerdict.Pass), Array.Empty<string>(), "doc-commit", 7, paths.JsonPath, paths.HtmlPath, current: true),
-                    HandoverCheckReports.CurrencyOf("doc-commit", 7),
-                    7,
+                    HandoverCheckReports.CurrencyOf("doc-commit"),
                     liveCurrent: true))));
 
         await queue.RunAllAsync();

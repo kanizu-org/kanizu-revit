@@ -276,6 +276,52 @@ describe('Check › Handover: the Contractor Handover Check as a host job', () =
     expect(target.textContent).toContain('the receipt describes an earlier model')
   })
 
+  it.each([
+    ['fails', (jobId: string) => emit('job.failed', { jobId, error: 'The 3D export crashed.', cancelled: false })],
+    ['is cancelled', (jobId: string) => emit('job.failed', { jobId, error: 'Cancelled', cancelled: true })]
+  ])('reads the check again when a rerun %s, so a save made while it ran marks the earlier receipt stale', async (_, end) => {
+    const { target, flush } = await open('doc-a', 7)
+    reply(sent('handover.check.getLatest')[0], { report: report({ current: true, verdict: 'pass', scorePercent: 100 }) })
+    await flush()
+    button(target, /Run again/)!.click()
+    await flush()
+    reply(sent('handover.check.run')[0], { jobId: 'job-5' })
+    await flush()
+
+    // A save while the rerun runs: its read answers during the run, which the page sets aside.
+    emit('project.statusChanged', { documentId: 'doc-a' })
+    await flush()
+    const duringRun = sent('handover.check.getLatest')
+    expect(duringRun).toHaveLength(2)
+    reply(duringRun[1], { report: report({ current: false, verdict: 'pass', scorePercent: 100 }) })
+    await flush()
+
+    end('job-5')
+    await flush()
+    const afterRun = sent('handover.check.getLatest')
+    expect(afterRun).toHaveLength(3)
+    reply(afterRun[2], { report: report({ current: false, verdict: 'pass', scorePercent: 100 }) })
+    await flush()
+    expect(target.textContent).toContain('Pass · score 100%')
+    expect(target.textContent).toContain('the receipt describes an earlier model')
+  })
+
+  it('reads the check again when Revit refuses to start a rerun', async () => {
+    const { target, flush } = await open('doc-a', 7)
+    reply(sent('handover.check.getLatest')[0], { report: report({ current: true, verdict: 'pass', scorePercent: 100 }) })
+    await flush()
+    button(target, /Run again/)!.click()
+    await flush()
+    replyError(sent('handover.check.run')[0], 'HANDOVER_CHECK_BUSY', 'busy')
+    await flush()
+
+    const reads = sent('handover.check.getLatest')
+    expect(reads).toHaveLength(2)
+    reply(reads[1], { report: report({ current: false, verdict: 'pass', scorePercent: 100 }) })
+    await flush()
+    expect(target.textContent).toContain('the receipt describes an earlier model')
+  })
+
   it('reads the check again after a plain save, which leaves the revision as it was', async () => {
     const { target, flush } = await open('doc-a', 7)
     reply(sent('handover.check.getLatest')[0], { report: report({ current: true }) })

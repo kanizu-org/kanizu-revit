@@ -85,7 +85,7 @@ public sealed class HandoverCheckRunHandler : IRpcHandler
                     Result: result,
                     Path: document.PathName,
                     Current: IsCurrent(document, result.Receipt.Model),
-                    CheckedAt: HandoverCheckReports.CurrencyOf(request.DocumentId, ProjectObserver.Instance.Ledger.Revision));
+                    CheckedAt: HandoverCheckReports.CurrencyOf(request.DocumentId));
             },
             cancellationToken: ct).ConfigureAwait(false);
 
@@ -107,7 +107,6 @@ public sealed class HandoverCheckRunHandler : IRpcHandler
                     paths.HtmlPath,
                     run.Current),
                 run.CheckedAt,
-                ProjectObserver.Instance.Ledger.Revision,
                 IsLiveCurrent(app, request.DocumentId, run.Result.Receipt.Model)))).ConfigureAwait(false);
     }
 
@@ -228,7 +227,9 @@ internal static class HandoverCheckReports
     private const int Memory = 8;
     private static readonly object Gate = new();
     private static readonly List<HandoverCheckReport> Reports = new();
-    private static readonly Dictionary<string, long> Saves = new(StringComparer.Ordinal);
+    // Edits and saves per document. Only the checked model's own count matters: the project revision also moves when
+    // the check closes its scratch copy and Revit reports the unchanged host active again.
+    private static readonly Dictionary<string, long> Changes = new(StringComparer.Ordinal);
 
     public static HandoverCheckReport Describe(
         HandoverReceipt receipt,
@@ -283,12 +284,24 @@ internal static class HandoverCheckReports
             report.NumberOfSaves,
             "host");
 
-    /// <summary>Where a check read the model: the project revision, and the saves of the document seen so far.</summary>
-    public static (long Revision, long Saves) CurrencyOf(string? documentId, long revision)
+    /// <summary>Where a check read the model: the edits and saves of that document seen so far.</summary>
+    public static long CurrencyOf(string? documentId)
     {
         lock (Gate)
         {
-            return (revision, SavesOf(documentId));
+            return ChangesOf(documentId);
+        }
+    }
+
+    /// <summary>An edit, undo or redo in this document. Another document's changes, a scratch copy's included, leave its count alone.</summary>
+    public static void NoteChanged(string? documentId)
+    {
+        if (!string.IsNullOrWhiteSpace(documentId))
+        {
+            lock (Gate)
+            {
+                Changes[documentId!] = ChangesOf(documentId) + 1;
+            }
         }
     }
 
@@ -302,7 +315,7 @@ internal static class HandoverCheckReports
 
         lock (Gate)
         {
-            Saves[documentId!] = SavesOf(documentId) + 1;
+            Changes[documentId!] = ChangesOf(documentId) + 1;
             int kept = Reports.FindLastIndex(report => report.DocumentId == documentId);
             if (kept >= 0)
             {
@@ -313,21 +326,21 @@ internal static class HandoverCheckReports
 
     /// <summary>
     /// Keeps the report of a written receipt. Current only when the check found it current, the live model still is,
-    /// and no edit or save came between the check and now.
+    /// and no edit or save of that document came between the check and now.
     /// </summary>
-    public static HandoverCheckReport Keep(HandoverCheckReport report, (long Revision, long Saves) checkedAt, long revisionNow, bool liveCurrent)
+    public static HandoverCheckReport Keep(HandoverCheckReport report, long checkedAt, bool liveCurrent)
     {
         lock (Gate)
         {
-            bool unchanged = checkedAt == (revisionNow, SavesOf(report.DocumentId));
+            bool unchanged = checkedAt == ChangesOf(report.DocumentId);
             HandoverCheckReport kept = report.WithCurrent(report.Current && liveCurrent && unchanged);
             Remember(kept);
             return kept;
         }
     }
 
-    private static long SavesOf(string? documentId) =>
-        documentId != null && Saves.TryGetValue(documentId, out long saves) ? saves : 0;
+    private static long ChangesOf(string? documentId) =>
+        documentId != null && Changes.TryGetValue(documentId, out long changes) ? changes : 0;
 
     public static void Remember(HandoverCheckReport report)
     {

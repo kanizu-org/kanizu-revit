@@ -66,9 +66,6 @@ export async function runHandoverCheck(snapshot: ProjectSnapshot): Promise<void>
   try {
     const report = await job.result
     handoverCheck.update((state) => ({ ...state, run: null, report }))
-    // Edits and saves while the check ran were not read, and the result says only what Revit saw as it ended:
-    // read it again now, which also overtakes any read that started during the run.
-    void readLatestHandover(documentId)
   } catch (err) {
     const stale = err instanceof BridgeError && err.code === STALE_CODE
     handoverCheck.update((state) => ({
@@ -79,6 +76,9 @@ export async function runHandoverCheck(snapshot: ProjectSnapshot): Promise<void>
     // The page showed an older model: read it again, so the next press binds to what Revit has now.
     if (stale) void refreshProjectSnapshot()
   }
+  // However the check ended, edits and saves while it ran were not read, and a result says only what Revit saw as
+  // it ended: read the last check again now, which also overtakes any read that started during the run.
+  void readLatestHandover(documentId)
 }
 
 /** Asks Revit to stop the running check. A check already inside Revit finishes, and its result is then discarded. */
