@@ -8,7 +8,7 @@ RevitGeoSuite web dialogs are compact production tools for GIS/Revit workflows. 
 
 ### Source of truth
 
-The colours are Kanizu's, copied unchanged into `src/styles/kanizu-framed-sheet.css` (the header names the Kanizu commit). `src/lib/__tests__/tokens.test.ts` pins the copy with a hash, so change colours in Kanizu and copy the file again rather than editing it here. Values are HSL triplets; `app.css` maps each to a Tailwind utility (`bg-card`, `text-muted-foreground`, `border-border`, `bg-primary` ...). The `.dark` class swaps every value, so components never need a `dark:` colour.
+The colours are Kanizu's. `src/styles/kanizu-tokens.css` is Kanizu's `docs/design/tokens.css`, copied unchanged, and `src/lib/__tests__/tokens.test.ts` pins the copy with a hash. `npm run tokens` generates two files from it: `src/styles/tokens.generated.css` for the web shell, and `RevitGeoSuite.SharedUI/Theme/KanizuTokens.g.cs` for native windows and ribbon icons. The same test fails when either generated file differs from what the copy gives, or when native code paints a colour of its own. To change a colour, change it in Kanizu, copy the file again and run `npm run tokens`. The two colours Kanizu does not have yet live in `src/styles/revit-extensions.css`. Web values are HSL triplets; `app.css` maps each to a Tailwind utility (`bg-card`, `text-muted-foreground`, `border-border`, `bg-primary` ...). The `.dark` class swaps every value, so components never need a `dark:` colour.
 
 ### Palette
 

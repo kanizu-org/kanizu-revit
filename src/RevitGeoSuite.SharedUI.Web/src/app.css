@@ -11,8 +11,10 @@
    variant is never generated and the theme.ts module's add/remove `dark` class is a no-op. */
 @custom-variant dark (&:where(.dark, .dark *));
 
-/* Kanizu's Framed sheet tokens, shared with Kanizu so both apps use the same colours. */
-@import "./styles/kanizu-framed-sheet.css";
+/* Kanizu's colour tokens, generated from the vendored Kanizu tokens.css (tools/generate-tokens.mjs),
+   then the few colours only the add-in has. */
+@import "./styles/tokens.generated.css";
+@import "./styles/revit-extensions.css";
 
 @font-face {
   font-family: "Geist Mono";
@@ -98,15 +100,9 @@
   --map-control-bg: hsl(var(--popover));
   --map-control-border: hsl(var(--border));
   --map-control-text: hsl(var(--popover-foreground));
+  /* Modern Blue (--canvas-accent) marks what the pointer selects on a map or canvas; pine (--primary)
+     stays on the chrome. lib/ui/mapTokens.ts gives Leaflet the same values. */
   --map-accent: var(--canvas-accent);
-
-  /* Kanizu tokens.css --canvas-accent: Modern Blue marks what the pointer selects on a map or canvas;
-     pine (--primary) stays on the chrome. lib/ui/mapTokens.ts gives Leaflet the same two values. */
-  --canvas-accent: #0b7ad1;
-}
-
-.dark {
-  --canvas-accent: #38a8ff;
 }
 
 body {

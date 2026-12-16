@@ -1,0 +1,11 @@
+/* Colours the add-in reads that Kanizu's tokens.css does not have yet. New semantic colours go into
+   Kanizu first (DESIGN.md): move each of these there, take the new tokens.css, then delete it here. */
+:root {
+  /* Drift overlay: a GDB edit, and an edit Kanizu could not place. */
+  --overlay-edited: 168 60% 30%;
+  --overlay-ambiguous: 34.4 100% 28%;
+}
+.dark {
+  --overlay-edited: 165 50% 62%;
+  --overlay-ambiguous: 37.2 77.9% 61%;
+}

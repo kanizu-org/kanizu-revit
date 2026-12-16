@@ -9,7 +9,8 @@
     "preview": "vite preview",
     "check": "svelte-check --tsconfig ./tsconfig.json",
     "test": "vitest",
-    "capture": "node tools/capture-screens.mjs"
+    "capture": "node tools/capture-screens.mjs",
+    "tokens": "node tools/generate-tokens.mjs"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^5.0.3",

@@ -1,32 +1,60 @@
 import { describe, expect, it } from 'vitest'
-import sheet from '../../styles/kanizu-framed-sheet.css?raw'
+import kanizuTokens from '../../styles/kanizu-tokens.css?raw'
+import generatedCss from '../../styles/tokens.generated.css?raw'
+import extensionsCss from '../../styles/revit-extensions.css?raw'
 import appCss from '../../app.css?raw'
+import nativeTokens from '../../../../RevitGeoSuite.SharedUI/Theme/KanizuTokens.g.cs?raw'
 import shellWindowXaml from '../../../../RevitGeoSuite.SharedUI/Shell/WebShellWindow.xaml?raw'
 import ribbonIcons from '../../../../RevitGeoSuite.Shell/RibbonIconFactory.cs?raw'
 import newProjectDialog from '../../../../RevitGeoSuite.FloorPlanExport/StarterKit/NewKanizuProjectDialog.cs?raw'
 import newProjectResult from '../../../../RevitGeoSuite.FloorPlanExport/StarterKit/NewKanizuProjectResultDialog.cs?raw'
+import { adaptTokens, opaqueHex } from '../../../tools/tokens-adapter.mjs'
 import { resolveMapPalette } from '../ui/mapTokens'
 
-// The Framed sheet tokens are copied from Kanizu unchanged. This hash pins the copy, so an
-// edit here fails the test: change the colours in Kanizu and copy the file again instead.
-const KANIZU_FIXTURE_SHA256 = '5de81516124782b9765660f254767832b6041e8f8b7a3d48168ac63720749dca'
+// docs/design/tokens.css from kanizu-org/kanizu at 441f7658, copied unchanged. This hash pins the copy,
+// so an edit here fails: change the colours in Kanizu, copy the file again and run `npm run tokens`.
+const KANIZU_TOKENS_SHA256 = '1d98c7c45348f6a40a4f8bc66c17871f166db4b535304848c7f7daa8f6a4db2c'
 
-function vendoredBody(source: string): string {
-  const end = source.indexOf('*/')
-  return source.slice(source.indexOf('\n', end) + 1)
-}
+const lf = (text: string) => text.replace(/\r\n/g, '\n')
 
 async function sha256(text: string): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))
   return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('')
 }
 
-describe('Kanizu Framed sheet tokens', () => {
-  it('match the copied Kanizu fixture byte for byte', async () => {
-    expect(await sha256(vendoredBody(sheet.replace(/\r\n/g, '\n')))).toBe(KANIZU_FIXTURE_SHA256)
+/** The custom properties of the generated `:root` or `.dark` rule, with the add-in's extensions after them. */
+function theme(selector: ':root' | '.dark'): Map<string, string> {
+  const values = new Map<string, string>()
+  for (const css of [generatedCss, extensionsCss]) {
+    const body = lf(css).match(new RegExp(`^${selector.replace('.', '\\.')} \\{([^}]*)\\}`, 'm'))?.[1] ?? ''
+    for (const [, name, value] of body.matchAll(/--([\w-]+):\s*([^;]+);/g)) values.set(name, value.trim())
+  }
+  return values
+}
+
+describe('Kanizu tokens', () => {
+  it('vendor Kanizu tokens.css byte for byte', async () => {
+    expect(await sha256(lf(kanizuTokens))).toBe(KANIZU_TOKENS_SHA256)
+  })
+
+  it('generate the web sheet and the native colours from it, with nothing edited by hand', () => {
+    const { css, csharp } = adaptTokens(kanizuTokens)
+    expect(lf(generatedCss)).toBe(css)
+    expect(lf(nativeTokens)).toBe(csharp)
+  })
+
+  it('give native code the hex tokens.css writes beside each light colour', () => {
+    // Native windows are light only. (Two dark comments upstream, primary-hover and primary-active, do not
+    // match their own HSL values; the HSL is what renders.)
+    const lightRule = lf(kanizuTokens).split(':root[data-scale')[0]
+    const annotated = [...lightRule.matchAll(/--([\w-]+):\s*(hsl\([^)]*\));\s*\/\*\s*(#[0-9A-F]{6})/g)]
+    expect(annotated.length).toBeGreaterThan(40)
+    for (const [, name, value, hex] of annotated) expect(`${name} ${opaqueHex(value)}`).toBe(`${name} ${hex}`)
   })
 
   it('define light and dark values for every token the app reads', () => {
+    const light = theme(':root')
+    const dark = theme('.dark')
     for (const name of [
       'background',
       'card',
@@ -39,43 +67,40 @@ describe('Kanizu Framed sheet tokens', () => {
       'input-frame',
       'scrim',
       'help-ring',
+      'canvas-accent',
       'overlay-edited',
-      'overlay-ambiguous',
+      'overlay-ambiguous'
     ]) {
-      expect(sheet.match(new RegExp(`--${name}:`, 'g'))).toHaveLength(2)
+      expect(light.get(name), name).toBeTruthy()
+      expect(dark.get(name), name).toBeTruthy()
     }
-    expect(sheet).toContain('.dark')
+    // Everything the add-in reads as hsl(var(--name)) is a bare triplet.
+    expect(light.get('primary')).toBe('168 57.4% 18.4%')
+    expect(dark.get('primary')).toBe('164.7 41.3% 59.2%')
   })
 })
 
-/** The light `--primary` of the vendored sheet as #RRGGBB. */
-function lightPine(): string {
-  const [h, sPct, lPct] = sheet.match(/--primary:\s*([\d.]+)\s+([\d.]+)%\s+([\d.]+)%/)!.slice(1).map(Number)
-  const s = sPct / 100
-  const l = lPct / 100
-  const a = s * Math.min(l, 1 - l)
-  const channel = (n: number) => {
-    const k = (n + h / 30) % 12
-    return Math.round(255 * (l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1))))
-  }
-  return '#' + [0, 8, 4].map((n) => channel(n).toString(16).padStart(2, '0')).join('').toUpperCase()
-}
-
 describe('colours outside the web sheet', () => {
-  it('paint native pine (ribbon icons, WebView2 recovery, New project) with the sheet\'s pine', () => {
-    const pine = lightPine()
+  it('paint native windows and ribbon icons from the generated tokens, never a copied hex', () => {
+    const light = theme(':root')
+    const pine = opaqueHex(`hsl(${light.get('primary')})`)!
     expect(pine).toBe('#144A3F')
-    const rgb = `Color.FromRgb(0x${pine.slice(1, 3)}, 0x${pine.slice(3, 5)}, 0x${pine.slice(5, 7)})`
+    expect(nativeTokens).toContain('public static readonly Color Primary = Color.FromRgb(0x14, 0x4A, 0x3F);')
+    for (const source of [ribbonIcons, newProjectDialog, newProjectResult]) {
+      expect(source).toContain('KanizuTokens.Primary')
+      expect(source).not.toMatch(/0x14, 0x4A, 0x3F|1D5E51|0x1D, 0x5E, 0x51/i)
+    }
+
+    // XAML cannot read the tokens, so the WebView2 recovery page's colours are checked here instead.
+    expect(shellWindowXaml).toContain(`Background="${opaqueHex(`hsl(${light.get('background')})`)}"`)
     expect(shellWindowXaml).toContain(`Background="${pine}"`)
-    for (const source of [ribbonIcons, newProjectDialog, newProjectResult]) expect(source).toContain(rgb)
-    for (const source of [shellWindowXaml, ribbonIcons, newProjectDialog, newProjectResult]) expect(source).not.toMatch(/1D5E51|0x1D, 0x5E, 0x51/i)
+    expect(shellWindowXaml).not.toMatch(/1D5E51/i)
   })
 
   it('give CSS the same Modern Blue canvas accent Leaflet gets, in light and dark', () => {
-    const light = appCss.match(/:root\s*\{[^}]*--canvas-accent:\s*(#[0-9a-f]{6})/i)?.[1]
-    const dark = appCss.match(/\.dark\s*\{[^}]*--canvas-accent:\s*(#[0-9a-f]{6})/i)?.[1]
-    expect(light?.toUpperCase()).toBe(resolveMapPalette('light').accent.toUpperCase())
-    expect(dark?.toUpperCase()).toBe(resolveMapPalette('dark').accent.toUpperCase())
+    expect(theme(':root').get('canvas-accent')?.toUpperCase()).toBe(resolveMapPalette('light').accent.toUpperCase())
+    expect(theme('.dark').get('canvas-accent')?.toUpperCase()).toBe(resolveMapPalette('dark').accent.toUpperCase())
     expect(appCss).toMatch(/--map-accent:\s*var\(--canvas-accent\)/)
+    expect(appCss).toContain('@import "./styles/tokens.generated.css";')
   })
 })
