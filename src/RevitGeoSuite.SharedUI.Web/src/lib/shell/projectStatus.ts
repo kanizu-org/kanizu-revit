@@ -2,6 +2,7 @@ import { formatCrsLabel } from '$lib/georeference/coordinateFormat'
 import type { IconName } from '$lib/kit'
 import { reviewHeightDatum } from '$lib/project/heightDatum'
 import { hasProject, type ProjectSnapshot } from '$lib/project/snapshot'
+import { SYNC_ACTIONS, nextSyncAction } from '$lib/project/syncActions'
 import { format } from './nav'
 
 // The Project Status Bar: station, coordinates and T.P., GIS standard, and round trip, each read from
@@ -151,13 +152,14 @@ function template(snapshot: ProjectSnapshot, t: Translate): StatusSegment {
   return { id: 'template', tone: known.tone, icon: 'list-checks', text: t(known.key, known.fallback), title: t(known.hintKey, known.hint), route: '/check' }
 }
 
-// The five words both apps share. Blocked shows amber, as Desktop shows it.
-const SYNC: Record<string, { tone: SegmentTone; key: string; fallback: string; route: string }> = {
-  inSync: { tone: 'calm', key: 'RoundTrip.InSync', fallback: 'In sync', route: '/sync' },
-  revitAhead: { tone: 'review', key: 'RoundTrip.RevitAhead', fallback: 'Revit ahead', route: '/sync' },
-  gdbAhead: { tone: 'review', key: 'RoundTrip.GdbAhead', fallback: 'GDB ahead', route: '/sync/review' },
-  bothChanged: { tone: 'review', key: 'RoundTrip.BothChanged', fallback: 'Both changed', route: '/sync/review' },
-  blocked: { tone: 'review', key: 'RoundTrip.Blocked', fallback: 'Blocked', route: '/sync' }
+// The five words both apps share. Blocked shows amber, as Desktop shows it. Each word opens the Kanizu
+// Sync action it asks for, or Kanizu Sync itself when it asks for none.
+const SYNC: Record<string, { tone: SegmentTone; key: string; fallback: string }> = {
+  inSync: { tone: 'calm', key: 'RoundTrip.InSync', fallback: 'In sync' },
+  revitAhead: { tone: 'review', key: 'RoundTrip.RevitAhead', fallback: 'Revit ahead' },
+  gdbAhead: { tone: 'review', key: 'RoundTrip.GdbAhead', fallback: 'GDB ahead' },
+  bothChanged: { tone: 'review', key: 'RoundTrip.BothChanged', fallback: 'Both changed' },
+  blocked: { tone: 'review', key: 'RoundTrip.Blocked', fallback: 'Blocked' }
 }
 
 function sync(snapshot: ProjectSnapshot, t: Translate): StatusSegment {
@@ -176,13 +178,14 @@ function sync(snapshot: ProjectSnapshot, t: Translate): StatusSegment {
   if (!known) {
     return { id: 'sync', tone: 'unknown', icon: 'arrow-right-left', text: state, title: state, route: '/sync' }
   }
+  const action = nextSyncAction(state)
   return {
     id: 'sync',
     tone: known.tone,
     icon: 'arrow-right-left',
     text: t(known.key, known.fallback),
-    title: t(`${known.key}.Hint`, known.fallback),
-    route: known.route
+    title: t(`${known.key}.Hint`, known.fallback) + (action ? `\n${t(SYNC_ACTIONS[action].labelKey, SYNC_ACTIONS[action].fallback)}` : ''),
+    route: action ? SYNC_ACTIONS[action].route : '/sync'
   }
 }
 

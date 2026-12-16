@@ -20,7 +20,7 @@ The **Kanizu Revit** ribbon organizes commands into three panels:
 | Panel | Buttons | Template and sync role |
 | --- | --- | --- |
 | Project | **Project**, **New project**, **Coordinates** | Create a project from the template, run **Generate Starter Kit...**, or set coordinates. **New project** is native and works without WebView2 or an open document. |
-| Station | **Kanizu Sync**, **Native Sync from Kanizu**, **Contractor handover check**, **PLATEAU Context** | Sync with Kanizu bundles, run the native handover receipt check, or import PLATEAU context. **Native Sync from Kanizu** and **Contractor handover check** work without WebView2. |
+| Station | **Kanizu Sync**, **Native Sync from Kanizu**, **Contractor handover check**, **PLATEAU Context** | Sync with Kanizu bundles, run the native handover receipt check, or import PLATEAU context. The **Kanizu Sync** menu opens **Pull latest** and **Send changes** for review. **Native Sync from Kanizu** and **Contractor handover check** work without WebView2. |
 | Deliver | **Export**, **Settings**, **Updates**, **Help**, **Check** | Export 2D and 3D packages, change settings, or open **GIS standard** (`#/check`) through **Check**. |
 
 Opening **Check** (`#/check`) reads and changes nothing on its own. Click **Check model** to audit the active document, then review the preview before clicking an apply button.

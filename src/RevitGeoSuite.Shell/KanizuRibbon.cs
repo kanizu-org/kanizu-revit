@@ -13,18 +13,21 @@ namespace RevitGeoSuite.Shell;
 
 /// <summary>
 /// Builds <see cref="KanizuRibbonLayout"/> on the Kanizu Revit tab and keeps its labels and tooltips in
-/// the UI language, with the earlier ribbon's command IDs on a hidden panel. The visible Check button's
-/// text and tooltip belong to the GIS standard notifier.
+/// the UI language, with the earlier ribbon's command IDs on a hidden panel. The text and tooltip of the
+/// visible Check button and of the Kanizu Sync face belong to the GIS standard notifier.
 /// </summary>
 internal sealed class KanizuRibbon
 {
     private readonly List<(RibbonPanel Panel, RibbonPanelSpec Spec)> _panels = new();
-    private readonly List<(RibbonItem Item, RibbonButtonSpec Spec)> _items = new();
+    private readonly List<(RibbonItem Item, RibbonButtonSpec Spec, bool InMenu)> _items = new();
     private volatile bool _relabel;
 
     public static KanizuRibbon Instance { get; } = new();
 
     public PushButton? CheckButton { get; private set; }
+
+    /// <summary>The Kanizu Sync split button: its face shows the station's round-trip word.</summary>
+    public SplitButton? SyncButton { get; private set; }
 
     public void Attach(UIControlledApplication application)
     {
@@ -77,7 +80,15 @@ internal sealed class KanizuRibbon
                     panel.AddSeparator();
                 }
 
-                Track(panel.AddItem(Data(job.Primary, language)), job.Primary);
+                if (job.Menu.Count == 0)
+                {
+                    Track(panel.AddItem(Data(job.Primary, language)), job.Primary);
+                }
+                else
+                {
+                    AddSplit(panel, job, language);
+                }
+
                 IList<RibbonItem>? stacked = job.Stack.Count switch
                 {
                     0 => null,
@@ -94,6 +105,30 @@ internal sealed class KanizuRibbon
             {
                 Trace.WriteLine($"Failed to add the ribbon button '{job.Primary.Id}' and its stack: {ex}");
             }
+        }
+    }
+
+    // The face keeps the job's name, icon and tooltip whichever item ran last, and opens the job itself.
+    private void AddSplit(RibbonPanel panel, RibbonJobSpec job, UiLanguage language)
+    {
+        var data = new SplitButtonData(job.SplitId, job.Primary.Label.In(language))
+        {
+            ToolTip = job.Primary.ToolTip.In(language),
+            Image = RibbonIconFactory.CreateSmall(job.Primary.Icon),
+            LargeImage = RibbonIconFactory.CreateLarge(job.Primary.Icon),
+        };
+        var split = (SplitButton)panel.AddItem(data);
+        split.IsSynchronizedWithCurrentItem = false;
+        foreach (RibbonButtonSpec item in new[] { job.Primary }.Concat(job.Menu))
+        {
+            PushButtonData itemData = Data(item, language);
+            itemData.Text = MenuText(item, language);
+            _items.Add((split.AddPushButton(itemData), item, true));
+        }
+
+        if (job.Primary.Id == KanizuRibbonLayout.SyncButtonId)
+        {
+            SyncButton = split;
         }
     }
 
@@ -117,7 +152,7 @@ internal sealed class KanizuRibbon
         {
             try
             {
-                _items.Add((panel.AddItem(Data(spec, language)), spec));
+                _items.Add((panel.AddItem(Data(spec, language)), spec, false));
             }
             catch (Exception ex)
             {
@@ -136,8 +171,11 @@ internal sealed class KanizuRibbon
             return;
         }
 
-        _items.Add((item, spec));
+        _items.Add((item, spec, false));
     }
+
+    // A menu lists each item on one line; only a large button breaks its label in two.
+    private static string MenuText(RibbonButtonSpec spec, UiLanguage language) => spec.Label.In(language).Replace("\n", " ");
 
     private static PushButtonData Data(RibbonButtonSpec spec, UiLanguage language)
     {
@@ -195,9 +233,9 @@ internal sealed class KanizuRibbon
                 panel.Title = spec.Title.In(language);
             }
 
-            foreach ((RibbonItem item, RibbonButtonSpec spec) in _items)
+            foreach ((RibbonItem item, RibbonButtonSpec spec, bool inMenu) in _items)
             {
-                item.ItemText = spec.Label.In(language);
+                item.ItemText = inMenu ? MenuText(spec, language) : spec.Label.In(language);
                 item.ToolTip = spec.ToolTip.In(language);
             }
         }

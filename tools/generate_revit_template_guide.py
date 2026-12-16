@@ -441,7 +441,7 @@ def render_guide(specs: SpecBundle) -> str:
         [
             "Station",
             "**Kanizu Sync**, **Native Sync from Kanizu**, **Contractor handover check**, **PLATEAU Context**",
-            "Sync with Kanizu bundles, run the native handover receipt check, or import PLATEAU context. **Native Sync from Kanizu** and **Contractor handover check** work without WebView2.",
+            "Sync with Kanizu bundles, run the native handover receipt check, or import PLATEAU context. The **Kanizu Sync** menu opens **Pull latest** and **Send changes** for review. **Native Sync from Kanizu** and **Contractor handover check** work without WebView2.",
         ],
         [
             "Deliver",

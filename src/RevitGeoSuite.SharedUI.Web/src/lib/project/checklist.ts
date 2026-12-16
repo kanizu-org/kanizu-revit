@@ -5,6 +5,7 @@ import type { Problem, ProblemTarget } from '$lib/shell/readiness'
 import type { Tone } from '$lib/kit/tone'
 import { reviewHeightDatum } from './heightDatum'
 import { hasProject, type ProjectSnapshot } from './snapshot'
+import { SYNC_ACTIONS } from './syncActions'
 import type { WaitingEdits } from './waitingEdits'
 
 // The Project page's checklist, built from the one project snapshot, the frame's readiness problems
@@ -216,7 +217,7 @@ function sync(snapshot: ProjectSnapshot, waiting: WaitingEdits | undefined, t: T
       state: 'attention',
       title,
       detail: format(t('Project.Step.Sync.Waiting', '{0} GDB edit(s) wait for review. Sending now would write the model\'s values over them.'), waiting.count),
-      action: { label: t('Project.Step.Sync.Action', 'Review edits'), route: '/sync/review' }
+      action: { label: t(SYNC_ACTIONS.pull.labelKey, SYNC_ACTIONS.pull.fallback), route: SYNC_ACTIONS.pull.route }
     }
   }
   return {

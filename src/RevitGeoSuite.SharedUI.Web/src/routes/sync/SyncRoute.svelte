@@ -1,6 +1,7 @@
 <!--
   Kanizu Sync: one workspace for the round trip with Kanizu. Receive takes a station bundle in,
-  Review edits opens the GDB edits that wait for the model, Send writes the GIS package back.
+  Pull latest opens the GDB edits that wait for the model, Send changes writes the GIS package back.
+  Pull latest and Send changes are also the ribbon's Kanizu Sync menu, with the same words.
   Each tab acts only on its own button; opening the page, or a tab, changes nothing. The old Send
   addresses (#/send, and the ribbon's #/send/now) open the Send tab.
 -->
@@ -12,6 +13,7 @@
   import NoProject from '$lib/project/NoProject.svelte'
   import { hasProject, projectSnapshot, refreshProjectSnapshot } from '$lib/project/snapshot'
   import { readWaitingEdits, type WaitingEdits } from '$lib/project/waitingEdits'
+  import { SYNC_ACTIONS } from '$lib/project/syncActions'
   import ReceivePanel from './ReceivePanel.svelte'
   import ReviewEditsPanel from './ReviewEditsPanel.svelte'
   import SendPanel from './SendPanel.svelte'
@@ -102,11 +104,11 @@
     { value: 'receive' as Tab, label: $t('Sync.Tab.Receive', 'Receive'), icon: 'download' as const, disabled: working && tab !== 'receive' },
     {
       value: 'review' as Tab,
-      label: waitingCount > 0 ? format($t('Sync.Tab.ReviewCount', 'Review edits ({0})'), waitingCount) : $t('Sync.Tab.Review', 'Review edits'),
+      label: waitingCount > 0 ? format($t('Sync.Action.PullCount', 'Pull latest ({0})'), waitingCount) : $t(SYNC_ACTIONS.pull.labelKey, SYNC_ACTIONS.pull.fallback),
       icon: 'square-pen' as const,
       disabled: working && tab !== 'review'
     },
-    { value: 'send' as Tab, label: $t('Sync.Tab.Send', 'Send'), icon: 'send' as const, disabled: working && tab !== 'send' }
+    { value: 'send' as Tab, label: $t(SYNC_ACTIONS.send.labelKey, SYNC_ACTIONS.send.fallback), icon: 'send' as const, disabled: working && tab !== 'send' }
   ])
 </script>
 

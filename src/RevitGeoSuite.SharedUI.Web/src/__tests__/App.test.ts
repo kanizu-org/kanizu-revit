@@ -230,7 +230,7 @@ describe('App', () => {
       expect(label(current(target))).toBe('Kanizu Sync')
       expect(window.location.hash).toBe('#/sync/send')
       const tab = Array.from(target.querySelectorAll('main [role="radio"]')).find((radio) => radio.getAttribute('aria-checked') === 'true')
-      expect(tab?.textContent?.trim()).toBe('Send')
+      expect(tab?.textContent?.trim()).toBe('Send changes')
       expect(web.sent('gisStandard.inspect')).toEqual([])
       expect(writes()).toEqual([])
     })

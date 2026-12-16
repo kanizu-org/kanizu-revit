@@ -76,11 +76,23 @@ describe('project status bar', () => {
       'Blocked'
     ])
     expect(word('blocked').tone).toBe('review')
-    expect(word('revitAhead').title).toBe(tables.english['RoundTrip.RevitAhead.Hint'])
+    expect(word('revitAhead').title).toBe(`${tables.english['RoundTrip.RevitAhead.Hint']}\nSend changes`)
     expect(word(null)).toMatchObject({ tone: 'calm', text: 'Not sent yet', route: '/sync' })
+
+    // Each word opens the Kanizu Sync action it asks for, named as the ribbon's menu names it.
+    expect(['inSync', 'revitAhead', 'gdbAhead', 'bothChanged', 'blocked'].map((state) => word(state).route)).toEqual([
+      '/sync',
+      '/sync/send',
+      '/sync/review',
+      '/sync/review',
+      '/sync'
+    ])
+    expect(word('gdbAhead').title.split('\n').at(-1)).toBe('Pull latest')
+    expect(word('inSync').title).toBe(tables.english['RoundTrip.InSync.Hint'])
 
     const ja = byId(buildProjectStatus(project({ syncState: 'bothChanged' }), '', japanese))
     expect(ja.sync.text).toBe('両方で変更あり')
+    expect(ja.sync.title.split('\n').at(-1)).toBe('最新を取り込む')
   })
 
   it('puts the full CRS and the mesh code in the coordinates tooltip', () => {
