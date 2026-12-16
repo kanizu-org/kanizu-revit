@@ -185,6 +185,11 @@ export interface CesiumViewerSettingsPayload {
   viewerUrl: string
 }
 
+export interface CesiumViewerSettingsSaveRequest {
+  token?: string | null
+  viewerUrl: string
+}
+
 export interface CityGmlExportOptions {
   categoryOverrides: Record<string, string>
   codelistOverrides: Record<string, string>
@@ -2085,7 +2090,7 @@ export interface RpcMethods {
   'cesium.export.run': { request: CesiumExportRunRequest; response: JobStarted }
   'cesium.push': { request: CesiumPushRequest; response: JobStarted }
   'cesium.settings.get': { request: CesiumViewerSettingsGetRequest; response: CesiumViewerSettingsPayload }
-  'cesium.settings.save': { request: CesiumViewerSettingsPayload; response: CesiumViewerSettingsPayload }
+  'cesium.settings.save': { request: CesiumViewerSettingsSaveRequest; response: CesiumViewerSettingsPayload }
   'citygml.export': { request: CityGmlExportRequest; response: JobStarted }
   'citygml.export.prepare': { request: CityGmlExportPrepareRequest; response: CityGmlExportPrepareResponse }
   'dialog.openFile': { request: DialogOpenFileRequest; response: DialogOpenFileResponse }

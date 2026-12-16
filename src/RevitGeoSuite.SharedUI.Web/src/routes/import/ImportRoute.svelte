@@ -20,7 +20,6 @@
   import TemplateReadinessBanner from './TemplateReadinessBanner.svelte'
   import ManageDrawer from './manage/ManageDrawer.svelte'
   import type {
-    GeoreferenceCurrentStateResponse,
     PlateauOnlineArea,
     PlateauOnlineAreaGridSelection,
     PlateauOnlineCatalogResponse,
@@ -30,9 +29,7 @@
     PlateauCkanArea,
     PlateauCkanCatalogResponse,
     PlateauCkanResource,
-    PlateauCkanResourcesResponse,
     PlateauCkanDownloadResponse,
-    PlateauCkanDownloadCheckResponse,
   } from '$lib/bridge/contracts.generated'
 
   import type { SourceType, ImportState, OnlineBasemapCategory, RadiusOutcome, SelectionContextStatus } from './steps/types'
@@ -217,7 +214,7 @@
       announced = true
       setActiveDocument(evt?.documentId || null, evt?.documentTitle ?? '')
     })
-    void request<GeoreferenceCurrentStateResponse>('georeference.getCurrentState', {})
+    void request('georeference.getCurrentState', {})
       .then((state) => {
         if (!announced && (!documentKnown || activeDocumentId === state.documentId)) {
           setActiveDocument(state.documentId || null, state.documentTitle ?? '')
@@ -560,7 +557,7 @@
   async function confirmProject(): Promise<string | null> {
     const expected = activeDocumentId
     try {
-      const state = await request<GeoreferenceCurrentStateResponse>('georeference.getCurrentState', {})
+      const state = await request('georeference.getCurrentState', {})
       const current = state?.documentId || null
       // A switch announced while the question was out already cleared the selection.
       if (disposed || activeDocumentId !== expected) return null
@@ -1007,7 +1004,7 @@
     ckanResourcesLoading = true
     error = null
     try {
-      const result = await request<PlateauCkanResourcesResponse>('plateau.ckanResources', { slug })
+      const result = await request('plateau.ckanResources', { slug })
       if (asked !== ckanResourcesRequest) return
       ckanResources = result.resources || []
       ckanSelectedResourceIds = new Set(ckanResources.filter(r => r.defaultSelected).map(r => r.id))
@@ -1162,7 +1159,7 @@
     ckanWholeChecking = true
     let existingUrls: string[] = []
     try {
-      const check = await request<PlateauCkanDownloadCheckResponse>('plateau.ckanDownloadCheck', wanted)
+      const check = await request('plateau.ckanDownloadCheck', wanted)
       existingUrls = check.existingUrls ?? []
     } catch {
       // If the check fails, don't block — fall through to a normal download.
@@ -1371,7 +1368,7 @@
     }
 
     contextStatus = 'loading'
-    request<unknown>('plateau.selectionContext', { documentId })
+    request('plateau.selectionContext', { documentId })
       .then((reply) => {
         if (mine !== contextRequest) return
         selectionContext = readSelectionContext(reply, documentId)

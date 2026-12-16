@@ -8,7 +8,6 @@
   import { onMount } from 'svelte'
   import { on, request } from '$lib/bridge/rpc'
   import type {
-    GisStandardApplyResponse,
     GisTemplateReadinessItem,
     GisTemplateReadinessResponse
   } from '$lib/bridge/contracts.generated'
@@ -77,7 +76,7 @@
       error = null
     }
     try {
-      const next = await request<GisTemplateReadinessResponse>('gisStandard.templateReadiness', {})
+      const next = await request('gisStandard.templateReadiness', {})
       if (gen !== checkGeneration) return
       const switchedDocument = lastDocumentKey !== '' && next.documentKey !== lastDocumentKey
       lastDocumentKey = next.documentKey
@@ -111,7 +110,7 @@
     error = null
     preparedPartial = false
     try {
-      await request<GisStandardApplyResponse>(
+      await request(
         'gisStandard.prepareTemplate',
         expectedDocumentKey ? { documentKey: expectedDocumentKey, reviewStamp } : { reviewStamp }
       )

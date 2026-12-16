@@ -10,7 +10,7 @@
   let { toolName = '', documentName = '' }: { toolName?: string; documentName?: string } = $props()
 
   // Fire-and-forget: close disposes the WebView2 before a reply could arrive.
-  const windowCall = (method: 'window.close' | 'window.minimize' | 'window.maximize') => () => void request(method)
+  const windowCall = (method: 'window.close' | 'window.minimize' | 'window.maximize') => () => void request(method, {})
 </script>
 
 <header class="flex h-9 shrink-0 select-none items-center justify-between bg-background" style="app-region: drag; -webkit-app-region: drag">

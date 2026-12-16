@@ -152,10 +152,17 @@ describe('i18n store', () => {
     expect(get(t)('Nav.Sync', 'Kanizu Sync')).toBe('Kanizu Sync')
     expect(get(t)('Not.A.Key', 'Fallback')).toBe('Fallback')
 
-    simulateResponse({ kind: 'evt', method: 'localization.changed', payload: { language: 'japanese', strings: { 'Nav.Sync': 'ホストの文言' } } })
+    const { i18n } = await import('../index')
+    const toJapanese = i18n.setLanguage('japanese')
+    const toJapaneseRequest = postedMessages[1] as RpcEnvelope
+    simulateResponse({ kind: 'res', id: toJapaneseRequest.id, method: 'localization.setLanguage', payload: { success: true, language: 'japanese', strings: { 'Nav.Sync': 'ホストの文言' } } })
+    await toJapanese
     expect(get(t)('Nav.Sync', 'Kanizu Sync')).toBe('ホストの文言')
 
-    simulateResponse({ kind: 'evt', method: 'localization.changed', payload: { language: 'english', strings: {} } })
+    const toEnglish = i18n.setLanguage('english')
+    const toEnglishRequest = postedMessages[2] as RpcEnvelope
+    simulateResponse({ kind: 'res', id: toEnglishRequest.id, method: 'localization.setLanguage', payload: { success: true, language: 'english', strings: { 'Other.Key': 'Other' } } })
+    await toEnglish
     expect(get(t)('Nav.Sync', 'Kanizu Sync')).toBe('Kanizu Sync')
   })
 

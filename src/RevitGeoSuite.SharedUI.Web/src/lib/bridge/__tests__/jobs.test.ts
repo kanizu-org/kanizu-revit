@@ -82,7 +82,7 @@ describe('startJob', () => {
     const { startJob } = await import('../jobs')
 
     const onProgress = vi.fn()
-    const job = startJob('m', {}, { onProgress })
+    const job = startJob('plateau.scanFolder', { path: '' }, { onProgress })
     const sent = postedMessages[0]
 
     emit({ kind: 'res', id: sent.id, method: 'm', payload: { jobId: 'mine' } })
@@ -98,7 +98,7 @@ describe('startJob', () => {
   it('buffers terminal events that arrive before the jobId reply', async () => {
     const { startJob } = await import('../jobs')
 
-    const job = startJob('m', {})
+    const job = startJob('plateau.scanFolder', { path: '' })
     const sent = postedMessages[0]
 
     // job.completed arrives BEFORE the request reply that carries the jobId.
@@ -111,7 +111,7 @@ describe('startJob', () => {
   it('cancel() sends a job.cancel request for the job', async () => {
     const { startJob } = await import('../jobs')
 
-    const job = startJob('m', {})
+    const job = startJob('plateau.scanFolder', { path: '' })
     const sent = postedMessages[0]
 
     emit({ kind: 'res', id: sent.id, method: 'm', payload: { jobId: 'job-9' } })

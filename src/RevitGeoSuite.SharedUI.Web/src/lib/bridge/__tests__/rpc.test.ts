@@ -50,6 +50,13 @@ function simulateResponse(envelope: RpcEnvelope): void {
   messageHandlers.forEach(handler => handler(event))
 }
 
+/**
+ * Transport tests use method names no contract registers, or partial payloads, so they call through the untyped
+ * wire shape. Production code cannot: `request` and `on` accept only registered methods.
+ */
+type LooseRequest = (method: string, payload?: unknown) => Promise<any>
+type LooseOn = (method: string, handler: (payload: any) => void) => () => void
+
 describe('rpc bridge', () => {
   beforeEach(() => {
     messageHandlers = []
@@ -65,7 +72,7 @@ describe('rpc bridge', () => {
   it('request sends envelope with correct structure', async () => {
     const { request } = await import('../rpc')
 
-    const promise = request('test.method', { foo: 'bar' })
+    const promise = (request as LooseRequest)('test.method', { foo: 'bar' })
 
     expect(postedMessages).toHaveLength(1)
     const sent = postedMessages[0] as RpcEnvelope
@@ -88,7 +95,7 @@ describe('rpc bridge', () => {
   it('request rejects with BridgeError on error response', async () => {
     const { request, BridgeError } = await import('../rpc')
 
-    const promise = request('test.error')
+    const promise = (request as LooseRequest)('test.error')
 
     const sent = postedMessages[0] as RpcEnvelope
 
@@ -107,7 +114,8 @@ describe('rpc bridge', () => {
     const { on } = await import('../rpc')
 
     const handler = vi.fn()
-    on('test.event', handler)
+    const onAny = on as LooseOn
+    onAny('test.event', handler)
 
     simulateResponse({
       kind: 'evt',
@@ -122,7 +130,7 @@ describe('rpc bridge', () => {
     const { on } = await import('../rpc')
 
     const handler = vi.fn()
-    const unsubscribe = on('test.event', handler)
+    const unsubscribe = (on as LooseOn)('test.event', handler)
 
     unsubscribe()
 
@@ -139,7 +147,8 @@ describe('rpc bridge', () => {
     const { on, off } = await import('../rpc')
 
     const handler = vi.fn()
-    on('test.event', handler)
+    const onAny = on as LooseOn
+    onAny('test.event', handler)
     off('test.event', handler)
 
     simulateResponse({
@@ -154,8 +163,8 @@ describe('rpc bridge', () => {
   it('multiple requests resolve independently', async () => {
     const { request } = await import('../rpc')
 
-    const promise1 = request('method.a', { n: 1 })
-    const promise2 = request('method.b', { n: 2 })
+    const promise1 = (request as LooseRequest)('method.a', { n: 1 })
+    const promise2 = (request as LooseRequest)('method.b', { n: 2 })
 
     const sent1 = postedMessages[0] as RpcEnvelope
     const sent2 = postedMessages[1] as RpcEnvelope
@@ -182,7 +191,7 @@ describe('rpc bridge', () => {
   it('ignores non-response messages for pending requests', async () => {
     const { request } = await import('../rpc')
 
-    const promise = request('test.method')
+    const promise = (request as LooseRequest)('test.method')
     const sent = postedMessages[0] as RpcEnvelope
 
     simulateResponse({
@@ -244,7 +253,7 @@ describe('rpc bridge', () => {
 
       const pending = exemptMethods.map((method) => ({
         method,
-        promise: request(method, {})
+        promise: (request as LooseRequest)(method, {})
       }))
       const sent = postedMessages.slice() as RpcEnvelope[]
 
@@ -273,9 +282,9 @@ describe('rpc bridge', () => {
     vi.useFakeTimers()
     try {
       const { request, LONG_REQUEST_TIMEOUT_MS } = await import('../rpc')
-      const completed = request(method, payload)
+      const completed = (request as LooseRequest)(method, payload)
       const response = expect(completed).resolves.toEqual({ ok: true })
-      const stalled = expect(request(method, payload)).rejects.toMatchObject({ code: 'RPC_TIMEOUT' })
+      const stalled = expect((request as LooseRequest)(method, payload)).rejects.toMatchObject({ code: 'RPC_TIMEOUT' })
       const sent = postedMessages[0] as RpcEnvelope
 
       await vi.advanceTimersByTimeAsync(90_000)
@@ -292,7 +301,7 @@ describe('rpc bridge', () => {
     vi.useFakeTimers()
     try {
       const { request, DEFAULT_REQUEST_TIMEOUT_MS } = await import('../rpc')
-      const result = expect(request('plateau.ckanDownloadCheck', {})).rejects.toMatchObject({ code: 'RPC_TIMEOUT' })
+      const result = expect((request as LooseRequest)('plateau.ckanDownloadCheck', {})).rejects.toMatchObject({ code: 'RPC_TIMEOUT' })
       await vi.advanceTimersByTimeAsync(DEFAULT_REQUEST_TIMEOUT_MS + 10)
       await result
     } finally {
@@ -305,7 +314,7 @@ describe('rpc bridge', () => {
     try {
       const { request, DEFAULT_REQUEST_TIMEOUT_MS } = await import('../rpc')
 
-      const promise = request('plateau.onlineImport', {})
+      const promise = (request as LooseRequest)('plateau.onlineImport', {})
       const assertion = expect(promise).rejects.toMatchObject({
         name: 'BridgeError',
         code: 'RPC_TIMEOUT'

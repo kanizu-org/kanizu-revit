@@ -722,7 +722,7 @@ public sealed class CesiumViewerSettingsSaveHandler : IRpcHandler
 
     public Task<object?> HandleAsync(object? payload)
     {
-        CesiumViewerSettingsPayload request = CesiumExportSupport.ReadPayload<CesiumViewerSettingsPayload>(payload);
+        CesiumViewerSettingsSaveRequest request = CesiumExportSupport.ReadPayload<CesiumViewerSettingsSaveRequest>(payload);
         var store = new CesiumViewerSettingsStore();
         CesiumViewerSettings existing = store.Load();
 

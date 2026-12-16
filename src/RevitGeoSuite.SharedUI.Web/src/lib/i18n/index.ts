@@ -1,6 +1,6 @@
 import { writable, derived } from 'svelte/store'
-import { request, on } from '$lib/bridge/rpc'
-import type { LocalizationSetLanguageResponse, LocalizationStrings } from '$lib/bridge/contracts.generated'
+import { request } from '$lib/bridge/rpc'
+import type { LocalizationStrings } from '$lib/bridge/contracts.generated'
 
 function createI18nStore() {
   const { subscribe, set } = writable<LocalizationStrings>({
@@ -13,7 +13,7 @@ function createI18nStore() {
 
   async function loadAll(requestGeneration: number): Promise<void> {
     try {
-      const data = await request<LocalizationStrings>('localization.getAll')
+      const data = await request('localization.getAll', {})
       if (requestGeneration === generation) {
         set({
           language: data.language || 'english',
@@ -31,23 +31,13 @@ function createI18nStore() {
     await loadAll(generation)
   }
 
-  on('localization.changed', (payload) => {
-    const data = payload as LocalizationStrings
-    generation++
-    set({
-      language: data.language || 'english',
-      strings: data.strings ?? {}
-    })
-    initialized = true
-  })
-
   return {
     subscribe,
     init,
     setLanguage: async (language: string) => {
       const requestGeneration = ++generation
       try {
-        const result = await request<LocalizationSetLanguageResponse>(
+        const result = await request(
           'localization.setLanguage',
           { language }
         )

@@ -119,6 +119,19 @@ public sealed class CesiumPushResponse
 [TsExport]
 public sealed class CesiumViewerSettingsGetRequest { }
 
+/// <summary>Payload of <c>cesium.settings.save</c>.</summary>
+[TsExport]
+public sealed class CesiumViewerSettingsSaveRequest
+{
+    public string ViewerUrl { get; set; } = string.Empty;
+
+    /// <summary>
+    /// The new bearer token; an empty string clears it. Null keeps the stored token while the viewer origin is
+    /// unchanged and drops it when the origin changes.
+    /// </summary>
+    public string? Token { get; set; }
+}
+
 [TsExport]
 public sealed class CesiumViewerSettingsPayload
 {

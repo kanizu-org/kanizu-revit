@@ -67,7 +67,7 @@ export function createCkanMeshController(deps: Dependencies) {
 
     let reply: unknown
     try {
-      reply = await request<unknown>('plateau.ckanDownloadCheck', {
+      reply = await request('plateau.ckanDownloadCheck', {
         code: context.code,
         year: context.year,
         areaName: context.areaName,

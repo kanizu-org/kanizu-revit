@@ -29,7 +29,7 @@ export function createCachedPackagesController() {
     let reply: unknown
     try {
       // The host method is newer than the generated contract, so the reply is read as unknown.
-      reply = await request<unknown>('plateau.cachedPackages', {})
+      reply = await request('plateau.cachedPackages', {})
     } catch (err) {
       if (run === generation) lookup = { status: 'failed', reason: 'error', message: err instanceof Error ? err.message : '' }
       return

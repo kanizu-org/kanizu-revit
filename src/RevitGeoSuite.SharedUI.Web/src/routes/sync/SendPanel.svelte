@@ -9,7 +9,7 @@
   import { onDestroy, onMount, untrack, type Snippet } from 'svelte'
   import { on, request } from '$lib/bridge/rpc'
   import { startJob, type JobProgress } from '$lib/bridge/jobs'
-  import type { GisAuditFindingItem, GisStandardInspectResponse, StationSendRunResponse, StationSendStateResponse } from '$lib/bridge/contracts.generated'
+  import type { GisAuditFindingItem, StationSendRunResponse, StationSendStateResponse } from '$lib/bridge/contracts.generated'
   import { t } from '$lib/i18n'
   import { Banner, Button, Card, Chip, Progress, Result, Table } from '$lib/kit'
   import { ContinueBar, format } from '$lib/shell'
@@ -129,7 +129,7 @@
     if (phase !== 'sent') phase = 'loading'
     reading = true
     try {
-      const state = await request<StationSendStateResponse>('station.send.getState', {})
+      const state = await request('station.send.getState', {})
       if (mine !== context) return
       sendState = state
       folder = state.stationFolder
@@ -156,7 +156,7 @@
       const picked = (await request('dialog.openFolder', { title: $t('Send.PickFolder', 'Choose the station folder') })) as { path?: string }
       // A folder picked while the station context changed was picked for the previous one.
       if (!picked?.path || mine !== context) return
-      const picks = await request<StationSendStateResponse>('station.send.getState', { stationFolder: picked.path })
+      const picks = await request('station.send.getState', { stationFolder: picked.path })
       if (mine !== context) return
       // A previous audit and its override belong only to the target it inspected.
       errors = []
@@ -189,7 +189,7 @@
     const read = sendState
     let now: StationSendStateResponse
     try {
-      now = await request<StationSendStateResponse>('station.send.getState', {})
+      now = await request('station.send.getState', {})
     } catch (err: any) {
       if (mine === context) {
         failure = err?.message ?? $t('Send.Error.Read', 'Could not read the model.')
@@ -230,7 +230,7 @@
     if (!anyway) {
       try {
         // The audit reads the rules of the folder this send goes to, which the export will use.
-        const audit = await request<GisStandardInspectResponse>('gisStandard.inspect', { stationFolder: target.stationFolder })
+        const audit = await request('gisStandard.inspect', { stationFolder: target.stationFolder })
         if (mine !== context) return stop()
         errorFindings = audit.findings.filter((finding) => finding.severity === 'error')
         errors = audit.exportBlockers

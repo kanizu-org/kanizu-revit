@@ -10,7 +10,6 @@
     GeoreferenceBasePointSnapshot,
     GeoreferenceCurrentStateResponse,
     GeoreferenceManualProjectBasePoint,
-    PlateauAreaLocationResponse,
     PlateauOnlineArea,
     PlateauOnlineCatalogResponse
   } from '$lib/bridge/contracts.generated'
@@ -164,7 +163,7 @@
   async function loadAvailableCrs() {
     crsLoading = true
     try {
-      const result = await request<{ groups: CrsGroup[] }>('georeference.getAvailableCrs', {})
+      const result = await request('georeference.getAvailableCrs', {})
       crsGroups = result.groups ?? []
     } catch {
       crsGroups = []
@@ -176,7 +175,7 @@
   async function loadUndoState() {
     const gen = documentGeneration
     try {
-      const result = await request<{ hasSnapshot: boolean; summary: string }>('georeference.hasUndoSnapshot', {})
+      const result = await request('georeference.hasUndoSnapshot', {})
       if (gen !== documentGeneration) return
       hasUndoSnapshot = result.hasSnapshot
       undoSummary = result.summary ?? ''
@@ -192,7 +191,7 @@
     reverting = true
     error = null
     try {
-      const result = await request<{ success: boolean; summary: string }>('georeference.revert', {
+      const result = await request('georeference.revert', {
         documentId: currentState?.documentId
       })
       if (gen !== documentGeneration) return
@@ -218,7 +217,7 @@
     currentStateLoading = true
     currentStateError = null
     try {
-      const nextState = await request<GeoreferenceCurrentStateResponse>('georeference.getCurrentState', {})
+      const nextState = await request('georeference.getCurrentState', {})
       if (gen !== documentGeneration) return
       if (reviewedDocumentId && nextState.documentId && nextState.documentId !== reviewedDocumentId) {
         // reset() drops the undo-state request that ran beside this one, so ask again.
@@ -431,7 +430,7 @@
 
     areaSearchLocationLoading = true
     try {
-      const location = await request<PlateauAreaLocationResponse>('plateau.areaLocation', { areaCode: area.code })
+      const location = await request('plateau.areaLocation', { areaCode: area.code })
       if (run !== areaSearchLocationRun) return
       applyAreaSearchLocation(area, location.latitude, location.longitude, location.zoom || 12)
     } catch (err: any) {
