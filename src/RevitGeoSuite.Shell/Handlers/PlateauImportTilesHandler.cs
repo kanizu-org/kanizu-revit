@@ -45,17 +45,19 @@ public sealed class PlateauImportTilesHandler : IRpcHandler
         string path,
         Action<PlateauScanProgress>? progress,
         IReadOnlyCollection<string> selectedTileIds) =>
-        ScanLocalContextFolder(path, progress, selectedTileIds, LegacyContextTypes);
+        ScanLocalContextFolder(path, progress, selectedTileIds, LegacyContextTypes, CancellationToken.None);
 
     private static PlateauFolderScanResult ScanLocalContextFolder(
         string path,
         Action<PlateauScanProgress>? progress,
         IReadOnlyCollection<string> selectedTileIds,
-        IReadOnlyCollection<PlateauFeatureType> featureTypes) =>
-        new PlateauFolderScanService(new CityGmlParser()).ScanFolder(path, progress, selectedTileIds, featureTypes);
+        IReadOnlyCollection<PlateauFeatureType> featureTypes,
+        CancellationToken cancellationToken) =>
+        new PlateauFolderScanService(new CityGmlParser()).ScanFolder(path, progress, selectedTileIds, featureTypes, cancellationToken);
 
     /// <summary>
     /// Plan and replace only the chosen themes. Mass on relief also needs the DEM as a sample source.
+    /// A cancel stops the parsers and ends in <see cref="OperationCanceledException"/>, never in an unreadable file.
     /// </summary>
     internal static ContextImportPlan PlanLocalImport(
         string path,
@@ -64,7 +66,8 @@ public sealed class PlateauImportTilesHandler : IRpcHandler
         PlateauImportReferenceContext referenceContext,
         ICoordinateTransformer transformer,
         Action<PlateauScanProgress>? progress,
-        Action? scanned = null)
+        Action? scanned = null,
+        CancellationToken cancellationToken = default)
     {
         // Legacy refreshes must see the same mixed legacy files as an all-legacy import (e.g. a
         // building stored inside a transport file). Opt-in new themes are scanned only when requested.
@@ -72,7 +75,7 @@ public sealed class PlateauImportTilesHandler : IRpcHandler
         PlateauFeatureType[] scanTypes = (includesLegacyTheme
             ? LegacyContextTypes.Concat(choices.ScanTypes)
             : choices.ScanTypes).Distinct().ToArray();
-        PlateauFolderScanResult scanResult = ScanLocalContextFolder(path, progress, tileIds, scanTypes)
+        PlateauFolderScanResult scanResult = ScanLocalContextFolder(path, progress, tileIds, scanTypes, cancellationToken)
             .ForFeatureTypes(choices.ScanTypes);
         scanned?.Invoke();
         return new ContextGeometryBuilder(transformer).BuildPlan(
@@ -153,23 +156,20 @@ public sealed class PlateauImportTilesHandler : IRpcHandler
                 choices,
                 prep.ReferenceContext,
                 transformer,
-                p =>
+                p => progress.Report(new JobProgress
                 {
-                    ct.ThrowIfCancellationRequested();
-                    progress.Report(new JobProgress
-                    {
-                        Phase = "scanning",
-                        Current = p.Current,
-                        Total = p.Total,
-                        Percent = 10 + (int)Math.Round(p.Percent * 0.5), // scan occupies 10–60%
-                        Message = p.CurrentFileName
-                    });
-                },
+                    Phase = "scanning",
+                    Current = p.Current,
+                    Total = p.Total,
+                    Percent = 10 + (int)Math.Round(p.Percent * 0.5), // scan occupies 10–60%
+                    Message = p.CurrentFileName
+                }),
                 scanned: () =>
                 {
                     ct.ThrowIfCancellationRequested();
                     progress.Report(new JobProgress { Phase = "building", Percent = 65, Message = "Building geometry…" });
-                });
+                },
+                ct);
 
             ct.ThrowIfCancellationRequested();
 

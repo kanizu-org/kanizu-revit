@@ -20,6 +20,8 @@
 
   const distance = (meters: number) => (meters >= 1000 ? `${meters / 1000} km` : `${meters} m`)
   const usable = $derived(status === 'ready' && hasCentre)
+  // The host answered and knows no location: that is set in Coordinates.
+  const noLocation = $derived(status === 'ready' && !hasCentre)
   const grids = $derived(source === 'online')
 
   const options = $derived(RADIUS_CHOICES_METERS.map((meters) => ({ value: meters, label: distance(meters), disabled: !usable })))
@@ -66,5 +68,8 @@
     {fmt($t('Import.Selection.Area.Action', 'Select within {0}'), distance(radiusMeters))}
   </Button>
   <p id="import-area-help" class="text-small text-muted-foreground">{help}</p>
+  {#if noLocation}
+    <Button size="sm" icon="map-pin" class="self-start" onclick={() => (window.location.hash = '/georeference')}>{$t('Import.Context.Crs.Open', 'Open Coordinates')}</Button>
+  {/if}
   <p role="status" class="text-small font-medium text-foreground empty:hidden">{result}</p>
 </section>

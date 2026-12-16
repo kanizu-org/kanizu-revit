@@ -155,18 +155,14 @@ public sealed class PlateauGroundImportHandler : IRpcHandler
             {
                 progress.Report(new JobProgress { Phase = "scanning", Percent = 10, Message = "Scanning folder…" });
                 PlateauFolderScanResult scanResult = RunStage("scan", () =>
-                    ScanLocalGroundFolder(path!, tileIds, p =>
+                    ScanLocalGroundFolder(path!, tileIds, p => progress.Report(new JobProgress
                     {
-                        ct.ThrowIfCancellationRequested();
-                        progress.Report(new JobProgress
-                        {
-                            Phase = "scanning",
-                            Current = p.Current,
-                            Total = p.Total,
-                            Percent = 10 + (int)Math.Round(p.Percent * 0.45), // scan occupies 10–55%
-                            Message = p.CurrentFileName
-                        });
-                    }));
+                        Phase = "scanning",
+                        Current = p.Current,
+                        Total = p.Total,
+                        Percent = 10 + (int)Math.Round(p.Percent * 0.45), // scan occupies 10–55%
+                        Message = p.CurrentFileName
+                    }), ct));
 
                 ct.ThrowIfCancellationRequested();
                 progress.Report(new JobProgress { Phase = "building", Percent = 60, Message = "Reading DEM surfaces…" });
@@ -320,14 +316,16 @@ public sealed class PlateauGroundImportHandler : IRpcHandler
     internal static PlateauFolderScanResult ScanLocalGroundFolder(
         string folderPath,
         IReadOnlyCollection<string>? tileIds,
-        Action<PlateauScanProgress>? reportProgress = null)
+        Action<PlateauScanProgress>? reportProgress = null,
+        CancellationToken cancellationToken = default)
     {
         var scanService = new PlateauFolderScanService(new CityGmlParser());
         return scanService.ScanFolder(
             folderPath,
             reportProgress,
             selectedTileIds: tileIds,
-            selectedFeatureTypes: LocalGroundFeatureTypes);
+            selectedFeatureTypes: LocalGroundFeatureTypes,
+            cancellationToken: cancellationToken);
     }
 
     private static string ResolveCesiumIonToken(string? payloadToken)

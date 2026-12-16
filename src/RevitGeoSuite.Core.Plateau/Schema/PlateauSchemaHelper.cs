@@ -152,9 +152,17 @@ public static class PlateauSchemaHelper
             .Distinct(StringComparer.Ordinal)
             .ToArray();
 
-        return distinct
-            .Where(id => !distinct.Any(other =>
-                other.Length > id.Length && other.StartsWith(id, StringComparison.Ordinal)))
-            .ToList();
+        // An id is a parent exactly when it is a strict prefix of another id. Collecting those prefixes keeps this
+        // linear in the tile count; a municipality package lists tens of thousands of tiles.
+        var parents = new HashSet<string>(StringComparer.Ordinal);
+        foreach (string id in distinct)
+        {
+            for (int length = 1; length < id.Length; length++)
+            {
+                parents.Add(id.Substring(0, length));
+            }
+        }
+
+        return distinct.Where(id => !parents.Contains(id)).ToList();
     }
 }

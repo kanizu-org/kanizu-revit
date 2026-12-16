@@ -550,7 +550,7 @@ public sealed class PlateauLocalImportChoicesTests
             .Concat(plan.WarningMessages.Select(w => "warn:" + w))
             .ToArray();
 
-    private static void WriteFixtureFolder(string root, bool withDem, double demElevationMeters = 15d)
+    internal static void WriteFixtureFolder(string root, bool withDem, double demElevationMeters = 15d)
     {
         ProjectedCoordinate c = TileCenter(Tile);
         WriteFeatureGml(Path.Combine(root, "udx", "bldg", "53394536_bldg_6697_op.gml"), "bldg", "bldg-1",
@@ -565,7 +565,7 @@ public sealed class PlateauLocalImportChoicesTests
         }
     }
 
-    private static PlateauImportReferenceContext IdentityReference() => new PlateauImportReferenceContext
+    internal static PlateauImportReferenceContext IdentityReference() => new PlateauImportReferenceContext
     {
         ProjectCrs = new CrsReference { EpsgCode = 6677, NameSnapshot = "JGD2011 / Japan Plane Rectangular CS IX" },
         AnchorProjectedCoordinate = new ProjectedCoordinate(0d, 0d),

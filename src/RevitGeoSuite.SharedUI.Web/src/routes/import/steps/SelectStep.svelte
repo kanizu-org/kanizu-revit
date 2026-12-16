@@ -4,6 +4,7 @@
   import { t } from '$lib/i18n'
   import { Button, Checkbox, Field, Input, Segmented } from '$lib/kit'
   import { countBuildingTiles, noSelectedGridHasBuildingTiles } from '$lib/plateau/buildingTiles'
+  import { themesRead } from '$lib/plateau/coverage'
   import type { RadiusMeters } from '$lib/plateau/radius'
   import { formatFileSize, resolveSolidsChoice, type FeatureType, type SelectionContext, type SolidGeometry } from '$lib/plateau/selection'
   import AreaControl from './AreaControl.svelte'
@@ -28,6 +29,8 @@
     ionToken: string
     onlineBasemapCategories: Set<OnlineBasemapCategory>
     onlineBasemapCategoryOptions: { id: OnlineBasemapCategory; label: string; description: string }[]
+    /** The project coordinate system's name: undefined while not read for this project, null when it has none. */
+    projectCrs: string | null | undefined
     /** The confirmed project's title; empty while no project is confirmed. */
     projectTitle: string
     radiusMeters: RadiusMeters
@@ -47,7 +50,7 @@
     uncheckedFeatureTypes: Set<FeatureType>
   }
 
-  let { activeOnlineAreas, context, contextStatus, fmt, folderPath, geometryMode = $bindable(), groundGeoidOffsetMeters = $bindable(), groundRadiusMeters = $bindable(), groundSpacingMeters = $bindable(), groundTerrainSource = $bindable(), ionToken = $bindable(), onlineBasemapCategories, onlineBasemapCategoryOptions, projectTitle, radiusMeters = $bindable(), radiusOutcome, removeOnlineArea, runImport, selectGeometry, selectWithinRadius, selectedTiles, solidGeometry, source, submitting, tiles, toggleFeatureType, toggleOnlineBasemapCategory, uncheckedFeatureTypes }: Props = $props()
+  let { activeOnlineAreas, context, contextStatus, fmt, folderPath, geometryMode = $bindable(), groundGeoidOffsetMeters = $bindable(), groundRadiusMeters = $bindable(), groundSpacingMeters = $bindable(), groundTerrainSource = $bindable(), ionToken = $bindable(), onlineBasemapCategories, onlineBasemapCategoryOptions, projectCrs, projectTitle, radiusMeters = $bindable(), radiusOutcome, removeOnlineArea, runImport, selectGeometry, selectWithinRadius, selectedTiles, solidGeometry, source, submitting, tiles, toggleFeatureType, toggleOnlineBasemapCategory, uncheckedFeatureTypes }: Props = $props()
 
   const modes = $derived([
     {
@@ -88,6 +91,9 @@
   // water can lie where the building dataset has no tile.
   const buildingTiles = $derived(source === 'online' && geometryMode === 'solids' ? countBuildingTiles(tiles, selectedTiles) : null)
   const noBuildingTiles = $derived(!!buildingTiles && noSelectedGridHasBuildingTiles(buildingTiles))
+  // The themes whose files a local import reads: the DEM for the ground, else those of the categories it sends.
+  // DXF and a host with no context send no categories, which the host reads as the first six.
+  const read = $derived(source === 'local' ? themesRead(geometryMode, geometryMode === 'solids' ? solidsChoice.featureTypes : null) : [])
 </script>
 
 <div class="flex flex-col gap-3">
@@ -96,6 +102,10 @@
     <dd class="truncate font-medium text-foreground" title={projectTitle}>
       {projectTitle || $t('Import.Selection.Context.ProjectUnknown', 'Not confirmed')}
     </dd>
+    {#if projectCrs !== undefined}
+      <dt class="text-muted-foreground">{$t('Import.Context.Crs.Term', 'Coordinates')}</dt>
+      <dd class="truncate font-mono text-foreground" title={projectCrs ?? ''}>{projectCrs ?? $t('Import.Context.Crs.NotSet', 'Not set')}</dd>
+    {/if}
     {#if source === 'local' && folderPath}
       <dt class="text-muted-foreground">{$t('Import.Selection.Context.Folder', 'Folder')}</dt>
       <dd class="truncate font-mono text-foreground" title={folderPath}>{folderPath}</dd>
@@ -248,7 +258,7 @@
   {/if}
 
   {#if !onlineGround}
-    <SelectionReview {fmt} {selectedTiles} {source} {tiles} />
+    <SelectionReview {fmt} ground={geometryMode === 'ground'} {read} {selectedTiles} {source} {tiles} />
   {/if}
 
   <Button

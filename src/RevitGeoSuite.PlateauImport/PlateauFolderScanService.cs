@@ -279,12 +279,12 @@ public sealed class PlateauFolderScanService
     }
 
     /// <summary>
-    /// Lists the selectable tiles in a PLATEAU folder <em>without parsing any geometry</em> — tile id and
-    /// total file size come straight from the file names (<see cref="PlateauSchemaHelper.TryExtractTileIdFromPath"/>).
+    /// Lists the tiles in a PLATEAU folder <em>without parsing any geometry</em>: tile id, total file size and the
+    /// data themes come straight from the file and folder names (<see cref="PlateauSchemaHelper.TryExtractTileIdFromPath"/>).
     /// Used to draw the tile grid on folder selection; parsing the whole package just to count features
     /// loads the entire municipality into memory and is what crashed large 3D imports.
     /// </summary>
-    public IReadOnlyList<PlateauTileFileSummary> EnumerateTileFiles(string folderPath)
+    public IReadOnlyList<PlateauTileFileSummary> EnumerateTileFiles(string folderPath, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(folderPath))
         {
@@ -297,9 +297,10 @@ public sealed class PlateauFolderScanService
         }
 
         ScanTarget scanTarget = ResolveScanTarget(folderPath);
-        Dictionary<string, long> sizeByTileId = new Dictionary<string, long>(StringComparer.Ordinal);
+        var tiles = new SortedDictionary<string, TileFiles>(StringComparer.Ordinal);
         foreach (string filePath in Directory.EnumerateFiles(scanTarget.SearchRootPath, "*.*", scanTarget.SearchOption).Where(IsSupportedFile))
         {
+            cancellationToken.ThrowIfCancellationRequested();
             string? tileId = PlateauSchemaHelper.TryExtractTileIdFromPath(filePath);
             if (string.IsNullOrWhiteSpace(tileId))
             {
@@ -316,14 +317,58 @@ public sealed class PlateauFolderScanService
                 length = 0L;
             }
 
-            sizeByTileId.TryGetValue(tileId!, out long existing);
-            sizeByTileId[tileId!] = existing + length;
+            if (!tiles.TryGetValue(tileId!, out TileFiles? files))
+            {
+                files = new TileFiles();
+                tiles.Add(tileId!, files);
+            }
+
+            files.Bytes += length;
+            string? theme = TryExtractThemeFromPath(filePath, scanTarget.SearchRootPath, scanTarget.IsRecursivePackageScan);
+            if (theme is null) files.Unthemed = true;
+            else files.Themes.Add(theme);
         }
 
-        return sizeByTileId
-            .Select(pair => new PlateauTileFileSummary(pair.Key, pair.Value))
-            .OrderBy(summary => summary.TileId, StringComparer.Ordinal)
+        return tiles
+            .Select(pair => new PlateauTileFileSummary(pair.Key, pair.Value.Bytes, pair.Value.Themes.ToArray(), pair.Value.Unthemed))
             .ToList();
+    }
+
+    /// <summary>
+    /// The tiles a user picks from: leaf tiles only, so a coarse parent (a 6-digit <c>tran</c>, <c>luse</c> or
+    /// <c>dem</c> file) never draws one giant cell over its children. Each keeps the size of its own files and
+    /// names the themes of its own files and of every coarser file it lies in, because an import of the tile
+    /// reads those parents too. A theme here says a file is present, not that it holds features.
+    /// </summary>
+    public static IReadOnlyList<PlateauTileFileSummary> SelectableTiles(
+        IReadOnlyList<PlateauTileFileSummary> tileFiles,
+        CancellationToken cancellationToken = default)
+    {
+        var leaves = new HashSet<string>(PlateauSchemaHelper.SelectLeafTileIds(tileFiles.Select(tile => tile.TileId)), StringComparer.Ordinal);
+        // The files covering a tile are those whose id is a prefix of its own, itself included. Looking each prefix
+        // up keeps the scan linear in the tile count instead of comparing every tile with every other.
+        ILookup<string, PlateauTileFileSummary> byTileId = tileFiles.ToLookup(tile => tile.TileId, StringComparer.Ordinal);
+        var selectable = new List<PlateauTileFileSummary>(leaves.Count);
+        foreach (PlateauTileFileSummary tile in tileFiles)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!leaves.Contains(tile.TileId))
+            {
+                continue;
+            }
+
+            PlateauTileFileSummary[] covering = Enumerable.Range(1, tile.TileId.Length)
+                .SelectMany(length => byTileId[tile.TileId.Substring(0, length)])
+                .ToArray();
+            string[] themes = covering
+                .SelectMany(other => other.Themes)
+                .Distinct(StringComparer.Ordinal)
+                .OrderBy(theme => theme, StringComparer.Ordinal)
+                .ToArray();
+            selectable.Add(new PlateauTileFileSummary(tile.TileId, tile.FileSizeBytes, themes, covering.Any(other => other.HasUnthemedFiles)));
+        }
+
+        return selectable;
     }
 
     /// <summary>
@@ -681,6 +726,15 @@ public sealed class PlateauFolderScanService
             || string.Equals(extension, ".xml", StringComparison.OrdinalIgnoreCase);
     }
 
+    private sealed class TileFiles
+    {
+        public long Bytes { get; set; }
+
+        public SortedSet<string> Themes { get; } = new SortedSet<string>(StringComparer.Ordinal);
+
+        public bool Unthemed { get; set; }
+    }
+
     private sealed class ScanTarget
     {
         public ScanTarget(string searchRootPath, SearchOption searchOption, bool isRecursivePackageScan)
@@ -734,16 +788,24 @@ public sealed class PlateauFolderScanService
     }
 }
 
-/// <summary>One selectable tile, summarised from file names only (no geometry parsed).</summary>
+/// <summary>One tile, summarised from file and folder names only (no geometry parsed).</summary>
 public sealed class PlateauTileFileSummary
 {
-    public PlateauTileFileSummary(string tileId, long fileSizeBytes)
+    public PlateauTileFileSummary(string tileId, long fileSizeBytes, IReadOnlyList<string>? themes = null, bool hasUnthemedFiles = false)
     {
         TileId = tileId ?? throw new ArgumentNullException(nameof(tileId));
         FileSizeBytes = fileSizeBytes;
+        Themes = themes ?? Array.Empty<string>();
+        HasUnthemedFiles = hasUnthemedFiles;
     }
 
     public string TileId { get; }
 
     public long FileSizeBytes { get; }
+
+    /// <summary>The PLATEAU themes (<c>bldg</c>, <c>tran</c>, <c>dem</c>, ...) its files name, in ordinal order.</summary>
+    public IReadOnlyList<string> Themes { get; }
+
+    /// <summary>True when a file's name and folder name no theme, so <see cref="Themes"/> may be incomplete.</summary>
+    public bool HasUnthemedFiles { get; }
 }
