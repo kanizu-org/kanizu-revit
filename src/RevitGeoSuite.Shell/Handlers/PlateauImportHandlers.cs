@@ -4,7 +4,6 @@ using System.Linq;
 using System.Threading.Tasks;
 using Newtonsoft.Json.Linq;
 using RevitGeoSuite.Core.Mesh;
-using RevitGeoSuite.Core.Plateau.Schema;
 using RevitGeoSuite.PlateauImport;
 using RevitGeoSuite.SharedUI.Shell;
 using RevitGeoSuite.SharedUI.Web.Contracts;
@@ -35,8 +34,7 @@ public sealed class PlateauScanFolderHandler : IRpcHandler
         // the whole municipality into memory, which is what crashed large 3D imports.
         string jobId = jobs.Start((ct, progress) =>
         {
-            var scanService = new PlateauFolderScanService(new CityGmlParser());
-            var tileFiles = scanService.EnumerateTileFiles(path!);
+            var tileFiles = new PlateauFolderScanService(new CityGmlParser()).EnumerateTileFiles(path!, ct);
             ct.ThrowIfCancellationRequested();
             return Task.FromResult<object?>(new { tiles = BuildTileList(tileFiles) });
         });
@@ -44,25 +42,19 @@ public sealed class PlateauScanFolderHandler : IRpcHandler
         return Task.FromResult<object?>(new JobStarted { JobId = jobId });
     }
 
+    // Only leaf tiles are selectable, so a coarse parent (a "tran" or "dem" file named "533945") never draws one
+    // ~10 km cell over every 1 km tile inside it. Its features still import with the tiles it covers, and its
+    // themes are listed on them, because the scan pulls a coarser file in by mesh-code prefix.
     private static object[] BuildTileList(IReadOnlyList<PlateauTileFileSummary> tileFiles)
     {
         var meshCalculator = new JapanMeshCalculator();
-
-        // A secondary-mesh file (e.g. roads "tran" or relief "dem" named "533945") would render
-        // as one giant ~10 km cell covering — and intercepting clicks on — every 1 km tertiary
-        // tile inside it. Keep only leaf tiles so coarse parents drop out of the selectable grid.
-        // Their features still import: the selected tertiary tile pulls in its coarser file via the
-        // hierarchical prefix match in PlateauFolderScanService.
-        var selectableTileIds = new HashSet<string>(
-            PlateauSchemaHelper.SelectLeafTileIds(tileFiles.Select(t => t.TileId)),
-            StringComparer.Ordinal);
-
-        return tileFiles
-            .Where(t => selectableTileIds.Contains(t.TileId))
+        return PlateauFolderScanService.SelectableTiles(tileFiles)
             .Select(t => new
             {
                 id = t.TileId,
                 fileSize = t.FileSizeBytes,
+                themes = t.Themes,
+                unthemedFiles = t.HasUnthemedFiles,
                 geometry = BuildTileGeometry(t.TileId, meshCalculator)
             })
             .ToArray();

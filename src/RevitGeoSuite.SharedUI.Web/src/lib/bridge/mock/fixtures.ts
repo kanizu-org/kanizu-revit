@@ -1025,8 +1025,8 @@ export const jobResults: Record<string, unknown> = {
   },
   'plateau.scanFolder': {
     tiles: [
-      { id: '53394611', featureCount: 812, lod: 2, fileSize: 18_400_000, geometry: { type: 'Polygon', coordinates: [[[139.6875, 35.6833], [139.7, 35.6833], [139.7, 35.69163], [139.6875, 35.69163], [139.6875, 35.6833]]] } },
-      { id: '53394612', featureCount: 784, lod: 2, fileSize: 17_100_000, geometry: { type: 'Polygon', coordinates: [[[139.7, 35.6833], [139.71249999999998, 35.6833], [139.71249999999998, 35.69163], [139.7, 35.69163], [139.7, 35.6833]]] } }
+      { id: '53394611', featureCount: 812, lod: 2, fileSize: 18_400_000, themes: ['bldg', 'dem', 'tran'], unthemedFiles: false, geometry: { type: 'Polygon', coordinates: [[[139.6875, 35.6833], [139.7, 35.6833], [139.7, 35.69163], [139.6875, 35.69163], [139.6875, 35.6833]]] } },
+      { id: '53394612', featureCount: 784, lod: 2, fileSize: 17_100_000, themes: ['bldg', 'tran'], unthemedFiles: false, geometry: { type: 'Polygon', coordinates: [[[139.7, 35.6833], [139.71249999999998, 35.6833], [139.71249999999998, 35.69163], [139.7, 35.69163], [139.7, 35.6833]]] } }
     ]
   },
   'plateau.importTiles': { tilesImported: 2, importedElements: 1596, groups: 2, mode: 'solids', warnings: [] },

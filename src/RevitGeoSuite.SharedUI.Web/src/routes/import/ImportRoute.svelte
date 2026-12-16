@@ -1,8 +1,10 @@
 <script lang="ts">
   import { BridgeError, on, request } from '$lib/bridge/rpc'
-  import { startJob } from '$lib/bridge/jobs'
+  import { JobCancelledError, startJob } from '$lib/bridge/jobs'
   import { onDestroy, onMount, tick, untrack } from 'svelte'
   import { t } from '$lib/i18n'
+  import { formatCrsLabel } from '$lib/georeference/coordinateFormat'
+  import { hasProject, projectSnapshot } from '$lib/project/snapshot'
   import LeafletMap from '$lib/ui/LeafletMap.svelte'
   import { readBuildingTileEvidence } from '$lib/plateau/buildingTiles'
   import { DEFAULT_RADIUS_METERS, selectCellsWithinRadius, type RadiusMeters } from '$lib/plateau/radius'
@@ -90,6 +92,8 @@
   let importing = $state(false)
   let importProgress = $state<any>(null)
   let error = $state<string | null>(null)
+  // The last import ended because the user cancelled it; `error` then holds what the host said about it.
+  let importCancelled = $state(false)
   let onlineCatalogLoading = $state(false)
   let onlineCatalogProgress = $state<any>(null)
   let onlineAreas = $state<PlateauOnlineArea[]>([])
@@ -358,6 +362,8 @@
     folderPath = path
     scanning = true
     error = null
+    tiles = []
+    selectedTiles = new Set()
     step = 'scan'
 
     const job = startJob<{ tiles: any[] }>('plateau.scanFolder', { path }, {
@@ -377,7 +383,8 @@
       if (run === scanRun) loadTilesOnMap(true)
     } catch (err: any) {
       if (run !== scanRun) return
-      error = err.message || $t('Import.Error.ScanFailed', 'Scan failed')
+      // A cancel is the user's choice, not a failure: back to the options with nothing from the scan.
+      error = err instanceof JobCancelledError ? null : err.message || $t('Import.Error.ScanFailed', 'Scan failed')
       scanning = false
       scanCancel = null
       step = 'preflight'
@@ -495,6 +502,7 @@
 
     importing = true
     error = null
+    importCancelled = false
     importProgress = null
     step = 'import'
 
@@ -512,6 +520,7 @@
     } catch (err: any) {
       if (epoch !== documentEpoch) return
       error = selectionRefusal(err) || err.message || $t('Import.Error.Failed', 'Import failed')
+      importCancelled = err instanceof JobCancelledError
       importing = false
     } finally {
       if (epoch === documentEpoch) importCancel = null
@@ -606,6 +615,7 @@
 
     importing = true
     error = null
+    importCancelled = false
     importProgress = null
     step = 'import'
 
@@ -656,6 +666,7 @@
     } catch (err: any) {
       if (epoch !== documentEpoch) return
       error = err.message || $t('Import.Error.GroundFailed', 'Ground import failed')
+      importCancelled = err instanceof JobCancelledError
       importing = false
     } finally {
       if (epoch === documentEpoch) importCancel = null
@@ -816,6 +827,7 @@
 
     importing = true
     error = null
+    importCancelled = false
     importProgress = null
     step = 'import'
 
@@ -853,6 +865,7 @@
     } catch (err: any) {
       if (epoch !== documentEpoch) return
       error = err.message || $t('Import.Online.Error.Import', 'Online import failed')
+      importCancelled = err instanceof JobCancelledError
       importing = false
     } finally {
       if (epoch === documentEpoch) importCancel = null
@@ -914,6 +927,7 @@
   // Runs the same import again with the same selection after a failure or a cancel.
   function retryImport() {
     error = null
+    importCancelled = false
     void runImport()
   }
 
@@ -1382,6 +1396,14 @@
       })
   }
 
+  // The project coordinate system as the status bar names it, read from the frame's snapshot for this page's
+  // project only: undefined while no snapshot of it is read, null when the project has none.
+  const projectCrs = $derived.by<string | null | undefined>(() => {
+    const snapshot = $projectSnapshot
+    if (!activeDocumentId || !hasProject(snapshot) || snapshot.documentId !== activeDocumentId) return undefined
+    return snapshot.crsEpsg != null ? formatCrsLabel(snapshot.crsEpsg, $t) : null
+  })
+
   // What the radius found holds only for the grids and the radius it was asked about.
   $effect(() => {
     void tiles
@@ -1553,6 +1575,15 @@
     {:else if $blocked}
       <BlockedNotice />
     {:else}
+      {#if (source === 'local' || source === 'online') && projectCrs === null}
+        <!-- Export's pattern: say what is missing and where it is set, before anything is chosen. -->
+        <Banner tone="warning" title={$t('Import.Context.Crs.None.Title', 'No coordinate system')}>
+          {$t('Import.Context.Crs.None', 'PLATEAU context is placed from the project coordinate system. Set it up in Coordinates first.')}
+          {#snippet actions()}
+            <Button size="sm" icon="map-pin" onclick={() => (window.location.hash = '/georeference')}>{$t('Import.Context.Crs.Open', 'Open Coordinates')}</Button>
+          {/snippet}
+        </Banner>
+      {/if}
       {#if source === 'local'}
         <LocalOptions
           {browseFolder}
@@ -1663,6 +1694,7 @@
       bind:ionToken={osmIonToken}
       {onlineBasemapCategories}
       {onlineBasemapCategoryOptions}
+      {projectCrs}
       projectTitle={activeDocumentId ? activeDocumentTitle || activeDocumentId : ''}
       bind:radiusMeters
       {radiusOutcome}
@@ -1680,7 +1712,7 @@
       {uncheckedFeatureTypes}
     />
   {:else if step === 'import'}
-    <ImportStep {error} {fmt} {goBack} {importCancel} {importProgress} {importedCount} {importing} {resetImport} {retryImport} />
+    <ImportStep cancelled={importCancelled} {error} {fmt} {goBack} {importCancel} {importProgress} {importedCount} {importing} {resetImport} {retryImport} />
   {/if}
 {/snippet}
 

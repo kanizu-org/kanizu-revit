@@ -786,7 +786,8 @@ describe('PLATEAU selection', () => {
       web.event('job.failed', { jobId, cancelled: true, error: 'Cancelled' })
       await flush()
 
-      expect(text()).toContain('Import failed')
+      expect(text()).toContain('Import cancelled')
+      expect(text()).not.toContain('Import failed')
       expect(text()).not.toContain('Import Complete')
       await click(button('Back'))
 
