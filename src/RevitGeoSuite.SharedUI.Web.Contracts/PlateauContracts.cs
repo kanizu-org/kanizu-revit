@@ -91,9 +91,6 @@ public sealed class PlateauGroundImportRequest
     /// <summary>Optional manual geoid height offset in metres for online ellipsoidal terrain; omits to use EGM2008.</summary>
     public double? GeoidOffsetMeters { get; set; }
 
-    /// <summary>Optional Cesium Ion access token for online terrain; falls back to environment variables.</summary>
-    public string? IonToken { get; set; }
-
     /// <summary>Optional active document identity captured before starting the import.</summary>
     public string? DocumentId { get; set; }
 }

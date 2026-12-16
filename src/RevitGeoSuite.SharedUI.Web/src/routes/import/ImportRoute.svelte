@@ -10,6 +10,7 @@
   import { DEFAULT_RADIUS_METERS, selectCellsWithinRadius, type RadiusMeters } from '$lib/plateau/radius'
   import { buildLocalImportRequest, readSelectionContext, type FeatureType, type SelectionContext, type SolidGeometry } from '$lib/plateau/selection'
   import { Banner, Button, Progress } from '$lib/kit'
+  import { ionToken } from '$lib/settings/ionToken'
   import { BlockedNotice, StepBar, blocked, narrow, refreshReadiness, stepNumber, workflow } from '$lib/shell'
   import LocalGisTool from './gis/LocalGisTool.svelte'
   import type { GisPhase } from './gis/types'
@@ -157,7 +158,6 @@
   const cachedPackages = createCachedPackagesController()
 
   // OSM Buildings import state.
-  let osmIonToken = $state<string>(localStorage.getItem('import.osm.ionToken') ?? '')
   let osmRadiusMeters = $state(500)
   let osmMode = $state<'solids' | 'dxf'>('solids')
   let osmImporting = $state(false)
@@ -200,7 +200,7 @@
   const submission = $derived({
     step, source, folderPath, tiles, selectedTiles, geometryMode, uncheckedFeatureTypes,
     selectionContext, solidGeometry, groundRadiusMeters, groundSpacingMeters,
-    groundGeoidOffsetMeters, groundTerrainSource, osmIonToken, selectedOnlineAreaCodes, onlineBasemapCategories
+    groundGeoidOffsetMeters, groundTerrainSource, selectedOnlineAreaCodes, onlineBasemapCategories
   })
 
   let mapRef = $state<LeafletMap | null>(null)
@@ -528,7 +528,7 @@
   }
 
   async function startOsmImport() {
-    if (!osmIonToken.trim()) {
+    if (!$ionToken.hasToken) {
       error = $t('Import.Osm.Error.NoToken', 'Enter a Cesium Ion access token')
       return
     }
@@ -536,10 +536,8 @@
     osmImporting = true
     error = null
     osmImportProgress = null
-    localStorage.setItem('import.osm.ionToken', osmIonToken.trim())
 
     const job = startJob<{ importedElements?: number; groups?: number; summary?: string; warnings?: string[] }>('osm.importBuildings', {
-      ionToken: osmIonToken.trim(),
       radiusMeters: osmRadiusMeters,
       mode: osmMode
     }, {
@@ -637,7 +635,6 @@
           ...(typeof groundGeoidOffsetMeters === 'number' && Number.isFinite(groundGeoidOffsetMeters)
             ? { geoidOffsetMeters: groundGeoidOffsetMeters }
             : {}),
-          ...(osmIonToken.trim() ? { ionToken: osmIonToken.trim() } : {}),
           documentId
         }
       : {
@@ -647,10 +644,6 @@
           gridSpacingMeters: groundSpacingMeters,
           documentId
         }
-
-    if (source === 'online' && !gsi && osmIonToken.trim()) {
-      localStorage.setItem('import.osm.ionToken', osmIonToken.trim())
-    }
 
     const epoch = documentEpoch
     const job = startJob<{ surfaceId?: number; pointCount?: number; replaced?: number; spacingMeters?: number; summary?: string; warnings?: string[] }>('plateau.importGround', payload, {
@@ -1636,7 +1629,6 @@
           {osmImportCancel}
           {osmImportProgress}
           {osmImporting}
-          bind:osmIonToken
           bind:osmMode
           bind:osmRadiusMeters
           {startOsmImport}
@@ -1696,7 +1688,6 @@
       bind:groundRadiusMeters
       bind:groundSpacingMeters
       bind:groundTerrainSource
-      bind:ionToken={osmIonToken}
       {onlineBasemapCategories}
       {onlineBasemapCategoryOptions}
       {projectCrs}

@@ -102,6 +102,12 @@ internal static class WebShellHandlerRegistry
         bridge.RegisterHandler(new CesiumViewerSettingsGetHandler());
         bridge.RegisterHandler(new CesiumViewerSettingsSaveHandler());
 
+        // Settings card
+        bridge.RegisterHandler(new UpdatesCheckHandler());
+        bridge.RegisterHandler(new CesiumIonTokenGetHandler());
+        bridge.RegisterHandler(new CesiumIonTokenSetHandler());
+        bridge.RegisterHandler(new CesiumIonTokenClearHandler());
+
         FloorPlanExportSessionManager floorPlanExport = new(bridge, HostJobLifetime.Instance.SummaryStore);
         HostJobLifetime.Instance.RegisterWindowSession(jobs, floorPlanExport);
         floorPlanExport.RegisterHandlers(bridge);

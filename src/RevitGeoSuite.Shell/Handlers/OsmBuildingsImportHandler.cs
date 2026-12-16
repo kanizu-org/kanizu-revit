@@ -41,14 +41,14 @@ public sealed class OsmBuildingsImportHandler : IRpcHandler
     public Task<object?> HandleAsync(object? payload)
     {
         JObject? request = payload as JObject;
-        string ionToken = request?.Value<string>("ionToken")?.Trim() ?? string.Empty;
+        string ionToken = CesiumIonToken.Resolve();
         double radiusMeters = request?.Value<double?>("radiusMeters") ?? 500d;
         string mode = request?.Value<string>("mode")?.Trim().ToLowerInvariant() ?? ImportModeSolids;
 
         if (string.IsNullOrWhiteSpace(ionToken))
         {
             throw new InvalidOperationException(
-                "A Cesium Ion access token is required. Get a free token at https://ion.cesium.com/tokens");
+                "A Cesium ion access token is required. Save your token under Cesium ion in Settings; get a free one at https://ion.cesium.com/tokens");
         }
 
         if (mode != ImportModeSolids && mode != ImportModeDxf)

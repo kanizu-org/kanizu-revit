@@ -2,13 +2,10 @@ using System;
 
 namespace RevitGeoSuite.SharedUI.Web.Contracts;
 
-/// <summary>Payload of the <c>osm.importBuildings</c> request.</summary>
+/// <summary>Payload of the <c>osm.importBuildings</c> request. The host uses its saved Cesium ion token.</summary>
 [TsExport]
 public sealed class OsmBuildingsImportRequest
 {
-    /// <summary>Cesium Ion access token (required for OSM Buildings asset 96188).</summary>
-    public string IonToken { get; set; } = string.Empty;
-
     /// <summary>Import radius in metres around the project anchor point.</summary>
     public double RadiusMeters { get; set; } = 500d;
 

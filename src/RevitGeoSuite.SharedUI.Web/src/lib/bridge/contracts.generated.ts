@@ -166,6 +166,17 @@ export interface CesiumExportStateResponse {
   viewerUrl: string
 }
 
+export interface CesiumIonTokenRequest {
+}
+
+export interface CesiumIonTokenSetRequest {
+  token: string
+}
+
+export interface CesiumIonTokenStatus {
+  hasToken: boolean
+}
+
 export interface CesiumPushRequest {
   exportJobId?: string | null
   folder: string
@@ -1064,7 +1075,6 @@ export interface NavigateRequest {
 }
 
 export interface OsmBuildingsImportRequest {
-  ionToken: string
   mode: string
   radiusMeters: number
 }
@@ -1266,7 +1276,6 @@ export interface PlateauGroundImportRequest {
   documentId?: string | null
   geoidOffsetMeters?: number | null
   gridSpacingMeters?: number | null
-  ionToken?: string | null
   path?: string | null
   radiusMeters?: number | null
   source?: string | null
@@ -1970,6 +1979,17 @@ export interface UnitFloorsUnit {
   status: string
 }
 
+export interface UpdatesCheckRequest {
+}
+
+export interface UpdatesCheckResponse {
+  currentVersion: string
+  latestVersion: string
+  releasesUrl: string
+  revitYear: string
+  status: string
+}
+
 export interface VerticalImportApplyResponse {
   created: number
   elevatorsCreated: number
@@ -2140,6 +2160,9 @@ export interface RpcMethods {
   'cesium.push': { request: CesiumPushRequest; response: JobStarted }
   'cesium.settings.get': { request: CesiumViewerSettingsGetRequest; response: CesiumViewerSettingsPayload }
   'cesium.settings.save': { request: CesiumViewerSettingsSaveRequest; response: CesiumViewerSettingsPayload }
+  'cesiumIon.token.clear': { request: CesiumIonTokenRequest; response: CesiumIonTokenStatus }
+  'cesiumIon.token.get': { request: CesiumIonTokenRequest; response: CesiumIonTokenStatus }
+  'cesiumIon.token.set': { request: CesiumIonTokenSetRequest; response: CesiumIonTokenStatus }
   'citygml.export': { request: CityGmlExportRequest; response: JobStarted }
   'citygml.export.prepare': { request: CityGmlExportPrepareRequest; response: CityGmlExportPrepareResponse }
   'dialog.openFile': { request: DialogOpenFileRequest; response: DialogOpenFileResponse }
@@ -2230,6 +2253,7 @@ export interface RpcMethods {
   'unitFloors.create': { request: UnitFloorsRequest; response: UnitFloorsResponse }
   'unitFloors.inspect': { request: UnitFloorsInspectRequest; response: UnitFloorsInspectResponse }
   'unitFloors.preview': { request: UnitFloorsRequest; response: UnitFloorsResponse }
+  'updates.check': { request: UpdatesCheckRequest; response: UpdatesCheckResponse }
   'verticalImport.apply': { request: VerticalImportPlanRequest; response: VerticalImportApplyResponse }
   'verticalImport.inspect': { request: VerticalImportInspectRequest; response: VerticalImportInspectResponse }
   'verticalImport.preview': { request: VerticalImportPlanRequest; response: VerticalImportPreviewResponse }

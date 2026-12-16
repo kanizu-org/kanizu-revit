@@ -10,6 +10,7 @@ using Autodesk.Revit.UI;
 using Autodesk.Revit.UI.Events;
 using RevitGeoSuite.Core.Updates;
 using RevitGeoSuite.SharedUI.Localization;
+using RevitGeoSuite.SharedUI.Web.Contracts;
 
 namespace RevitGeoSuite.Shell.Updates;
 
@@ -95,6 +96,72 @@ internal sealed class SelfUpdater
         return ReleaseKey.Current is null ? Format("Update.NoReleaseKey", LatestRelease.PageUrl) : null;
     }
 
+    /// <summary>
+    /// Settings, Updates, Check now. Answers with what the check found; an update to install is still offered in the
+    /// same dialog as the ribbon's, so nothing is installed without the user's OK.
+    /// </summary>
+    public async Task<UpdatesCheckResponse> CheckFromSettingsAsync()
+    {
+        var response = new UpdatesCheckResponse
+        {
+            CurrentVersion = BuildStamp.ReleaseVersion?.ToString() ?? string.Empty,
+            RevitYear = BuildStamp.RevitYear ?? string.Empty,
+            ReleasesUrl = LatestRelease.PageUrl,
+        };
+
+        if (BuildStamp.ReleaseVersion is null || BuildStamp.RevitYear is null)
+        {
+            response.Status = UpdatesCheckResponse.DevBuild;
+            return response;
+        }
+
+        if (ReleaseKey.Current is null)
+        {
+            response.Status = UpdatesCheckResponse.NoReleaseKey;
+            return response;
+        }
+
+        if (_installOnExit is VerifiedInstaller armed)
+        {
+            response.Status = UpdatesCheckResponse.Pending;
+            response.LatestVersion = armed.Version.ToString();
+            return response;
+        }
+
+        if (Interlocked.CompareExchange(ref _busy, 1, 0) != 0)
+        {
+            response.Status = UpdatesCheckResponse.Busy;
+            return response;
+        }
+
+        UpdateCheckOutcome outcome;
+        try
+        {
+            // Off Revit's thread: reading a downloaded installer checks its signature over the whole file.
+            (outcome, _) = await Task.Run(() => CheckAsync(manual: true)).ConfigureAwait(false);
+        }
+        finally
+        {
+            Volatile.Write(ref _busy, 0);
+        }
+
+        if (outcome.Kind is UpdateCheckKind.Available or UpdateCheckKind.Ready)
+        {
+            EnqueueOffer(outcome);
+        }
+
+        response.Status = outcome.Kind switch
+        {
+            UpdateCheckKind.Available => UpdatesCheckResponse.Available,
+            UpdateCheckKind.Ready => UpdatesCheckResponse.Ready,
+            UpdateCheckKind.NoInstallerForYear => UpdatesCheckResponse.NoInstallerForYear,
+            UpdateCheckKind.Failed => UpdatesCheckResponse.Failed,
+            _ => UpdatesCheckResponse.UpToDate,
+        };
+        response.LatestVersion = outcome.Latest?.ToString() ?? string.Empty;
+        return response;
+    }
+
     private bool Start(bool manual)
     {
         if (Interlocked.CompareExchange(ref _busy, 1, 0) != 0)
@@ -106,7 +173,8 @@ internal sealed class SelfUpdater
         {
             try
             {
-                await CheckAsync(manual).ConfigureAwait(false);
+                (UpdateCheckOutcome outcome, string? failure) = await CheckAsync(manual).ConfigureAwait(false);
+                Report(outcome, failure, manual);
             }
             finally
             {
@@ -116,7 +184,7 @@ internal sealed class SelfUpdater
         return true;
     }
 
-    private async Task CheckAsync(bool manual)
+    private async Task<(UpdateCheckOutcome Outcome, string? Failure)> CheckAsync(bool manual)
     {
         ReleaseVersion current = BuildStamp.ReleaseVersion!.Value;
         string year = BuildStamp.RevitYear!;
@@ -134,7 +202,7 @@ internal sealed class SelfUpdater
         }
 
         LatestRelease? latest = null;
-        Exception? failure = null;
+        string? failure = null;
         try
         {
             using var timeout = new CancellationTokenSource(CheckTimeout);
@@ -146,47 +214,41 @@ internal sealed class SelfUpdater
         }
         catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or FormatException)
         {
-            failure = ex;
+            failure = ex.Message;
             Trace.WriteLine($"Kanizu Revit update check failed: {ex.Message}");
         }
 
-        // A checked installer from an earlier session, which Revit may have closed before running.
-        if (pending is not null && (latest is null || latest.Version <= pending.Version))
-        {
-            if (skipped != pending.Version)
-            {
-                _dialogs.Enqueue(() => Offer(pending.Version, current, offer: null, pending));
-            }
+        return (UpdateCheckOutcome.Decide(current, latest, pending, skipped), failure);
+    }
 
-            return;
-        }
-
-        if (latest is null)
+    /// <summary>The ribbon's answer. A startup check speaks only when there is something to install.</summary>
+    private void Report(UpdateCheckOutcome outcome, string? failure, bool manual)
+    {
+        switch (outcome.Kind)
         {
-            if (manual)
-            {
+            case UpdateCheckKind.Available:
+            case UpdateCheckKind.Ready:
+                EnqueueOffer(outcome);
+                break;
+            case UpdateCheckKind.Failed when manual:
                 _dialogs.Enqueue(() => Show(
                     TaskDialogIcon.TaskDialogIconWarning,
                     Text("Update.CheckFailed"),
-                    Format("Update.CheckFailedDetail", LatestRelease.PageUrl) + Environment.NewLine + Environment.NewLine + failure?.Message));
-            }
-
-            return;
-        }
-
-        switch (latest.StatusFor(current, skipped))
-        {
-            case UpdateStatus.Available:
-                UpdateOffer offer = latest.Offer!;
-                _dialogs.Enqueue(() => Offer(offer.Version, current, offer, ready: null));
+                    Format("Update.CheckFailedDetail", LatestRelease.PageUrl) + Environment.NewLine + Environment.NewLine + failure));
                 break;
-            case UpdateStatus.UpToDate when manual:
-                _dialogs.Enqueue(() => Show(TaskDialogIcon.TaskDialogIconInformation, Format("Update.UpToDate", current), null));
+            case UpdateCheckKind.UpToDate when manual:
+                _dialogs.Enqueue(() => Show(TaskDialogIcon.TaskDialogIconInformation, Format("Update.UpToDate", outcome.Current), null));
                 break;
-            case UpdateStatus.NoInstallerForYear when manual:
-                _dialogs.Enqueue(() => Show(TaskDialogIcon.TaskDialogIconInformation, Format("Update.NoInstallerForYear", latest.Version, year), null));
+            case UpdateCheckKind.NoInstallerForYear when manual:
+                _dialogs.Enqueue(() => Show(TaskDialogIcon.TaskDialogIconInformation, Format("Update.NoInstallerForYear", outcome.Latest!.Value, BuildStamp.RevitYear!), null));
                 break;
         }
+    }
+
+    private void EnqueueOffer(UpdateCheckOutcome outcome)
+    {
+        ReleaseVersion version = outcome.Latest!.Value;
+        _dialogs.Enqueue(() => Offer(version, outcome.Current, outcome.Offer, outcome.Ready));
     }
 
     private void OnIdling(object? sender, IdlingEventArgs e)
