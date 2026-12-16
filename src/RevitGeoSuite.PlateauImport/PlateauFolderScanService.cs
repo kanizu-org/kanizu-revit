@@ -36,7 +36,8 @@ public sealed class PlateauFolderScanService
         string folderPath,
         Action<PlateauScanProgress>? reportProgress = null,
         IReadOnlyCollection<string>? selectedTileIds = null,
-        IReadOnlyCollection<PlateauFeatureType>? selectedFeatureTypes = null)
+        IReadOnlyCollection<PlateauFeatureType>? selectedFeatureTypes = null,
+        CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(folderPath))
         {
@@ -94,7 +95,8 @@ public sealed class PlateauFolderScanService
         object progressLock = new object();
         ParallelOptions parallelOptions = new ParallelOptions
         {
-            MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount - 1)
+            MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount - 1),
+            CancellationToken = cancellationToken
         };
 
         // A tran file may supply roads, sidewalks, railways and squares. Inspect selected children
@@ -121,7 +123,7 @@ public sealed class PlateauFolderScanService
             bool unreadable = false;
             try
             {
-                model = cityGmlParser.ParseFile(filePath);
+                model = cityGmlParser.ParseFile(filePath, cancellationToken);
                 bool parsedAnything = model.Features.Count > 0 || model.RejectedFeatureTypes.Count > 0;
                 model = KeepSuppliedThemes(model, TryExtractThemeFromPath(filePath, scanTarget.SearchRootPath, scanTarget.IsRecursivePackageScan));
                 if (model.Features.Count == 0)
@@ -138,7 +140,7 @@ public sealed class PlateauFolderScanService
                     model = null;
                 }
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 unreadable = true;
                 warning = $"Skipped '{Path.GetFileName(filePath)}' because it could not be parsed: {ex.Message}";

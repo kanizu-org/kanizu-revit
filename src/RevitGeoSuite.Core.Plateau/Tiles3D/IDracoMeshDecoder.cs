@@ -44,5 +44,9 @@ public sealed class DracoDecodedMesh
 
 public interface IDracoMeshDecoder
 {
-    DracoDecodedMesh Decode(ReadOnlySpan<byte> dracoBuffer, DracoMeshAttributes attributes);
+    /// <summary>
+    /// Decodes one Draco mesh. A mesh with more than <paramref name="maxVertexCount"/> vertices or
+    /// <paramref name="maxTriangleCount"/> triangles is rejected before its output arrays are allocated.
+    /// </summary>
+    DracoDecodedMesh Decode(ReadOnlySpan<byte> dracoBuffer, DracoMeshAttributes attributes, int maxVertexCount, int maxTriangleCount);
 }

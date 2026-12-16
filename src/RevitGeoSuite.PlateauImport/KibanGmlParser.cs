@@ -4,7 +4,10 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
+using System.Threading;
+using System.Xml;
 using System.Xml.Linq;
+using RevitGeoSuite.Core.Plateau.Schema;
 
 namespace RevitGeoSuite.PlateauImport;
 
@@ -12,6 +15,7 @@ public sealed class KibanGmlParser
 {
     private const string FgdNamespaceUri = "http://fgd.gsi.go.jp/spec/2008/FGD_GMLSchema";
     private const string GmlNamespaceUri = "http://www.opengis.net/gml/3.2";
+    private const string XmlnsNamespaceUri = "http://www.w3.org/2000/xmlns/";
     private const string SidewalkLayer = "GSI_SIDEWALKS";
     private const string RailwayLayer = "GSI_RAILWAYS";
     public const string WaterLayer = "GSI_WATER";
@@ -51,7 +55,15 @@ public sealed class KibanGmlParser
         return ParseFile(filePath, additionalGreenLandUseTokens: null);
     }
 
-    public KibanParseResult ParseFile(string filePath, IReadOnlyCollection<string>? additionalGreenLandUseTokens)
+    /// <summary>
+    /// Streams one Kiban (FGD) GML file. Each top-level feature is read and parsed on its own,
+    /// so memory follows the largest feature rather than the file; a document type declaration
+    /// is rejected (see <see cref="PlateauXmlReader"/>).
+    /// </summary>
+    public KibanParseResult ParseFile(
+        string filePath,
+        IReadOnlyCollection<string>? additionalGreenLandUseTokens,
+        CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(filePath))
         {
@@ -63,51 +75,87 @@ public sealed class KibanGmlParser
             throw new FileNotFoundException("Kiban GML file could not be found.", filePath);
         }
 
-        XDocument document = XDocument.Load(filePath);
-        XNamespace gml = ResolveGmlNamespace(document);
-
         string meshCode = ExtractKibanMeshCode(filePath) ?? string.Empty;
 
         List<KibanParsedFeature> lines = new List<KibanParsedFeature>();
         List<KibanParsedPolygonFeature> polygons = new List<KibanParsedPolygonFeature>();
 
-        foreach (XElement element in document.Descendants())
+        using FileStream stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, FileOptions.SequentialScan);
+        using XmlReader reader = PlateauXmlReader.Create(stream, filePath);
+        if (reader.MoveToContent() != XmlNodeType.Element)
         {
-            if (element.Name == RdComptName)
+            return new KibanParseResult(lines, polygons);
+        }
+
+        XNamespace gml = ResolveGmlNamespace(reader);
+        if (reader.IsEmptyElement)
+        {
+            return new KibanParseResult(lines, polygons);
+        }
+
+        // Visit every element under the root in document order, as a whole-document
+        // Descendants() walk would, but hold only one top-level feature at a time.
+        reader.Read();
+        while (!reader.EOF && reader.Depth > 0)
+        {
+            if (reader.NodeType != XmlNodeType.Element)
             {
-                KibanParsedFeature? feature = ParseRdCompt(element, gml, meshCode, filePath);
-                if (feature is not null)
-                {
-                    lines.Add(feature);
-                }
+                reader.Read();
+                continue;
             }
-            else if (element.Name == RailCLName)
+
+            cancellationToken.ThrowIfCancellationRequested();
+            XElement feature = (XElement)XNode.ReadFrom(reader);
+            foreach (XElement element in feature.DescendantsAndSelf())
             {
-                KibanParsedFeature? feature = ParseRailCL(element, gml, meshCode, filePath);
-                if (feature is not null)
-                {
-                    lines.Add(feature);
-                }
-            }
-            else if (element.Name == WaterAreaName)
-            {
-                KibanParsedPolygonFeature? feature = ParseWaterArea(element, gml, meshCode, filePath);
-                if (feature is not null)
-                {
-                    polygons.Add(feature);
-                }
-            }
-            else
-            {
-                KibanParsedPolygonFeature? feature = ParseGreenLandUseArea(element, gml, meshCode, filePath, additionalGreenLandUseTokens);
-                if (feature is not null)
-                {
-                    polygons.Add(feature);
-                }
+                ParseElement(element, gml, meshCode, filePath, additionalGreenLandUseTokens, lines, polygons);
             }
         }
 
         return new KibanParseResult(lines, polygons);
+    }
+
+    private static void ParseElement(
+        XElement element,
+        XNamespace gml,
+        string meshCode,
+        string filePath,
+        IReadOnlyCollection<string>? additionalGreenLandUseTokens,
+        List<KibanParsedFeature> lines,
+        List<KibanParsedPolygonFeature> polygons)
+    {
+        if (element.Name == RdComptName)
+        {
+            KibanParsedFeature? feature = ParseRdCompt(element, gml, meshCode, filePath);
+            if (feature is not null)
+            {
+                lines.Add(feature);
+            }
+        }
+        else if (element.Name == RailCLName)
+        {
+            KibanParsedFeature? feature = ParseRailCL(element, gml, meshCode, filePath);
+            if (feature is not null)
+            {
+                lines.Add(feature);
+            }
+        }
+        else if (element.Name == WaterAreaName)
+        {
+            KibanParsedPolygonFeature? feature = ParseWaterArea(element, gml, meshCode, filePath);
+            if (feature is not null)
+            {
+                polygons.Add(feature);
+            }
+        }
+        else
+        {
+            KibanParsedPolygonFeature? feature = ParseGreenLandUseArea(element, gml, meshCode, filePath, additionalGreenLandUseTokens);
+            if (feature is not null)
+            {
+                polygons.Add(feature);
+            }
+        }
     }
 
     private static KibanParsedPolygonFeature? ParseWaterArea(XElement element, XNamespace gml, string meshCode, string sourcePath)
@@ -280,28 +328,26 @@ public sealed class KibanGmlParser
         return match.Success ? match.Groups[1].Value : null;
     }
 
-    private static XNamespace ResolveGmlNamespace(XDocument document)
+    // Reads the root element's declarations; the reader stays on the root element.
+    private static XNamespace ResolveGmlNamespace(XmlReader root)
     {
-        XElement? root = document.Root;
-        if (root is not null)
+        if (root.MoveToFirstAttribute())
         {
-            foreach (XAttribute attribute in root.Attributes())
+            do
             {
-                if (attribute.IsNamespaceDeclaration
-                    && string.Equals(attribute.Value, GmlNamespaceUri, StringComparison.Ordinal))
+                if (root.NamespaceURI == XmlnsNamespaceUri && string.Equals(root.Value, GmlNamespaceUri, StringComparison.Ordinal))
                 {
-                    return XNamespace.Get(attribute.Value);
+                    root.MoveToElement();
+                    return XNamespace.Get(GmlNamespaceUri);
                 }
             }
+            while (root.MoveToNextAttribute());
 
-            XNamespace declaredGml = root.GetNamespaceOfPrefix("gml");
-            if (!string.IsNullOrEmpty(declaredGml.NamespaceName))
-            {
-                return declaredGml;
-            }
+            root.MoveToElement();
         }
 
-        return XNamespace.Get(GmlNamespaceUri);
+        string? declaredGml = root.LookupNamespace("gml");
+        return string.IsNullOrEmpty(declaredGml) ? XNamespace.Get(GmlNamespaceUri) : XNamespace.Get(declaredGml);
     }
 
     private static KibanParsedFeature? ParseRdCompt(XElement element, XNamespace gml, string meshCode, string sourcePath)
@@ -403,7 +449,7 @@ public sealed class KibanGmlParser
 
     internal static List<(double Latitude, double Longitude)> ParsePosListCoordinates(string posListText)
     {
-        List<double> rawValues = ParseDoubleValues(posListText);
+        List<double> rawValues = GmlCoordinateText.ParseDoubleValues(posListText);
         if (rawValues.Count < 4)
         {
             return new List<(double, double)>();
@@ -418,111 +464,5 @@ public sealed class KibanGmlParser
         }
 
         return vertices;
-    }
-
-    internal static List<double> ParseDoubleValues(string rawText)
-    {
-        List<double> values = new List<double>();
-        if (string.IsNullOrWhiteSpace(rawText))
-        {
-            return values;
-        }
-
-        int index = 0;
-        while (TryReadNextDouble(rawText, ref index, out double value))
-        {
-            values.Add(value);
-        }
-
-        return values;
-    }
-
-    private static bool TryReadNextDouble(string rawText, ref int index, out double value)
-    {
-        int length = rawText.Length;
-        while (index < length && char.IsWhiteSpace(rawText[index]))
-        {
-            index++;
-        }
-
-        if (index >= length)
-        {
-            value = 0d;
-            return false;
-        }
-
-        bool isNegative = false;
-        if (rawText[index] == '+' || rawText[index] == '-')
-        {
-            isNegative = rawText[index] == '-';
-            index++;
-        }
-
-        double integerPart = 0d;
-        bool hasDigits = false;
-        while (index < length && char.IsDigit(rawText[index]))
-        {
-            hasDigits = true;
-            integerPart = (integerPart * 10d) + (rawText[index] - '0');
-            index++;
-        }
-
-        double fractionalPart = 0d;
-        double divisor = 1d;
-        if (index < length && rawText[index] == '.')
-        {
-            index++;
-            while (index < length && char.IsDigit(rawText[index]))
-            {
-                hasDigits = true;
-                fractionalPart = (fractionalPart * 10d) + (rawText[index] - '0');
-                divisor *= 10d;
-                index++;
-            }
-        }
-
-        if (!hasDigits)
-        {
-            throw new FormatException("Encountered an invalid coordinate token while parsing Kiban geometry.");
-        }
-
-        int exponent = 0;
-        bool exponentNegative = false;
-        if (index < length && (rawText[index] == 'e' || rawText[index] == 'E'))
-        {
-            index++;
-            if (index < length && (rawText[index] == '+' || rawText[index] == '-'))
-            {
-                exponentNegative = rawText[index] == '-';
-                index++;
-            }
-
-            bool hasExponentDigits = false;
-            while (index < length && char.IsDigit(rawText[index]))
-            {
-                hasExponentDigits = true;
-                exponent = (exponent * 10) + (rawText[index] - '0');
-                index++;
-            }
-
-            if (!hasExponentDigits)
-            {
-                throw new FormatException("Encountered an invalid exponent while parsing Kiban geometry.");
-            }
-        }
-
-        if (index < length && !char.IsWhiteSpace(rawText[index]))
-        {
-            throw new FormatException("Encountered an invalid character while parsing Kiban geometry.");
-        }
-
-        double parsed = integerPart + (fractionalPart / divisor);
-        if (exponent != 0)
-        {
-            parsed *= Math.Pow(10d, exponentNegative ? -exponent : exponent);
-        }
-
-        value = isNegative ? -parsed : parsed;
-        return true;
     }
 }

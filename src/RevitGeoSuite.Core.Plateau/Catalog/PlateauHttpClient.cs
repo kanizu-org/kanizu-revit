@@ -11,6 +11,12 @@ namespace RevitGeoSuite.Core.Plateau.Catalog;
 
 public sealed class PlateauHttpClient : IPlateauHttpClient, IDisposable
 {
+    /// <summary>
+    /// Largest JSON or tile body buffered in memory. Larger bodies fail the request instead of
+    /// growing toward HttpClient's 2 GB default; ZIP packages stream to disk and are not affected.
+    /// </summary>
+    public const long MaxBufferedResponseBytes = 2L * Tiles3DLimits.MaxTileBytes;
+
     private static readonly Lazy<HttpClient> SharedClient = new(CreateSharedClient, LazyThreadSafetyMode.ExecutionAndPublication);
 
     private readonly HttpClient httpClient;
@@ -176,7 +182,8 @@ public sealed class PlateauHttpClient : IPlateauHttpClient, IDisposable
         };
         HttpClient client = new HttpClient(handler)
         {
-            Timeout = TimeSpan.FromMinutes(5)
+            Timeout = TimeSpan.FromMinutes(5),
+            MaxResponseContentBufferSize = MaxBufferedResponseBytes
         };
         client.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("RevitGeoSuite-PlateauOnline", "1.0"));
         return client;

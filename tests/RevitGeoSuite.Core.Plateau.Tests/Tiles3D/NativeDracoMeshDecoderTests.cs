@@ -172,11 +172,11 @@ public sealed class NativeDracoMeshDecoderTests
         NativeDracoMeshDecoder decoder = new NativeDracoMeshDecoder();
 
         Assert.Throws<InvalidDataException>(() =>
-            decoder.Decode(ReadOnlySpan<byte>.Empty, new DracoMeshAttributes(0, -1, -1)));
+            decoder.Decode(ReadOnlySpan<byte>.Empty, new DracoMeshAttributes(0, -1, -1), Tiles3DLimits.MaxVerticesPerTile, Tiles3DLimits.MaxTrianglesPerTile));
     }
 
     [Fact]
-    public void Native_draco_library_loads_reports_version_1_and_decodes_real_mesh_when_present_or_required()
+    public void Native_draco_library_loads_reports_version_2_and_decodes_real_mesh_when_present_or_required()
     {
         bool requireNative = string.Equals(
             Environment.GetEnvironmentVariable("KANIZU_REQUIRE_DRACO_TESTS"),
@@ -199,10 +199,10 @@ public sealed class NativeDracoMeshDecoderTests
 
             Assert.True(NativeDracoMeshDecoder.IsAvailable(), "Expected native draco_dec library to be available.");
             Assert.True(NativeDracoMeshDecoder.TryGetApiVersion(out int version), "Expected draco_dec_version() to succeed.");
-            Assert.Equal(1, version);
+            Assert.Equal(2, version);
 
             NativeDracoMeshDecoder decoder = new NativeDracoMeshDecoder();
-            DracoDecodedMesh mesh = decoder.Decode(SampleDracoTriangle, new DracoMeshAttributes(0, 1, -1));
+            DracoDecodedMesh mesh = decoder.Decode(SampleDracoTriangle, new DracoMeshAttributes(0, 1, -1), Tiles3DLimits.MaxVerticesPerTile, Tiles3DLimits.MaxTrianglesPerTile);
 
             Assert.Equal(3, mesh.VertexCount);
             Assert.Equal(1, mesh.TriangleCount);
@@ -218,14 +218,22 @@ public sealed class NativeDracoMeshDecoderTests
 
             // Repeated calls exercise the cached native library handle cleanly.
             Assert.True(NativeDracoMeshDecoder.TryGetApiVersion(out int secondVersion));
-            Assert.Equal(1, secondVersion);
-            DracoDecodedMesh secondMesh = decoder.Decode(SampleDracoTriangle, new DracoMeshAttributes(0, 1, -1));
+            Assert.Equal(2, secondVersion);
+            DracoDecodedMesh secondMesh = decoder.Decode(SampleDracoTriangle, new DracoMeshAttributes(0, 1, -1), Tiles3DLimits.MaxVerticesPerTile, Tiles3DLimits.MaxTrianglesPerTile);
             Assert.Equal(3, secondMesh.VertexCount);
+
+            // The sample has 3 vertices and 1 triangle; the native decoder refuses a smaller budget.
+            InvalidOperationException vertexBudget = Assert.Throws<InvalidOperationException>(() =>
+                decoder.Decode(SampleDracoTriangle, new DracoMeshAttributes(0, 1, -1), maxVertexCount: 2, maxTriangleCount: 1));
+            Assert.Contains("remaining budget", vertexBudget.Message);
+            InvalidOperationException triangleBudget = Assert.Throws<InvalidOperationException>(() =>
+                decoder.Decode(SampleDracoTriangle, new DracoMeshAttributes(0, 1, -1), maxVertexCount: 3, maxTriangleCount: 0));
+            Assert.Contains("remaining budget", triangleBudget.Message);
 
             // Corrupt buffers must surface as InvalidDataException rather than crashing the host process.
             byte[] corrupt = { 0x00, 0x01, 0x02, 0x03, 0x04 };
             Assert.Throws<InvalidDataException>(() =>
-                decoder.Decode(corrupt, new DracoMeshAttributes(0, -1, -1)));
+                decoder.Decode(corrupt, new DracoMeshAttributes(0, -1, -1), Tiles3DLimits.MaxVerticesPerTile, Tiles3DLimits.MaxTrianglesPerTile));
         }
         finally
         {

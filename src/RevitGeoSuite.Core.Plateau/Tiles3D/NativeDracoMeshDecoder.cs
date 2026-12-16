@@ -14,6 +14,10 @@ namespace RevitGeoSuite.Core.Plateau.Tiles3D;
 public sealed class NativeDracoMeshDecoder : IDracoMeshDecoder
 {
     private const string DllName = "draco_dec";
+
+    // draco_dec_decode_mesh takes caller vertex and face budgets from API version 2.
+    internal const int RequiredApiVersion = 2;
+    private const int StatusOverBudget = -10;
     private static readonly object NativeLoadLock = new object();
     private static IntPtr cachedLibraryHandle;
 
@@ -35,7 +39,7 @@ public sealed class NativeDracoMeshDecoder : IDracoMeshDecoder
 
     public static bool IsAvailable()
     {
-        return TryGetApiVersion(out int version) && version > 0;
+        return TryGetApiVersion(out int version) && version == RequiredApiVersion;
     }
 
     internal static bool TryGetApiVersion(out int version)
@@ -225,11 +229,22 @@ public sealed class NativeDracoMeshDecoder : IDracoMeshDecoder
     }
 #endif
 
-    public DracoDecodedMesh Decode(ReadOnlySpan<byte> dracoBuffer, DracoMeshAttributes attributes)
+    public DracoDecodedMesh Decode(ReadOnlySpan<byte> dracoBuffer, DracoMeshAttributes attributes, int maxVertexCount, int maxTriangleCount)
     {
         if (dracoBuffer.IsEmpty) throw new InvalidDataException("Draco buffer is empty.");
+        if (maxVertexCount < 0) throw new ArgumentOutOfRangeException(nameof(maxVertexCount));
+        if (maxTriangleCount < 0) throw new ArgumentOutOfRangeException(nameof(maxTriangleCount));
 
         EnsureNativeLibraryLoaded();
+
+        // An older DLL ignores the budget arguments, so it must not be called.
+        int apiVersion = draco_dec_version();
+        if (apiVersion != RequiredApiVersion)
+        {
+            throw new DracoDecoderUnavailableException(
+                $"draco_dec.dll reports API version {apiVersion}; this add-in needs version {RequiredApiVersion}. " +
+                "Rebuild draco_dec.dll from native/ (see native/README.md) and restart Revit.");
+        }
 
         IntPtr positionsPtr = IntPtr.Zero;
         IntPtr batchIdsPtr = IntPtr.Zero;
@@ -247,11 +262,19 @@ public sealed class NativeDracoMeshDecoder : IDracoMeshDecoder
                     attributes.PositionAttributeId,
                     attributes.BatchIdAttributeId,
                     attributes.NormalAttributeId,
+                    maxVertexCount,
+                    maxTriangleCount,
                     out vertexCount,
                     out indexCount,
                     out positionsPtr,
                     out batchIdsPtr,
                     out indicesPtr);
+
+                if (status == StatusOverBudget)
+                {
+                    throw new InvalidOperationException(
+                        $"Draco mesh does not fit this tile's remaining budget of {maxVertexCount} vertices and {maxTriangleCount} triangles.");
+                }
 
                 if (status != 0)
                 {
@@ -262,6 +285,17 @@ public sealed class NativeDracoMeshDecoder : IDracoMeshDecoder
 
         try
         {
+            // The native counts size every managed copy below, so check them against the budget first.
+            if (vertexCount < 0 || vertexCount > maxVertexCount)
+            {
+                throw new InvalidDataException($"Draco mesh reports {vertexCount} vertices; at most {maxVertexCount} fit this tile.");
+            }
+
+            if (indexCount < 0 || indexCount % 3 != 0 || indexCount / 3 > maxTriangleCount)
+            {
+                throw new InvalidDataException($"Draco mesh reports {indexCount} indices; at most {maxTriangleCount} triangles fit this tile.");
+            }
+
             float[] positions = new float[vertexCount * 3];
             Marshal.Copy(positionsPtr, positions, 0, positions.Length);
 
@@ -302,6 +336,8 @@ public sealed class NativeDracoMeshDecoder : IDracoMeshDecoder
         int positionAttributeId,
         int batchIdAttributeId,
         int normalAttributeId,
+        int maxVertexCount,
+        int maxFaceCount,
         out int vertexCount,
         out int indexCount,
         out IntPtr positions,

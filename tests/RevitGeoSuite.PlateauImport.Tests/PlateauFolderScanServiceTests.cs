@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using Xunit;
 
 namespace RevitGeoSuite.PlateauImport.Tests;
@@ -85,6 +86,28 @@ public sealed class PlateauFolderScanServiceTests
             Assert.Equal(PlateauScanPhase.Completed, lastProgress.Phase);
             Assert.Equal(result.SupportedFilePaths.Count, lastProgress.Current);
             Assert.Equal(result.SupportedFilePaths.Count, lastProgress.Total);
+        }
+        finally
+        {
+            Directory.Delete(tempFolder, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void ScanFolder_stops_with_cancellation_instead_of_reporting_unreadable_files()
+    {
+        string fixtureFolder = TestPathHelper.GetFixturePath("tests", "Fixtures", "Plateau", "FolderImport");
+        string tempFolder = CopyFixtureToTemp(fixtureFolder);
+        try
+        {
+            using CancellationTokenSource cancellation = new CancellationTokenSource();
+            void CancelWhenParsingStarts(PlateauScanProgress progress)
+            {
+                if (progress.Phase == PlateauScanPhase.Parsing) cancellation.Cancel();
+            }
+
+            Assert.ThrowsAny<OperationCanceledException>(() => new PlateauFolderScanService(new CityGmlParser())
+                .ScanFolder(tempFolder, CancelWhenParsingStarts, cancellationToken: cancellation.Token));
         }
         finally
         {

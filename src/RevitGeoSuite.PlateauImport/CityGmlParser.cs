@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Runtime.ExceptionServices;
+using System.Threading;
 using System.Xml;
 using System.Xml.Linq;
 using NetTopologySuite.Geometries;
@@ -35,7 +36,11 @@ public sealed class CityGmlParser
         new ConcurrentDictionary<string, CodelistRegistry?>(StringComparer.OrdinalIgnoreCase);
     private readonly CodelistReader codelistReader = new CodelistReader();
 
-    public PlateauCityModel ParseFile(string filePath)
+    /// <summary>
+    /// Streams one CityGML file. Only the current feature subtree and the finished features are
+    /// held in memory; a document type declaration is rejected (see <see cref="PlateauXmlReader"/>).
+    /// </summary>
+    public PlateauCityModel ParseFile(string filePath, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(filePath))
         {
@@ -48,7 +53,7 @@ public sealed class CityGmlParser
         }
 
         using FileStream stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, FileOptions.SequentialScan);
-        string srsName = ReadSpatialReference(stream, filePath);
+        string srsName = ReadSpatialReference(stream, filePath, cancellationToken);
         stream.Position = 0;
 
         int? epsgCode = PlateauSchemaHelper.TryExtractEpsgCode(srsName, out int parsedEpsg)
@@ -61,8 +66,9 @@ public sealed class CityGmlParser
 
         // Only the finished features and the current supported subtree stay in memory.
         FeatureCollector collector = new FeatureCollector();
-        using (XmlReader reader = CreateReader(stream, filePath))
+        using (XmlReader reader = PlateauXmlReader.Create(stream, filePath))
         {
+            int skippedNodes = 0;
             reader.Read();
             while (!reader.EOF)
             {
@@ -70,11 +76,13 @@ public sealed class CityGmlParser
                     && SupportedNamespaces.Contains(reader.NamespaceURI)
                     && SupportedFeatureIndex.ContainsKey(XName.Get(reader.LocalName, reader.NamespaceURI)))
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
                     XElement featureElement = (XElement)XNode.ReadFrom(reader);
                     ParseFeatureSubtree(featureElement, filePath, tileId, epsgCode, collector);
                     continue;
                 }
 
+                ThrowIfCancellationRequestedEvery(ref skippedNodes, cancellationToken);
                 reader.Read();
             }
         }
@@ -91,24 +99,20 @@ public sealed class CityGmlParser
         };
     }
 
-    // Same reader settings as XDocument.Load(string).
-    private static XmlReader CreateReader(Stream stream, string filePath)
+    // Polls between features too, so a long run of skipped nodes still stops promptly.
+    private static void ThrowIfCancellationRequestedEvery(ref int nodes, CancellationToken cancellationToken)
     {
-        XmlReaderSettings settings = new XmlReaderSettings
+        if ((++nodes & 0x3FFF) == 0)
         {
-            IgnoreWhitespace = true,
-            DtdProcessing = DtdProcessing.Parse,
-            MaxCharactersFromEntities = 10_000_000L,
-            CloseInput = false
-        };
-        return XmlReader.Create(stream, settings, filePath);
+            cancellationToken.ThrowIfCancellationRequested();
+        }
     }
 
     // The root srsName wins; otherwise the first envelope with a nonblank srsName,
     // wherever it is in the document.
-    private static string ReadSpatialReference(Stream stream, string filePath)
+    private static string ReadSpatialReference(Stream stream, string filePath, CancellationToken cancellationToken)
     {
-        using XmlReader reader = CreateReader(stream, filePath);
+        using XmlReader reader = PlateauXmlReader.Create(stream, filePath);
         reader.MoveToContent();
         string? rootSrsName = reader.NodeType == XmlNodeType.Element ? reader.GetAttribute("srsName", string.Empty) : null;
         if (!string.IsNullOrWhiteSpace(rootSrsName))
@@ -117,8 +121,10 @@ public sealed class CityGmlParser
         }
 
         string envelopeSrsName = string.Empty;
+        int scannedNodes = 0;
         do
         {
+            ThrowIfCancellationRequestedEvery(ref scannedNodes, cancellationToken);
             if (reader.NodeType == XmlNodeType.Element
                 && reader.LocalName == "Envelope"
                 && reader.NamespaceURI == PlateauConstants.GmlNamespace.NamespaceName)
@@ -2091,7 +2097,7 @@ public sealed class CityGmlParser
         List<PlateauCoordinate3D> coordinates = new List<PlateauCoordinate3D>(posElements.Count);
         for (int index = 0; index < posElements.Count; index++)
         {
-            List<double> rawValues = ParseDoubleValues(posElements[index].Value ?? string.Empty);
+            List<double> rawValues = GmlCoordinateText.ParseDoubleValues(posElements[index].Value ?? string.Empty);
             if (rawValues.Count < 2)
             {
                 continue;
@@ -2110,7 +2116,7 @@ public sealed class CityGmlParser
 
     private static PlateauCoordinate3D[] ParsePosListCoordinates(XElement posListElement)
     {
-        List<double> rawValues = ParseDoubleValues(posListElement.Value ?? string.Empty);
+        List<double> rawValues = GmlCoordinateText.ParseDoubleValues(posListElement.Value ?? string.Empty);
         if (rawValues.Count < 6)
         {
             return Array.Empty<PlateauCoordinate3D>();
@@ -2143,112 +2149,6 @@ public sealed class CityGmlParser
         }
 
         return coordinates.ToArray();
-    }
-
-    private static List<double> ParseDoubleValues(string rawText)
-    {
-        List<double> values = new List<double>();
-        if (string.IsNullOrWhiteSpace(rawText))
-        {
-            return values;
-        }
-
-        int index = 0;
-        while (TryReadNextDouble(rawText, ref index, out double value))
-        {
-            values.Add(value);
-        }
-
-        return values;
-    }
-
-    private static bool TryReadNextDouble(string rawText, ref int index, out double value)
-    {
-        int length = rawText.Length;
-        while (index < length && char.IsWhiteSpace(rawText[index]))
-        {
-            index++;
-        }
-
-        if (index >= length)
-        {
-            value = 0d;
-            return false;
-        }
-
-        bool isNegative = false;
-        if (rawText[index] == '+' || rawText[index] == '-')
-        {
-            isNegative = rawText[index] == '-';
-            index++;
-        }
-
-        double integerPart = 0d;
-        bool hasDigits = false;
-        while (index < length && char.IsDigit(rawText[index]))
-        {
-            hasDigits = true;
-            integerPart = (integerPart * 10d) + (rawText[index] - '0');
-            index++;
-        }
-
-        double fractionalPart = 0d;
-        double divisor = 1d;
-        if (index < length && rawText[index] == '.')
-        {
-            index++;
-            while (index < length && char.IsDigit(rawText[index]))
-            {
-                hasDigits = true;
-                fractionalPart = (fractionalPart * 10d) + (rawText[index] - '0');
-                divisor *= 10d;
-                index++;
-            }
-        }
-
-        if (!hasDigits)
-        {
-            throw new FormatException("Encountered an invalid coordinate token while parsing PLATEAU geometry.");
-        }
-
-        int exponent = 0;
-        bool exponentNegative = false;
-        if (index < length && (rawText[index] == 'e' || rawText[index] == 'E'))
-        {
-            index++;
-            if (index < length && (rawText[index] == '+' || rawText[index] == '-'))
-            {
-                exponentNegative = rawText[index] == '-';
-                index++;
-            }
-
-            bool hasExponentDigits = false;
-            while (index < length && char.IsDigit(rawText[index]))
-            {
-                hasExponentDigits = true;
-                exponent = (exponent * 10) + (rawText[index] - '0');
-                index++;
-            }
-
-            if (!hasExponentDigits)
-            {
-                throw new FormatException("Encountered an invalid exponent while parsing PLATEAU geometry.");
-            }
-        }
-
-        if (index < length && !char.IsWhiteSpace(rawText[index]))
-        {
-            throw new FormatException("Encountered an invalid character while parsing PLATEAU geometry.");
-        }
-
-        double parsed = integerPart + (fractionalPart / divisor);
-        if (exponent != 0)
-        {
-            parsed *= Math.Pow(10d, exponentNegative ? -exponent : exponent);
-        }
-
-        value = isNegative ? -parsed : parsed;
-        return true;
     }
 
     private static void AppendCandidates(

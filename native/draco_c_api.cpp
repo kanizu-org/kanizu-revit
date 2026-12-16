@@ -25,6 +25,9 @@ namespace {
 constexpr int32_t kPositionComponents = 3;
 constexpr int32_t kBatchIdComponents = 1;
 
+// Returned when the decoded mesh has more vertices or faces than the caller allows.
+constexpr int32_t kStatusOverBudget = -10;
+
 // Conservative upper bounds that prevent signed int32_t overflow in both C++ and C# callers
 // (e.g., vertexCount * 3, vertexCount * sizeof(uint32_t), faceCount * 3, indexCount * sizeof(uint32_t)).
 constexpr uint64_t kMaxVertexCount =
@@ -151,8 +154,9 @@ int32_t CopyUint32Attribute(
 }  // namespace
 
 // API_VERSION 1: initial release.
+// API_VERSION 2: draco_dec_decode_mesh takes max_vertex_count and max_face_count.
 DRACO_DEC_API int32_t draco_dec_version() {
-    return 1;
+    return 2;
 }
 
 DRACO_DEC_API int32_t draco_dec_decode_mesh(
@@ -161,6 +165,8 @@ DRACO_DEC_API int32_t draco_dec_decode_mesh(
         int32_t position_attribute_id,
         int32_t batch_id_attribute_id,
         int32_t normal_attribute_id,
+        int32_t max_vertex_count,
+        int32_t max_face_count,
         int32_t* out_vertex_count,
         int32_t* out_index_count,
         float** out_positions,
@@ -173,6 +179,7 @@ DRACO_DEC_API int32_t draco_dec_decode_mesh(
     if (out_indices) *out_indices = nullptr;
 
     if (!buffer || buffer_size <= 0 || position_attribute_id < 0 ||
+        max_vertex_count < 0 || max_face_count < 0 ||
         !out_vertex_count || !out_index_count ||
         !out_positions || !out_batch_ids || !out_indices) {
         return -1;
@@ -201,6 +208,11 @@ DRACO_DEC_API int32_t draco_dec_decode_mesh(
     if (raw_vertex_count == 0 || raw_vertex_count > kMaxVertexCount ||
         raw_face_count == 0 || raw_face_count > kMaxFaceCount) {
         return -5;
+    }
+    // Every output buffer below is sized from these counts, so check the caller's budget first.
+    if (raw_vertex_count > static_cast<uint64_t>(max_vertex_count) ||
+        raw_face_count > static_cast<uint64_t>(max_face_count)) {
+        return kStatusOverBudget;
     }
 
     const uint32_t vertex_count = static_cast<uint32_t>(raw_vertex_count);

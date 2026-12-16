@@ -51,7 +51,14 @@ public static class BatchTableReader
 
     private static object? ReadBinaryReference(JObject reference, byte[] binary, int batchId, int batchLength)
     {
-        int byteOffset = reference["byteOffset"]?.Value<int>() ?? 0;
+        // JSON integers beyond Int64 parse as BigInteger; treat them like any other invalid offset.
+        long byteOffset = 0;
+        JToken? byteOffsetToken = reference["byteOffset"];
+        if (byteOffsetToken is not null)
+        {
+            if (byteOffsetToken is not JValue { Value: long offset }) return null;
+            byteOffset = offset;
+        }
         string componentType = reference["componentType"]?.Value<string>() ?? string.Empty;
         string accessorType = reference["type"]?.Value<string>() ?? "SCALAR";
         int components = accessorType switch
@@ -65,8 +72,12 @@ public static class BatchTableReader
         if (batchId < 0 || batchId >= batchLength) return null;
         int elementSize = SizeOfComponent(componentType) * components;
         if (elementSize <= 0) return null;
-        int start = byteOffset + batchId * elementSize;
-        if (start + elementSize > binary.Length) return null;
+        // Compare against the bytes left after byteOffset so no sum can overflow before the check.
+        if (byteOffset < 0 || byteOffset > binary.Length) return null;
+        long available = binary.Length - byteOffset;
+        long elementStart = (long)batchId * elementSize;
+        if (elementStart > available - elementSize) return null;
+        int start = (int)(byteOffset + elementStart);
 
         switch (componentType)
         {

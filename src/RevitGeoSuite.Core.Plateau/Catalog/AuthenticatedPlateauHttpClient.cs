@@ -192,7 +192,8 @@ public sealed class AuthenticatedPlateauHttpClient : IPlateauHttpClient, IDispos
         };
         HttpClient client = new HttpClient(handler)
         {
-            Timeout = TimeSpan.FromMinutes(5)
+            Timeout = TimeSpan.FromMinutes(5),
+            MaxResponseContentBufferSize = PlateauHttpClient.MaxBufferedResponseBytes
         };
         client.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("RevitGeoSuite", "1.0"));
         return client;

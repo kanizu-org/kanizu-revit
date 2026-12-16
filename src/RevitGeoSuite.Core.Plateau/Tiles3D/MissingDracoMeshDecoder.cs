@@ -13,7 +13,7 @@ public sealed class MissingDracoMeshDecoder : IDracoMeshDecoder
         "Drop draco_dec.dll into the RevitGeoSuite deploy folder " +
         "(see native/README.md for build instructions) and restart Revit.";
 
-    public DracoDecodedMesh Decode(ReadOnlySpan<byte> dracoBuffer, DracoMeshAttributes attributes) =>
+    public DracoDecodedMesh Decode(ReadOnlySpan<byte> dracoBuffer, DracoMeshAttributes attributes, int maxVertexCount, int maxTriangleCount) =>
         throw new DracoDecoderUnavailableException(MissingMessage);
 }
 
