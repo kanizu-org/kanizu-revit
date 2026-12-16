@@ -1401,9 +1401,21 @@ export interface PlateauContextEntry {
   contextId: string
   count: number
   entryId: string
+  isProtected: boolean
   layer: string
+  linkStatus?: string | null
+  lod?: string | null
   partition: string
+  protectionReasons: string[]
+  representation: string
   status: string
+  supportedActions: string[]
+}
+
+export interface PlateauContextEntryActionRequest {
+  documentId: string
+  entryId: string
+  revision: number
 }
 
 export interface PlateauContextExportFormats {
@@ -1463,6 +1475,18 @@ export interface PlateauContextInspectResponse {
   entries: PlateauContextEntry[]
   legacyCount: number
   revision: number
+}
+
+export interface PlateauContextMutationResponse {
+  action: string
+  affectedCount: number
+  documentId: string
+  entryId: string
+  linkStatus?: string | null
+  newRevision: number
+  previousRevision: number
+  summary: string
+  undoable: boolean
 }
 
 export interface PlateauContextSelectRequest {
@@ -2448,6 +2472,8 @@ export interface RpcMethods {
   'plateau.ckanDownloadCheck': { request: PlateauCkanDownloadCheckRequest; response: PlateauCkanDownloadCheckResponse }
   'plateau.ckanResources': { request: PlateauCkanResourcesRequest; response: PlateauCkanResourcesResponse }
   'plateau.context.inspect': { request: PlateauContextInspectRequest; response: PlateauContextInspectResponse }
+  'plateau.context.reload': { request: PlateauContextEntryActionRequest; response: JobStarted }
+  'plateau.context.remove': { request: PlateauContextEntryActionRequest; response: JobStarted }
   'plateau.context.select': { request: PlateauContextSelectRequest; response: PlateauContextSelectResponse }
   'plateau.exportContext': { request: PlateauContextExportRequest; response: JobStarted }
   'plateau.exportContext.prepare': { request: PlateauContextExportRequest; response: JobStarted }

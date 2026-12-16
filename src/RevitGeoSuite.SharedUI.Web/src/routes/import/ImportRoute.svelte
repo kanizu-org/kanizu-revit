@@ -22,6 +22,7 @@
   import type { ShellImportPhase } from './shell/types'
   import TemplateReadinessBanner from './TemplateReadinessBanner.svelte'
   import ManageDrawer from './manage/ManageDrawer.svelte'
+  import { inspect, manageInventory } from './manage/manageJob'
   import type {
     PlateauOnlineArea,
     PlateauOnlineAreaGridSelection,
@@ -1546,6 +1547,12 @@
   // PLATEAU source and selection views, and leaves the selection and the import controls as they are.
   let manageOpen = $state(false)
   const canManage = $derived((source === 'local' || source === 'online') && (step === 'preflight' || step === 'select'))
+  $effect(() => {
+    const { state, documentId, revision, title } = $projectSnapshot
+    if (canManage && state === 'active' && documentId && documentId === activeDocumentId) {
+      untrack(() => void inspect({ documentId, revision, title }))
+    }
+  })
 </script>
 
 {#snippet panel()}
@@ -1559,7 +1566,7 @@
   {#if canManage}
     <div class="flex items-center justify-between gap-2">
       <span id="import-manage-hint" class="min-w-0 text-small text-muted-foreground">{$t('Import.Manage.EntryHint', 'PLATEAU context in this project')}</span>
-      <Button size="sm" icon="layers" aria-describedby="import-manage-hint" aria-haspopup="dialog" onclick={() => (manageOpen = true)}>{$t('Import.Manage.Open', 'Manage')}</Button>
+      <Button size="sm" icon="layers" aria-describedby="import-manage-hint" aria-haspopup="dialog" onclick={() => (manageOpen = true)}>{$t('Import.Manage.Open', 'Manage')}{$manageInventory.kind === 'ready' ? ` (${$manageInventory.inventory.entries.length})` : ''}</Button>
     </div>
   {/if}
 

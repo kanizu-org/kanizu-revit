@@ -61,10 +61,12 @@ describe('Manage PLATEAU context translations', () => {
     }
   })
 
-  it('offers no deletion and promises no refresh', () => {
-    for (const key of registered) {
-      expect(host.english[key], key).not.toMatch(/\b(delete|remove|refresh)/i)
-      expect(host.japanese[key], key).not.toMatch(/削除|更新されます/)
+  it('explains Undo and keeps missing-link guidance distinct from automatic refresh', () => {
+    for (const strings of [host.english, host.japanese]) {
+      expect(strings['Import.Manage.Undo']).toContain('Ctrl+Z')
+      expect(strings['Import.Manage.Keep']).toContain('.dxf')
+      expect(strings['Import.Manage.Restore']).toContain('_PLATEAU')
+      expect(strings['Import.Manage.Restore']).not.toMatch(/refresh|更新されます/i)
     }
   })
 })

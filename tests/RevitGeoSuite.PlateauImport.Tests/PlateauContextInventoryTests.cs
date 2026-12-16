@@ -40,6 +40,51 @@ public sealed class PlateauContextInventoryTests
         => new(id, uniqueId, owner, key, isLegacyPlateauElement: false);
 
     [Theory]
+    [InlineData("embedded", "local", "road", "53394611/200m/-1_2", "embedded")]
+    [InlineData("embedded", "online", "road", "53394611/200m/-1_2", "unknown")]
+    [InlineData("embedded", "local", "road", "private.rvt/200m/0_1", "unknown")]
+    [InlineData("ground", "terrain", "ground", "project", "ground")]
+    [InlineData("ground", "terrain", "ground", "other", "unknown")]
+    [InlineData("embedded", "terrain", "ground", "project", "unknown")]
+    [InlineData("linked-dxf", "local", "dxf", "grid:53394611|view:private-id", "linked-dxf")]
+    [InlineData("linked-dxf", "online", "dxf", "grid:53394611-13101|shared", "linked-dxf")]
+    [InlineData("linked-dxf", "local", "dxf", "grid:53394611|view:", "unknown")]
+    public void Class_and_raw_identity_must_agree(string kind, string context, string layer, string partition, string expected)
+    {
+        var fact = Stamped(1, "uid", ValidStampKey("uid", context, layer, partition));
+        fact.Kind = kind;
+        fact.LinkStatus = "private.dxf";
+        var row = Assert.Single(PlateauContextInventoryReader.Build("doc", 1, new[] { fact }).Entries);
+        Assert.Equal(expected, row.Representation);
+        Assert.Null(row.Lod);
+        Assert.Equal(expected == "linked-dxf" ? "unknown" : null, row.LinkStatus);
+        Assert.DoesNotContain("private", row.Partition);
+        Assert.Equal(expected == "unknown" ? new[] { "select" } : new[] { "select", "remove" }, row.SupportedActions);
+    }
+
+    [Theory]
+    [InlineData("loaded", true)]
+    [InlineData("unloaded", true)]
+    [InlineData("not-found", false)]
+    [InlineData("unknown", false)]
+    public void Only_exclusive_unprotected_original_links_can_reload(string status, bool reload)
+    {
+        var stamp = ValidStampKey("uid", "local", "dxf", "grid:53394611|shared");
+        var fact = Stamped(1, "uid", stamp);
+        fact.Kind = "linked-dxf";
+        fact.LinkStatus = status;
+        PlateauContextInventoryEntry Row() => Assert.Single(PlateauContextInventoryReader.Build("doc", 1, new[] { fact }).Entries);
+        Assert.Equal(reload ? new[] { "select", "reload", "remove" } : new[] { "select", "remove" }, Row().SupportedActions);
+        fact.Pinned = fact.InGroup = fact.SharedLink = true;
+        Assert.Equal(new[] { "pinned", "in-group", "shared-link" }, Row().ProtectionReasons);
+        Assert.Equal(new[] { "select" }, Row().SupportedActions);
+        fact = Stamped(2, "copy", stamp);
+        fact.Kind = "linked-dxf";
+        fact.LinkStatus = status;
+        Assert.Equal(new[] { "select" }, Row().SupportedActions);
+    }
+
+    [Theory]
     [InlineData("53394611", -4, 7)]
     [InlineData("533946", 0, -1)]
     public void Inventory_identifies_lightweight_cells_without_revealing_paths(string tile, int x, int y)
@@ -630,7 +675,9 @@ public sealed class PlateauContextInventoryTests
         }, wireSettings));
         Assert.Equal(new[] { "documentId", "entries", "legacyCount", "revision" }, inspectRes.Properties().Select(p => p.Name).OrderBy(n => n, StringComparer.Ordinal).ToArray());
         JObject entryObj = (JObject)((JArray)inspectRes["entries"]!)[0];
-        Assert.Equal(new[] { "contextId", "count", "entryId", "layer", "partition", "status" }, entryObj.Properties().Select(p => p.Name).OrderBy(n => n, StringComparer.Ordinal).ToArray());
+        Assert.Equal(new[] { "contextId", "count", "entryId", "isProtected", "layer", "linkStatus", "lod", "partition",
+            "protectionReasons", "representation", "status", "supportedActions" },
+            entryObj.Properties().Select(p => p.Name).OrderBy(n => n, StringComparer.Ordinal).ToArray());
 
         JObject selectReq = JObject.Parse(JsonConvert.SerializeObject(new PlateauContextSelectRequest
         {

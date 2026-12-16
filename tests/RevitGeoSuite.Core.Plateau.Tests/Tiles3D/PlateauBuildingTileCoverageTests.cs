@@ -413,7 +413,8 @@ public sealed class PlateauBuildingTileCoverageTests
     {
         var slow = new Uri("https://example.com/slow/tileset.json");
         var last = new Uri("https://example.com/last/tileset.json");
-        var fake = new FakeHttpClient { SlowUrl = slow };
+        using var deadline = new CancellationTokenSource();
+        var fake = new FakeHttpClient { SlowUrl = slow, OnSlowRequest = deadline.Cancel };
         fake.Strings[RootUrl] = Tileset(Root(Region(LonWest, LatSouth, LonEast, LatNorth),
             Leaf(Region(LonWest + 0.001, LatSouth + 0.001, LonWest + 0.004, LatSouth + 0.003), "a.b3dm")));
         fake.Strings[last] = fake.Strings[RootUrl];
@@ -425,7 +426,7 @@ public sealed class PlateauBuildingTileCoverageTests
         };
 
         var result = await PlateauBuildingTileCoverage.ClassifyAreasAsync(fake, requests, CancellationToken.None,
-            new PlateauBuildingTileCoverageLimits { MaxAreaLookupTime = TimeSpan.FromMilliseconds(500) });
+            deadline.Token);
 
         Assert.Equal(new[] { RootUrl, slow }, fake.Requested);
         var partition = PlateauBuildingTileCoverage.Partition(A, new[] { "done", "slow", "last" }, result);
@@ -495,9 +496,11 @@ public sealed class PlateauBuildingTileCoverageTests
 
         public Uri? SlowUrl { get; set; }
 
+        public Action? OnSlowRequest { get; set; }
+
         private static async Task<string> SlowMetadata(CancellationToken token)
         {
-            await Task.Delay(2000, token);
+            await Task.Delay(Timeout.Infinite, token);
             return "{}";
         }
 
@@ -521,7 +524,11 @@ public sealed class PlateauBuildingTileCoverageTests
             }
 
             cancellationToken.ThrowIfCancellationRequested();
-            if (url == SlowUrl) return SlowMetadata(cancellationToken);
+            if (url == SlowUrl)
+            {
+                OnSlowRequest?.Invoke();
+                return SlowMetadata(cancellationToken);
+            }
             if (url == TimeoutUrl)
             {
                 throw new TaskCanceledException("Request timed out.");

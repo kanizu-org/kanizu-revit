@@ -84,7 +84,7 @@ public sealed class PlateauTopographyImporter
         public IReadOnlyList<string> Warnings { get; }
     }
 
-    private sealed class RevitGroundHost : IPlateauGroundHost
+    internal sealed class RevitGroundHost : IPlateauGroundHost
     {
         private readonly Document document;
         private Transaction? transaction;
@@ -318,27 +318,27 @@ public sealed class PlateauTopographyImporter
             return ids;
         }
 
-        private IReadOnlyList<string> ReadProtections(Toposolid toposolid)
+        internal IReadOnlyList<string> ReadProtections(Toposolid toposolid, bool codes = false)
         {
             List<string> reasons = new List<string>();
-            if (toposolid.Pinned) reasons.Add("it is pinned");
-            if (toposolid.GroupId != ElementId.InvalidElementId) reasons.Add("it is in a group");
+            if (toposolid.Pinned) reasons.Add(codes ? "pinned" : "it is pinned");
+            if (toposolid.GroupId != ElementId.InvalidElementId) reasons.Add(codes ? "in-group" : "it is in a group");
 
             int subdivisions = toposolid.GetSubDivisionIds().Count;
-            if (subdivisions > 0) reasons.Add(Count(subdivisions, "subdivision") + " belong to it");
+            if (subdivisions > 0) reasons.Add(codes ? "has-subdivisions" : Count(subdivisions, "subdivision") + " belong to it");
 
             int inserts = toposolid.FindInserts(true, true, true, true).Count;
-            if (inserts > 0) reasons.Add("it hosts " + Count(inserts, "insert"));
+            if (inserts > 0) reasons.Add(codes ? "has-inserts" : "it hosts " + Count(inserts, "insert"));
 
 #if REVIT2027
             int excavations = toposolid.GetIntersectingElementData().Count(data => data.IntersectionType == IntersectionType.Excavate);
-            if (excavations > 0) reasons.Add(Count(excavations, "element") + " excavate it");
+            if (excavations > 0) reasons.Add(codes ? "has-excavations" : Count(excavations, "element") + " excavate it");
 #endif
 
             HashSet<long> intrinsic = IntrinsicIds(toposolid);
             HashSet<long> subdivisionIds = new HashSet<long>(toposolid.GetSubDivisionIds().Select(id => id.Value));
             int dependents = toposolid.GetDependentElements(null).Count(id => !intrinsic.Contains(id.Value) && !subdivisionIds.Contains(id.Value));
-            if (dependents > 0) reasons.Add(Count(dependents, "other element") + " depend on it");
+            if (dependents > 0) reasons.Add(codes ? "has-dependents" : Count(dependents, "other element") + " depend on it");
 
             return reasons;
         }

@@ -559,8 +559,10 @@ public sealed class PlateauOnlineImportHandler : IRpcHandler
 
         ValidateGridIds(selections.SelectMany(selection => selection.GridIds).Distinct(StringComparer.Ordinal).ToArray());
 
-        string jobId = jobs.Start(async (ct, progress) =>
+        string jobId = PlateauContextJobs.Start(jobs, Method, requestedDocumentId, async ctx =>
         {
+            var ct = ctx.CancellationToken;
+            var progress = ctx.Progress;
             if ((options.Mode == ImportModeSolids || options.IncludeBuildings) && !NativeDracoMeshDecoder.IsAvailable())
             {
                 throw new InvalidOperationException(MissingDracoMeshDecoder.MissingMessage);
@@ -570,7 +572,7 @@ public sealed class PlateauOnlineImportHandler : IRpcHandler
 
             progress.Report(new JobProgress { Phase = "preparing", Percent = 0, Message = "Resolving georeference…" });
             (PlateauImportReferenceContext referenceContext, string capturedDocumentId, Document capturedDocument) =
-                await ResolveReferenceContextAsync(coordinateTransformer, requestedDocumentId).ConfigureAwait(false);
+                await ResolveReferenceContextAsync(coordinateTransformer, requestedDocumentId, ct).ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
 
             progress.Report(new JobProgress { Phase = "catalog", Percent = 10, Message = "Loading PLATEAU catalog…" });
@@ -749,7 +751,11 @@ public sealed class PlateauOnlineImportHandler : IRpcHandler
         PlateauLinkedDxfTarget target = await RevitContext.Instance.InvokeWithExpectedDocumentAsync(
             expectedDocumentId,
             "PLATEAU Online basemap import",
-            doc => PlateauLinkedDxfImporter.ResolveTarget(doc),
+            doc =>
+            {
+                ct.ThrowIfCancellationRequested();
+                return PlateauLinkedDxfImporter.ResolveTarget(doc);
+            },
             expectedDocument).ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
 
@@ -929,7 +935,11 @@ public sealed class PlateauOnlineImportHandler : IRpcHandler
         PlateauLinkedDxfSummary summary = await RevitContext.Instance.InvokeWithExpectedDocumentAsync(
             expectedDocumentId,
             "PLATEAU Online basemap import",
-            doc => new PlateauLinkedDxfImporter().Refresh(doc, target, PlateauLinkedDxfSource.Online, grids, files, ct),
+            doc =>
+            {
+                ct.ThrowIfCancellationRequested();
+                return new PlateauLinkedDxfImporter().Refresh(doc, target, PlateauLinkedDxfSource.Online, grids, files, ct);
+            },
             expectedDocument).ConfigureAwait(false);
 
         progress.Report(new JobProgress { Phase = "completed", Percent = 100, Message = "Online basemap import complete" });
@@ -1163,11 +1173,13 @@ public sealed class PlateauOnlineImportHandler : IRpcHandler
 
     private static async Task<(PlateauImportReferenceContext ReferenceContext, string DocumentId, Document Document)> ResolveReferenceContextAsync(
         CoordinateTransformer coordinateTransformer,
-        string? requestedDocumentId)
+        string? requestedDocumentId,
+        CancellationToken ct)
     {
         (PlateauImportReferenceContext? referenceContext, string documentId, Document document) =
             await RevitContext.Instance.InvokeWithExpectedDocumentAsync(requestedDocumentId, "PLATEAU Online import", doc =>
             {
+                ct.ThrowIfCancellationRequested();
                 GeoProjectInfoStorage geoStore = new GeoProjectInfoStorage();
                 ModuleStateStorage moduleStateStore = new ModuleStateStorage();
                 ProjectLocationReader reader = new ProjectLocationReader(geoStore, moduleStateStore: moduleStateStore);
@@ -1346,6 +1358,7 @@ public sealed class PlateauOnlineImportHandler : IRpcHandler
     {
         return RevitContext.Instance.InvokeWithExpectedDocumentAsync(expectedDocumentId, "PLATEAU Online import", doc =>
         {
+            ct.ThrowIfCancellationRequested();
             // A failed tile can contain another part of a building present in the surviving tiles.
             IReadOnlyList<PlateauTilesImporterResult> imported = new PlateauTilesImporter().ImportAll(
                 doc,

@@ -68,6 +68,8 @@ internal static class WebShellHandlerRegistry
         bridge.RegisterHandler(new PlateauSelectionContextHandler());
         bridge.RegisterHandler(new PlateauContextInspectHandler());
         bridge.RegisterHandler(new PlateauContextSelectHandler());
+        bridge.RegisterHandler(new PlateauContextRemoveHandler(jobs));
+        bridge.RegisterHandler(new PlateauContextReloadHandler(jobs));
         bridge.RegisterHandler(new PlateauGroundImportHandler(jobs));
         bridge.RegisterHandler(new PlateauOnlineCatalogHandler(jobs));
         bridge.RegisterHandler(new PlateauAreaLocationHandler());

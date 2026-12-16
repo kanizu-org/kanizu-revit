@@ -152,7 +152,7 @@ public sealed class PlateauLinkedDxfImporter
             internalToShared.Origin.Z * FeetToMetres);
     }
 
-    private sealed class RevitLinkedDxfHost : IPlateauLinkedDxfHost
+    internal sealed class RevitLinkedDxfHost : IPlateauLinkedDxfHost
     {
         // About 3 mm. The file origin of a link placed by shared coordinates must land here.
         private const double PositionToleranceFeet = 0.01d;
@@ -425,7 +425,7 @@ public sealed class PlateauLinkedDxfImporter
             }
         }
 
-        private static LinkedFileStatus? LinkStatus(CADLinkType type)
+        internal static LinkedFileStatus? LinkStatus(CADLinkType type)
         {
             try
             {
