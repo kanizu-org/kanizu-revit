@@ -71,8 +71,8 @@ public sealed class LiveRevitElementDescriptor
     public string? KanizuOwnerLinkKey { get; }
 
     /// <summary>
-    /// <c>UniqueId</c>s of the independent model elements Revit deletes together with this element
-    /// (hosted openings, hosted railings, stair runs). Sketches, tags, and other annotation are excluded.
+    /// <c>UniqueId</c>s of protected dependents Revit deletes together with this element,
+    /// including hosted openings, railings, tags and other annotations. Internal sketches are excluded.
     /// </summary>
     public IReadOnlyList<string> DependentUniqueIds { get; }
 }

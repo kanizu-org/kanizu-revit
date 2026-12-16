@@ -45,7 +45,7 @@ public sealed class AssemblyRailPath
 
 /// <summary>
 /// Pure build rules the Revit executor applies to projected v2 elements, kept here so they are testable
-/// without Revit: per-side flight railings and slab compound-layer thickness.
+/// without Revit: per-side flight railings and compound-layer thickness for slabs and walls.
 /// </summary>
 public static class ProjectedHandoverV2BuildRules
 {
@@ -187,8 +187,12 @@ public static class ProjectedHandoverV2BuildRules
             .ToList();
     }
 
+    /// <summary>Allow up to 1 mm of rounding in a wall or floor's total thickness.</summary>
+    public static bool MatchesThickness(double actualFeet, double requestedFeet) =>
+        Math.Abs(actualFeet - requestedFeet) <= 0.001d * ProjectedHandoverTransform.MetersToFeet;
+
     /// <summary>
-    /// Layer widths that give a floor compound structure the requested total thickness. The adjustable layer
+    /// Layer widths that give a compound structure the requested total thickness. The adjustable layer
     /// (structural or variable layer) absorbs the difference; when that would leave it thinner than
     /// <paramref name="minimumLayerFeet"/>, every layer scales proportionally instead.
     /// </summary>
@@ -230,7 +234,7 @@ public static class ProjectedHandoverV2BuildRules
         if (widths.Any(w => w > 0.0d && w < minimumLayerFeet))
         {
             throw new InvalidOperationException(
-                $"Cannot reach a {targetThicknessFeet} ft floor with {widths.Length} layer(s): a layer would fall below the {minimumLayerFeet} ft minimum.");
+                $"Cannot reach a thickness of {targetThicknessFeet} ft with {widths.Length} layer(s): a layer would fall below the {minimumLayerFeet} ft minimum.");
         }
 
         return widths;
