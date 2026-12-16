@@ -243,8 +243,8 @@ internal static class KanizuRibbonLayout
                     RibbonIconKind.WebHandoverCheck,
                     new RibbonText("Contractor handover check", "引渡しチェック"),
                     new RibbonText(
-                        "Run the Contractor Handover Check (readiness, federation, Top-10 heavy families, scratch 2D/3D export) and write a verifiable receipt. Native: works without WebView2.",
-                        "引渡しチェック（準備状況、フェデレーション、重いファミリ上位 10 件、作業用コピーでの 2D/3D エクスポート）を実行し、検証可能なレシートを書き出します。ネイティブ画面のため WebView2 がなくても使えます。"),
+                        "Open the Contractor Handover Check on Check: readiness, federation, Top-10 heavy families and a scratch 2D/3D export, ending in a verifiable receipt. Opening it runs nothing. Without WebView2 it runs natively.",
+                        "チェックで引渡しチェックを開きます（準備状況、フェデレーション、重いファミリ上位 10 件、作業用コピーでの 2D/3D エクスポート）。最後に検証可能なレシートを書き出します。開くだけでは何も実行しません。WebView2 がない場合はネイティブで実行します。"),
                     null)),
             new RibbonJobSpec(
                 new RibbonButtonSpec(

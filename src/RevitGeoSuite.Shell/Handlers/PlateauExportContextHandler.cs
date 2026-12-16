@@ -199,14 +199,16 @@ internal static class PlateauExportContextSupport
         {
             FeatureCount = featureCount,
             PerLayerCounts = layerCounts,
-            Crs = package.ProjectCrs.EpsgCode > 0
-                ? string.Format(CultureInfo.InvariantCulture, "EPSG:{0}", package.ProjectCrs.EpsgCode)
-                : package.ProjectCrs.NameSnapshot,
+            Crs = CrsText(package.ProjectCrs),
             Warnings = warnings.Distinct(StringComparer.Ordinal).ToArray()
         };
     }
 
-    public static PlateauContextExportResponse BuildExportResult(PlateauContextExportResult result, IReadOnlyList<string> revitWarnings)
+    /// <summary>The CRS an export writes, as the page shows it: <c>EPSG:6677</c>, or its name when it has no code.</summary>
+    public static string CrsText(CrsReference crs) =>
+        crs.EpsgCode > 0 ? string.Format(CultureInfo.InvariantCulture, "EPSG:{0}", crs.EpsgCode) : crs.NameSnapshot;
+
+    public static PlateauContextExportResponse BuildExportResult(PlateauContextExportResult result, IReadOnlyList<string> revitWarnings, CrsReference crs)
     {
         List<string> files = new List<string>();
         if (result.ShapefileResult is not null)
@@ -242,6 +244,7 @@ internal static class PlateauExportContextSupport
             FilePaths = files.Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),
             ExportedFeatures = exportedFeatures,
             ExportedElements = exportedFeatures,
+            Crs = CrsText(crs),
             Summary = result.IsEmpty
                 ? "No PLATEAU context features were available to export."
                 : string.Format(CultureInfo.InvariantCulture, "Exported {0} PLATEAU context feature(s) to {1} file set(s).", exportedFeatures, files.Count),
@@ -593,7 +596,7 @@ public sealed class PlateauExportContextHandler : IRpcHandler
                 acceptedLandUseClassNames: null,
                 exportProgress => ReportProgress(progress, exportProgress));
 
-            object? result = PlateauExportContextSupport.BuildExportResult(exportResult, context.RevitWarnings);
+            object? result = PlateauExportContextSupport.BuildExportResult(exportResult, context.RevitWarnings, context.Request.ReferenceContext.ProjectCrs);
 
             ct.ThrowIfCancellationRequested();
             progress.Report(new JobProgress { Phase = "completed", Percent = 100, Message = "Export complete" });

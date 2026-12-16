@@ -43,6 +43,19 @@ public static class WebShellEnvironment
         return new Uri($"https://{HostName}/index.html{query}{fragment}", UriKind.Absolute);
     }
 
+    /// <summary>True when a WebView2 runtime is installed, so the shell window can show its pages.</summary>
+    public static bool IsRuntimeAvailable()
+    {
+        try
+        {
+            return !string.IsNullOrEmpty(CoreWebView2Environment.GetAvailableBrowserVersionString());
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
     public static async Task<CoreWebView2Environment> CreateAsync(string? baseFolder = null)
     {
         string userDataFolder = GetUserDataFolder(baseFolder);

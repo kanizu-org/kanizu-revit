@@ -11,6 +11,7 @@ using Autodesk.Revit.UI;
 using RevitGeoSuite.FloorPlanExport.Core.Handover;
 using RevitGeoSuite.FloorPlanExport.Core.Standards;
 using RevitGeoSuite.FloorPlanExport.Handover;
+using RevitGeoSuite.SharedUI.Shell;
 using RevitGeoSuite.Shell.Handlers;
 using RevitGeoSuite.Tiles3DExport;
 
@@ -23,13 +24,16 @@ namespace RevitGeoSuite.Shell.Commands;
 /// readiness + T10 federation + Top-10 heaviest families + optional <c>handover/waivers.json</c>,
 /// and writes per-model canonical JSON + bilingual EN/JA HTML handover receipts bound to
 /// <c>Document.GetDocumentVersion()</c>.
-/// Supports both interactive Revit UI and headless batch automation via
+/// Interactively it opens the check on Check (<see cref="Route"/>), where it runs as a host job; without the
+/// WebView2 runtime it runs here and reports in a TaskDialog. Headless batch automation runs through
 /// <see cref="ContractorHandoverCheckOptions.DefaultConfigEnvironmentVariable"/>.
 /// </summary>
 [Transaction(TransactionMode.Manual)]
 [Regeneration(RegenerationOption.Manual)]
 public sealed class ContractorHandoverCheckCommand : IExternalCommand
 {
+    public const string Route = "/check/handover";
+
     public Result Execute(ExternalCommandData commandData, ref string message, ElementSet elements)
     {
         if (commandData?.Application?.Application is null)
@@ -52,6 +56,12 @@ public sealed class ContractorHandoverCheckCommand : IExternalCommand
         if (!string.IsNullOrWhiteSpace(configPath))
         {
             return ExecuteHeadless(app, activeDoc, configPath!, ref message);
+        }
+
+        if (WebShellEnvironment.IsRuntimeAvailable())
+        {
+            WebShellWorkspace.Open(uiApp.MainWindowHandle, Route, "GisStandard");
+            return Result.Succeeded;
         }
 
         return ExecuteInteractive(app, activeDoc, ref message);
@@ -299,7 +309,7 @@ public sealed class ContractorHandoverCheckCommand : IExternalCommand
         return Tiles3DGeometryExtractor.HasExportable3DGeometry(linkedDoc);
     }
 
-    private static string ResolveOutputDirectory(string configuredDir, string? docPath)
+    internal static string ResolveOutputDirectory(string configuredDir, string? docPath)
     {
         if (!string.IsNullOrWhiteSpace(configuredDir))
         {

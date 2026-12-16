@@ -520,7 +520,7 @@ describe('GisStandardRoute readiness checklist & Prepare Template', () => {
       expect(target.querySelector('[data-testid="continue-bar"]')).toBeNull()
 
       const tabs = Array.from(target.querySelectorAll<HTMLButtonElement>('[role="radio"]'))
-      expect(tabs.map((tab) => tab.textContent?.trim())).toEqual(['Standard', 'Parameters', 'GDB edits', 'Network'])
+      expect(tabs.map((tab) => tab.textContent?.trim())).toEqual(['Standard', 'Parameters', 'GDB edits', 'Network', 'Handover'])
       for (const tab of [...tabs.slice(1), tabs[0]]) {
         tab.click()
         await flush()

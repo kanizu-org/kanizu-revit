@@ -49,6 +49,9 @@ internal static class WebShellHandlerRegistry
         bridge.RegisterHandler(new GisShapeApplyHandler());
         bridge.RegisterHandler(new GisNetworkInspectHandler());
         bridge.RegisterHandler(new GisNetworkShowHandler());
+        bridge.RegisterHandler(new HandoverCheckRunHandler(jobs));
+        bridge.RegisterHandler(new HandoverCheckLatestHandler());
+        bridge.RegisterHandler(new HandoverCheckOpenReceiptHandler());
 
         // Import route
         bridge.RegisterHandler(new DialogOpenFolderHandler());

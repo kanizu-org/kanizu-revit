@@ -287,6 +287,7 @@ public sealed class Tiles3DExportHandler : IRpcHandler
                 {
                     ExportedElements = prep.Package.ElementCount,
                     TriangleCount = prep.Package.TriangleCount,
+                    Crs = $"EPSG:{prep.Package.ReferenceContext.ProjectCrs.EpsgCode}",
                     Files = 2,
                     Summary = exportResult.SummaryMessage,
                     TilesetPath = exportResult.TilesetPath,
