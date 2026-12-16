@@ -98,11 +98,22 @@ public sealed class PlateauBuildingTileCoverage
         CancellationToken cancellationToken,
         PlateauBuildingTileCoverageLimits? limits = null)
     {
+        limits ??= new PlateauBuildingTileCoverageLimits();
+        using var deadline = new CancellationTokenSource(limits.MaxAreaLookupTime);
+        return await ClassifyAreasAsync(http, requests, cancellationToken, deadline.Token, limits).ConfigureAwait(false);
+    }
+
+    internal static async Task<IReadOnlyDictionary<string, IReadOnlyDictionary<string, BuildingTileEvidence>>> ClassifyAreasAsync(
+        IPlateauHttpClient http,
+        IEnumerable<PlateauBuildingTileCoverageRequest> requests,
+        CancellationToken cancellationToken,
+        CancellationToken deadlineToken,
+        PlateauBuildingTileCoverageLimits? limits = null)
+    {
         if (requests is null) throw new ArgumentNullException(nameof(requests));
         PlateauBuildingTileCoverage coverage = new PlateauBuildingTileCoverage(http, limits);
         Dictionary<string, IReadOnlyDictionary<string, BuildingTileEvidence>> byArea = new(StringComparer.Ordinal);
-        using var lookup = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        lookup.CancelAfter(coverage.limits.MaxAreaLookupTime);
+        using var lookup = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadlineToken);
         try
         {
             foreach (IGrouping<string, PlateauBuildingTileCoverageRequest> dataset in requests
@@ -120,7 +131,7 @@ public sealed class PlateauBuildingTileCoverage
                 }
             }
         }
-        catch (OperationCanceledException) when (lookup.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (deadlineToken.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
             // Keep finished areas. Partition reports every unfinished area as unknown.
         }
