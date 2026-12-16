@@ -24,7 +24,10 @@ async function load() {
   if (legacy) {
     try {
       // The host keeps a token the user saved since: the old one only fills an empty slot.
-      settle((await request('cesiumIon.token.set', { token: legacy, ifAbsent: true })).hasToken)
+      const { hasToken } = await request('cesiumIon.token.set', { token: legacy, ifAbsent: true })
+      // The page forgets its copy only once the host says a token is saved; otherwise it tries again next launch.
+      if (hasToken) settle(hasToken)
+      else ionToken.set({ known: true, hasToken })
       return
     } catch (error) {
       // Only a token the host refuses as malformed is dropped unsaved. Any other failure keeps it for the next launch.

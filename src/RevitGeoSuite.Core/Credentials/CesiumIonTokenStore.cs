@@ -97,14 +97,23 @@ public sealed class CesiumIonTokenStore
     /// </summary>
     /// <returns>True when this token was saved; false when a token was already saved and was kept.</returns>
     /// <exception cref="ArgumentException">The token is empty, too long or has spaces or control characters.</exception>
-    /// <exception cref="IOException">The file could not be written, or another Revit held it too long.</exception>
+    /// <exception cref="IOException">
+    /// A saved token could not be read back this time and was kept, the file could not be written, or another Revit
+    /// held it too long.
+    /// </exception>
     public bool SaveIfAbsent(string token)
     {
         string normalized = Validate(token);
         using (Lock())
         {
-            if (Load() is not null)
+            if (File.Exists(_path))
             {
+                // A token this user cannot read back this time is still saved: keep it rather than replace it.
+                if (Load() is null)
+                {
+                    throw new IOException("The saved Cesium ion access token could not be read back, so it was kept.");
+                }
+
                 return false;
             }
 

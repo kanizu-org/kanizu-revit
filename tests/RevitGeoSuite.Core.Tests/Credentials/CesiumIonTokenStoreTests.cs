@@ -79,6 +79,20 @@ public sealed class CesiumIonTokenStoreTests : IDisposable
     }
 
     [Fact]
+    public void Moving_an_old_token_in_never_replaces_a_saved_token_it_cannot_read_this_time()
+    {
+        new CesiumIonTokenStore(FilePath, new ReversingProtector()).Save(Token);
+        byte[] saved = File.ReadAllBytes(FilePath);
+        var store = new CesiumIonTokenStore(FilePath, new ReversingProtector(failUnprotectOnce: true));
+
+        Assert.ThrowsAny<IOException>(() => store.SaveIfAbsent("synthetic-stale-page-token"));
+        Assert.Equal(saved, File.ReadAllBytes(FilePath));
+
+        Assert.False(store.SaveIfAbsent("synthetic-stale-page-token"));
+        Assert.Equal(Token, store.Load());
+    }
+
+    [Fact]
     public async Task Moves_racing_each_other_save_exactly_one_token()
     {
         string[] tokens = Enumerable.Range(0, 16).Select(i => "synthetic-racer-" + i).ToArray();
@@ -181,19 +195,28 @@ public sealed class CesiumIonTokenStoreTests : IDisposable
     private sealed class ReversingProtector : ISecretProtector
     {
         private readonly bool _failUnprotect;
+        private bool _failUnprotectOnce;
 
-        public ReversingProtector(string scheme = "test-reverse", bool failUnprotect = false)
+        public ReversingProtector(string scheme = "test-reverse", bool failUnprotect = false, bool failUnprotectOnce = false)
         {
             Scheme = scheme;
             _failUnprotect = failUnprotect;
+            _failUnprotectOnce = failUnprotectOnce;
         }
 
         public string Scheme { get; }
 
         public byte[] Protect(byte[] plaintext) => plaintext.Reverse().Select(b => (byte)(b ^ 0x5A)).ToArray();
 
-        public byte[] Unprotect(byte[] protectedData) => _failUnprotect
-            ? throw new CryptographicException("Synthetic: protected for another user.")
-            : protectedData.Select(b => (byte)(b ^ 0x5A)).Reverse().ToArray();
+        public byte[] Unprotect(byte[] protectedData)
+        {
+            if (_failUnprotect || _failUnprotectOnce)
+            {
+                _failUnprotectOnce = false;
+                throw new CryptographicException("Synthetic: protected for another user.");
+            }
+
+            return protectedData.Select(b => (byte)(b ^ 0x5A)).Reverse().ToArray();
+        }
     }
 }
