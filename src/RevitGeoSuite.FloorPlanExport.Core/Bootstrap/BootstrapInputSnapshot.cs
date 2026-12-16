@@ -101,7 +101,7 @@ public sealed class BootstrapInputSnapshot : IDisposable
             throw new ObjectDisposedException(nameof(BootstrapInputSnapshot));
         }
 
-        string full = Path.GetFullPath(path);
+        string full = BootstrapInputFingerprint.FullPath(role, path);
         if (stampsByPath.TryGetValue(full, out BootstrapInputStamp? known))
         {
             return known;

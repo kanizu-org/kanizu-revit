@@ -489,9 +489,11 @@ public sealed class PlateauLinkedDxfRefreshTests : IDisposable
     [Fact]
     public void Destination_is_a_folder_next_to_a_saved_local_project()
     {
-        string project = Path.Combine(root, "Station.rvt");
+        // Resolve only reads the path, and the test root is under %TEMP% on Windows, which Resolve refuses.
+        string projects = Path.Combine(Path.GetPathRoot(root)!, "Projects");
+        string project = Path.Combine(projects, "Station.rvt");
 
-        Assert.Equal(Path.Combine(root, "Station_PLATEAU"), PlateauLinkedDxfDestination.Resolve(project, isModelInCloud: false, isWorkshared: false, tempRoot: Path.Combine(root, "tmp-root")));
+        Assert.Equal(Path.Combine(projects, "Station_PLATEAU"), PlateauLinkedDxfDestination.Resolve(project, isModelInCloud: false, isWorkshared: false, tempRoot: Path.Combine(root, "tmp-root")));
     }
 
     [Theory]

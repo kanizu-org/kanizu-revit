@@ -16,7 +16,8 @@ namespace RevitGeoSuite.FloorPlanExport.Core.Tests.Standards;
 /// kanizu-core <c>working_copy/transaction.rs</c>), so Kanizu cannot renumber a key between the
 /// fresh read of the drift file and the keep write. Kanizu is played by another process holding the
 /// lock as it does: <c>flock(2)</c> on Unix, an open handle with write access sharing read and write
-/// but not delete on Windows. Every station is an invented one in a private temp folder.
+/// but not delete, locked with <c>LockFileEx</c>, on Windows. Every station is an invented one in a
+/// private temp folder.
 /// </summary>
 public sealed class KanizuStationLockTests : IDisposable
 {
@@ -368,7 +369,7 @@ public sealed class KanizuStationLockTests : IDisposable
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             try
             {
-                using FileStream held = KanizuHolder.OpenAsKanizu(path);
+                using FileStream held = KanizuHolder.TakeAsKanizu(path);
                 return true;
             }
             catch (IOException)
@@ -397,16 +398,32 @@ public sealed class KanizuStationLockTests : IDisposable
             _handle = handle;
         }
 
-        /// <summary>Rust's <c>holder_options</c>: write access, sharing read and write, never delete.</summary>
-        public static FileStream OpenAsKanizu(string path) =>
-            new(path, FileMode.OpenOrCreate, FileAccess.Write, FileShare.Read | FileShare.Write);
+        /// <summary>
+        /// Rust's <c>FileLock::take</c> on Windows: open with <c>holder_options</c> (write access, sharing read and
+        /// write, never delete), then <c>File::try_lock</c>, an exclusive byte-range lock over the whole file. Two
+        /// handles that share read and write both open, so only the lock keeps a second Kanizu out.
+        /// </summary>
+        public static FileStream TakeAsKanizu(string path)
+        {
+            FileStream stream = new(path, FileMode.OpenOrCreate, FileAccess.Write, FileShare.Read | FileShare.Write);
+            try
+            {
+                stream.Lock(0, long.MaxValue);
+                return stream;
+            }
+            catch
+            {
+                stream.Dispose();
+                throw;
+            }
+        }
 
         public static KanizuHolder Take(string path)
         {
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             if (Windows)
             {
-                return new KanizuHolder(null, OpenAsKanizu(path));
+                return new KanizuHolder(null, TakeAsKanizu(path));
             }
 
             Process process = Process.Start(new ProcessStartInfo("flock", $"-n -E 75 \"{path}\" sh -c \"echo held; exec cat\"")

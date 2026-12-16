@@ -180,13 +180,10 @@ public sealed class PlateauKanizuCacheTests : IDisposable
         WriteSource(Path.Combine(plateau, "13101-2023"));
         WriteSource(Path.Combine(plateau, "01100-2024"));
 
-        int callerThreadId = -1;
-        int workerThreadId = -1;
         bool workerOnThreadPool = false;
 
         PlateauCachedPackagesHandler handler = new PlateauCachedPackagesHandler(() =>
         {
-            workerThreadId = Thread.CurrentThread.ManagedThreadId;
             workerOnThreadPool = Thread.CurrentThread.IsThreadPoolThread;
             return KanizuPlateauCache.ListPackagesFromRoot(cacheRoot);
         });
@@ -197,15 +194,15 @@ public sealed class PlateauKanizuCacheTests : IDisposable
         Task<object?>? handleTask = null;
         Thread caller = new Thread(() =>
         {
-            callerThreadId = Thread.CurrentThread.ManagedThreadId;
             handleTask = handler.HandleAsync(new JObject());
         });
         caller.Start();
         caller.Join();
 
         PlateauCachedPackagesResponse response = Assert.IsType<PlateauCachedPackagesResponse>(await handleTask!);
+        // The caller is a dedicated thread, so a pool thread is another one. Comparing thread ids is not proof:
+        // .NET Framework reuses the id of the caller, which has ended by now.
         Assert.True(workerOnThreadPool);
-        Assert.NotEqual(callerThreadId, workerThreadId);
         Assert.False(response.Incomplete);
         Assert.Equal(2, response.Packages.Length);
         Assert.Equal("01100", response.Packages[0].Code);
