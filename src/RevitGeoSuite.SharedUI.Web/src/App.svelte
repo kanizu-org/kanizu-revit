@@ -4,9 +4,10 @@
   import type { MeshOverlayResponse } from '$lib/bridge/contracts.generated'
   import { PROJECT_CONTEXT_CHANGED_EVENT } from '$lib/projectContext'
   import { projectSnapshot, refreshProjectSnapshot, watchProjectSnapshot } from '$lib/project/snapshot'
-  // Importing these modules triggers their bottom-of-file side effects: theme applies the initial
-  // theme/listener, and i18n fetches localization.getAll.
+  // Importing these modules triggers their side effects: theme applies the stored theme and asks Revit
+  // for its own, textScale applies the stored text size, and i18n fetches localization.getAll.
   import '$lib/ui/theme'
+  import '$lib/ui/textScale'
   import '$lib/i18n'
   import { HOME_ROUTE, SETTINGS_ROUTE, Sidebar, StatusBar, TitleBar, canonicalRoute, entryFor, refreshReadiness, settingsOpen } from '$lib/shell'
   import { Toaster } from '$lib/kit'

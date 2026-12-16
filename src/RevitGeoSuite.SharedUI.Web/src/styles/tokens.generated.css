@@ -134,3 +134,20 @@
   --layer-3: 83 78% 55%;
   --layer-4: 24 5% 64%;
 }
+:root {
+  --ui-scale: 1;
+  --text-caption-size: max(12px, calc(12px * var(--ui-scale)));
+  --text-caption-leading: max(16px, calc(16px * var(--ui-scale)));
+  --text-body-size: calc(13px * var(--ui-scale));
+  --text-body-leading: calc(20px * var(--ui-scale));
+  --text-emphasis-size: calc(15px * var(--ui-scale));
+  --text-emphasis-leading: calc(22px * var(--ui-scale));
+  --text-title-size: calc(20px * var(--ui-scale));
+  --text-title-leading: calc(26px * var(--ui-scale));
+  --text-display-size: calc(28px * var(--ui-scale));
+  --text-display-leading: calc(34px * var(--ui-scale));
+}
+:root[data-scale="90"] { --ui-scale: 0.9; }
+:root[data-scale="100"] { --ui-scale: 1; }
+:root[data-scale="115"] { --ui-scale: 1.15; }
+:root[data-scale="130"] { --ui-scale: 1.3; }

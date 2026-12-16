@@ -10,6 +10,7 @@ if (!hasHost) {
 if (window.location.hash === '#/kit' || new URLSearchParams(window.location.search).has('kit')) {
   await import('./app.css')
   await import('$lib/ui/theme')
+  await import('$lib/ui/textScale')
   const { mount } = await import('svelte')
   const { default: KitGallery } = await import('./dev/KitGallery.svelte')
   mount(KitGallery, { target: document.getElementById('app')! })

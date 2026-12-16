@@ -65,7 +65,7 @@ vi.mock('$lib/bridge/jobs', () => ({
 }))
 import { flushSync, mount, tick, unmount } from 'svelte'
 import ExportRoute from '../ExportRoute.svelte'
-import CesiumModal from '../steps/CesiumModal.svelte'
+import CesiumPanel from '../steps/CesiumPanel.svelte'
 import { NO_PROJECT, projectSnapshot, watchProjectSnapshot } from '$lib/project/snapshot'
 
 const FRAME = 'hdf1:aa'
@@ -76,10 +76,11 @@ const UNANSWERED = { heightDatumFrame: FRAME }
 const TP = { heightDatumFrame: FRAME, heightDatumAnswer: 'TP', heightDatumStale: false }
 const NOT_TP = { ...TP, heightDatumAnswer: 'notTp' }
 const STALE_TP = { ...TP, heightDatumStale: true }
-const heights = () => document.querySelector<HTMLElement>('dialog [data-testid="cesium-height-datum"]')!
+const PANEL = '[data-testid="cesium-panel"]'
+const heights = () => document.querySelector<HTMLElement>(`${PANEL} [data-testid="cesium-height-datum"]`)!
 const heightBanner = () => heights().closest('[role="status"]') as HTMLElement
 
-describe('Export to Cesium dialog', () => {
+describe('Export to Cesium panel', () => {
   let instance: ReturnType<typeof mount> | undefined
   afterEach(() => {
     if (instance) unmount(instance)
@@ -94,7 +95,6 @@ describe('Export to Cesium dialog', () => {
     bridge.snapshot = snapshot
     projectSnapshot.set(snapshot as any)
     const values: Record<string, unknown> = {
-      open: true,
       cesiumError: null,
       cesiumKeepVersions: true,
       cesiumLod: 'coarse',
@@ -117,7 +117,7 @@ describe('Export to Cesium dialog', () => {
     }
     const target = document.createElement('div')
     document.body.appendChild(target)
-    instance = mount(CesiumModal, { target, props: props as any })
+    instance = mount(CesiumPanel, { target, props: props as any })
     flushSync()
     await tick()
     await new Promise((resolve) => setTimeout(resolve, 0))
@@ -129,7 +129,7 @@ describe('Export to Cesium dialog', () => {
 
   it('asks nothing itself: it shows the project\'s answer and where to give it', async () => {
     const { values, exportButton, link } = await render(project('doc-a', UNANSWERED))
-    expect(document.querySelectorAll('dialog input[type="radio"]')).toHaveLength(0)
+    expect(document.querySelectorAll(`${PANEL} input[type="radio"]`)).toHaveLength(0)
     expect(document.getElementById('cesium-datum-required')).toBeNull()
     expect(heightBanner().textContent).toContain('Heights are sent as unknown')
     expect(heights().textContent).toContain('The T.P. question is not answered on Project yet.')
@@ -219,8 +219,8 @@ describe('Export to Cesium from the export page', () => {
   }
 
   const cesiumRow = () => [...document.querySelectorAll('button')].find((b) => b.textContent?.includes('Export to Cesium')) as HTMLButtonElement
-  const closeButton = () => [...document.querySelectorAll('dialog button')].find((b) => b.textContent?.trim() === 'Close') as HTMLButtonElement
-  const exportButton = () => [...document.querySelectorAll('dialog button')].find((b) => b.textContent?.trim() === 'Export') as HTMLButtonElement
+  const backButton = () => [...document.querySelectorAll(`${PANEL} button`)].find((b) => b.textContent?.trim() === 'Back') as HTMLButtonElement
+  const exportButton = () => [...document.querySelectorAll(`${PANEL} button`)].find((b) => b.textContent?.trim() === 'Export') as HTMLButtonElement
   const runs = () => bridge.jobs.filter((job) => job.method === 'cesium.export.run')
 
   async function exportWith(snapshot: Record<string, unknown>, lastHeightDatum: string) {
@@ -234,10 +234,33 @@ describe('Export to Cesium from the export page', () => {
     await settle()
   }
 
+  it('opens on the Export sheet in place of the format list, not as a dialog, and Back returns to the list', async () => {
+    await exportWith(project('doc-a', TP), 'TP')
+    expect(document.querySelector('dialog')).toBeNull()
+    expect(document.querySelector(`${PANEL} h1`)?.textContent).toContain('Export to Cesium')
+    expect(cesiumRow()).toBeUndefined()
+
+    backButton().click()
+    await settle()
+    expect(document.querySelector(PANEL)).toBeNull()
+    expect(cesiumRow()).toBeDefined()
+  })
+
+  it('keeps Back disabled while an export runs, so the run is never left without its panel', async () => {
+    bridge.jobHandler = () => new Promise(() => {})
+    await exportWith(project('doc-a', TP), 'TP')
+    expect(backButton().disabled).toBe(false)
+    exportButton().click()
+    await settle()
+    expect(runs()).toHaveLength(1)
+    expect(backButton().disabled).toBe(true)
+    expect(exportButton().disabled).toBe(true)
+  })
+
   it('sends unknown, with the document key, for a project that never answered, whatever an earlier export recorded', async () => {
     // The Cesium state still carries TP from an old run; history never confirms T.P.
     await exportWith(project('doc-a', UNANSWERED), 'TP')
-    expect(document.querySelectorAll('dialog input[type="radio"]')).toHaveLength(0)
+    expect(document.querySelectorAll(`${PANEL} input[type="radio"]`)).toHaveLength(0)
     expect(heights().dataset.heightDatum).toBe('unknown')
     expect(exportButton().disabled).toBe(false)
     exportButton().click()
@@ -267,10 +290,10 @@ describe('Export to Cesium from the export page', () => {
     expect(runs()[0].payload.heightDatum).toBe('unknown')
   })
 
-  it('reads the project again when the dialog opens, so an answer given on Project since then counts', async () => {
+  it('reads the project again when the panel opens, so an answer given on Project since then counts', async () => {
     await exportWith(project('doc-a', UNANSWERED), 'unknown')
     expect(heights().dataset.heightDatum).toBe('unknown')
-    closeButton().click()
+    backButton().click()
     await settle()
 
     bridge.snapshot = project('doc-a', TP, 4)
@@ -359,10 +382,10 @@ describe('Export to Cesium from the export page', () => {
     })
     await settle()
 
-    const dialog = document.querySelector('dialog')!
-    expect(dialog.textContent).toContain('Package written to C:\\Station\\revit\\ModelA\\v1')
-    expect(dialog.textContent).toContain('Another model is active now.')
-    // The run for Model A went out as T.P.; what the dialog would send next is Model B's own state.
+    const panel = document.querySelector(PANEL)!
+    expect(panel.textContent).toContain('Package written to C:\\Station\\revit\\ModelA\\v1')
+    expect(panel.textContent).toContain('Another model is active now.')
+    // The run for Model A went out as T.P.; what the panel would send next is Model B's own state.
     expect(runs()[0].payload.heightDatum).toBe('TP')
     expect(heights().dataset.heightDatum).toBe('unknown')
     expect(exportButton().disabled).toBe(false)
@@ -394,9 +417,9 @@ describe('Export to Cesium from the export page', () => {
     rejectJob(new Error('Another model is active now. Open Export to Cesium again from that model.'))
     await settle()
 
-    const dialog = document.querySelector('dialog')!
-    expect(dialog.textContent).toContain('Another model is active now. Open Export to Cesium again from that model.')
-    // The run for Model A went out as T.P.; what the dialog would send next is Model B's own state.
+    const panel = document.querySelector(PANEL)!
+    expect(panel.textContent).toContain('Another model is active now. Open Export to Cesium again from that model.')
+    // The run for Model A went out as T.P.; what the panel would send next is Model B's own state.
     expect(runs()[0].payload.heightDatum).toBe('TP')
     expect(heights().dataset.heightDatum).toBe('unknown')
     expect(exportButton().disabled).toBe(false)
@@ -434,7 +457,7 @@ describe('Export to Cesium from the export page', () => {
     expect(profileSelect().value).toBe('station-profile')
 
     // Closing and reopening on the same model preserves folder and profile too.
-    closeButton().click()
+    backButton().click()
     await settle()
     cesiumRow().click()
     await settle()

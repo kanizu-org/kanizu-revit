@@ -1629,6 +1629,13 @@ export interface ReadinessStatusResponse {
   statusMessage: string
 }
 
+export interface RevitTheme {
+  theme: string
+}
+
+export interface RevitThemeRequest {
+}
+
 export interface ShellImportApplyResponse {
   created: number
   failed: number
@@ -2243,6 +2250,7 @@ export interface RpcMethods {
   'project.confirmHeightDatum': { request: ProjectConfirmHeightDatumRequest; response: ProjectSnapshotResponse }
   'project.getSnapshot': { request: ProjectSnapshotRequest; response: ProjectSnapshotResponse }
   'readiness.getStatus': { request: ReadinessStatusRequest; response: ReadinessStatusResponse }
+  'revitTheme.get': { request: RevitThemeRequest; response: RevitTheme }
   'shellImport.apply': { request: ShellImportPlanRequest; response: ShellImportApplyResponse }
   'shellImport.inspect': { request: ShellImportInspectRequest; response: ShellImportInspectResponse }
   'shellImport.preview': { request: ShellImportPlanRequest; response: ShellImportPreviewResponse }
@@ -2274,5 +2282,6 @@ export interface RpcEvents {
   'navigate': NavigateEvent
   'project.changed': ProjectChangedEvent
   'project.statusChanged': ProjectStatusChangedEvent
+  'revitTheme.changed': RevitTheme
 }
 

@@ -17,6 +17,7 @@ public sealed class WebShellWindowManager
     private string? lastNotifiedDocumentTitle;
     private string? lastAnnouncedProjectId;
     private long? lastAnnouncedRevision;
+    private string? lastNotifiedRevitTheme;
 
     private WebShellWindowManager() { }
 
@@ -29,23 +30,25 @@ public sealed class WebShellWindowManager
             return currentWindow;
         }
 
-        WebShellOptions effectiveOptions = options.JobSummaryStore != null
-            ? options
-            : new WebShellOptions
-            {
-                InitialRoute = options.InitialRoute,
-                TitleKey = options.TitleKey,
-                OwnerHandle = options.OwnerHandle,
-                Handlers = options.Handlers,
-                JobSummaryStore = HostJobLifetime.Instance.SummaryStore,
-                RegisterHandlers = options.RegisterHandlers,
-            };
+        // Opened from a ribbon command, on the Revit API thread, so Revit's theme can be read here.
+        string revitTheme = RevitUiTheme.Current();
+        WebShellOptions effectiveOptions = new()
+        {
+            InitialRoute = options.InitialRoute,
+            TitleKey = options.TitleKey,
+            OwnerHandle = options.OwnerHandle,
+            Handlers = options.Handlers,
+            JobSummaryStore = options.JobSummaryStore ?? HostJobLifetime.Instance.SummaryStore,
+            RegisterHandlers = options.RegisterHandlers,
+            DarkFrame = revitTheme == RevitTheme.Dark,
+        };
 
         currentOptions = effectiveOptions;
         lastNotifiedDocumentId = null;
         lastNotifiedDocumentTitle = null;
         lastAnnouncedProjectId = null;
         lastAnnouncedRevision = null;
+        lastNotifiedRevitTheme = revitTheme;
         currentWindow = new WebShellWindow(effectiveOptions);
         HostJobLifetime.Instance.RegisterWindowJobs(currentWindow.Jobs);
         currentWindow.Closed += OnWindowClosed;
@@ -112,6 +115,19 @@ public sealed class WebShellWindowManager
         });
     }
 
+    /// <summary>Tells the open shell Revit's UI theme changed, once per change, for Settings' Match Revit.</summary>
+    public void NotifyRevitTheme(string theme)
+    {
+        WebShellWindow? window = currentWindow;
+        if (window == null || window.IsClosed || string.Equals(lastNotifiedRevitTheme, theme, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        lastNotifiedRevitTheme = theme;
+        window.Bridge.SendEvent("revitTheme.changed", new RevitTheme { Theme = theme });
+    }
+
     /// <summary>Tells the open shell to read the project snapshot again after a change outside the model.</summary>
     public void NotifyProjectStatusChanged(string? documentId)
     {
@@ -169,5 +185,6 @@ public sealed class WebShellWindowManager
         lastAnnouncedRevision = null;
         lastNotifiedDocumentId = null;
         lastNotifiedDocumentTitle = null;
+        lastNotifiedRevitTheme = null;
     }
 }

@@ -104,6 +104,7 @@ internal static class WebShellHandlerRegistry
 
         // Settings card
         bridge.RegisterHandler(new UpdatesCheckHandler());
+        bridge.RegisterHandler(new RevitThemeGetHandler());
         bridge.RegisterHandler(new CesiumIonTokenGetHandler());
         bridge.RegisterHandler(new CesiumIonTokenSetHandler());
         bridge.RegisterHandler(new CesiumIonTokenClearHandler());

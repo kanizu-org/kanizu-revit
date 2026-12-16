@@ -4,9 +4,9 @@ using Microsoft.Win32;
 namespace RevitGeoSuite.SharedUI.Shell;
 
 /// <summary>
-/// Reads the Windows app theme so the shell window opens on the same frame colour the web UI
-/// paints (Kanizu's Framed sheet tokens), instead of flashing a dark window before a light page.
-/// The web UI follows the Windows theme unless the user pins one.
+/// The Windows app theme, which Revit follows when set to use the system setting, and the frame colours
+/// the shell window opens on so it does not flash the wrong ground before the page paints (Kanizu's
+/// Framed sheet tokens).
 /// </summary>
 public static class WindowsAppTheme
 {
@@ -32,6 +32,6 @@ public static class WindowsAppTheme
         }
     }
 
-    /// <summary>The frame colour for the current Windows app theme.</summary>
-    public static (byte R, byte G, byte B) FrameColor() => AppsUseDarkTheme() ? DarkFrame : LightFrame;
+    /// <summary>The frame colour for a light or dark page.</summary>
+    public static (byte R, byte G, byte B) FrameColor(bool dark) => dark ? DarkFrame : LightFrame;
 }

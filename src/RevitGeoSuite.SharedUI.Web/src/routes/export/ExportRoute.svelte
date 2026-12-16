@@ -29,7 +29,7 @@
   import Tiles3dOptions from './steps/Tiles3dOptions.svelte'
   import CityGmlOptions from './steps/CityGmlOptions.svelte'
   import ReviewStep from './steps/ReviewStep.svelte'
-  import CesiumModal from './steps/CesiumModal.svelte'
+  import CesiumPanel from './steps/CesiumPanel.svelte'
 
   // Fills {0}/{1} placeholders in a localized template so count/number strings can keep
   // language-specific word order (e.g. Japanese "{1} 件中 {0} 件").
@@ -97,8 +97,8 @@
   let selectedTiles3dViewUniqueId = $state<string>('')
   let tiles3dLinksLoading = $state(false)
 
-  // Combined "Export to Cesium" panel (3D Tiles + floor-plan GeoPackage in one package).
-  let cesiumOpen = $state(false)
+  // Combined "Export to Cesium" panel (3D Tiles + floor-plan GeoPackage in one package), a step of its own on the sheet.
+  const cesiumOpen = $derived(step === 'cesium')
   let cesiumState = $state<CesiumExportStateResponse | null>(null)
   let cesiumProfile = $state('')
   let cesiumOutputFolder = $state('')
@@ -146,7 +146,7 @@
   }
 
   async function openCesiumExport() {
-    cesiumOpen = true
+    step = 'cesium'
     cesiumError = null
     cesiumResult = null
     cesiumDocumentChanged = false
@@ -156,7 +156,7 @@
   function closeCesiumExport() {
     if (cesiumRunning) return
     cesiumStateToken++
-    cesiumOpen = false
+    step = 'format'
     cesiumDocumentChanged = false
   }
 
@@ -239,7 +239,7 @@
     if (format === 'tiles3d') {
       void loadTiles3dExportOptions()
     }
-    // The Cesium dialog's document key belongs to the active model.
+    // The Cesium panel's document key belongs to the active model.
     return on('document.changed', () => {
       if (!cesiumOpen) {
         cesiumState = null
@@ -656,6 +656,8 @@
       step = 'options'
     } else if (step === 'export') {
       step = 'review'
+    } else if (step === 'cesium') {
+      closeCesiumExport()
     }
   }
 
@@ -725,7 +727,7 @@
 
   $effect(() => {
     workflow.set(
-      step === 'format' || !format
+      step === 'format' || step === 'cesium' || !format
         ? null
         : { route: '/export', steps: flowSteps, current: flowCurrent, completed: flowCompleted, onStep: openStep }
     )
@@ -862,6 +864,24 @@
       <FormatChooser {openCesiumExport} {openFloorPlanExport} {selectFormat} />
     </div>
   </section>
+{:else if step === 'cesium'}
+  <CesiumPanel
+    {cesiumError}
+    bind:cesiumKeepVersions
+    bind:cesiumLod
+    bind:cesiumOutputFolder
+    bind:cesiumPreciseCrs
+    bind:cesiumProfile
+    {cesiumProgress}
+    bind:cesiumPush
+    {cesiumResult}
+    {cesiumRunning}
+    {cesiumState}
+    bind:cesiumViewerUrl
+    {closeCesiumExport}
+    {pickCesiumOutputFolder}
+    {runCesiumExport}
+  />
 {:else if showMap}
   <section class="flex h-full min-h-0 flex-col">
     <div class="relative flex min-h-0 flex-1">
@@ -913,22 +933,3 @@
     {@render backBar()}
   </section>
 {/if}
-
-<CesiumModal
-  bind:open={cesiumOpen}
-  {cesiumError}
-  bind:cesiumKeepVersions
-  bind:cesiumLod
-  bind:cesiumOutputFolder
-  bind:cesiumPreciseCrs
-  bind:cesiumProfile
-  {cesiumProgress}
-  bind:cesiumPush
-  {cesiumResult}
-  {cesiumRunning}
-  {cesiumState}
-  bind:cesiumViewerUrl
-  {closeCesiumExport}
-  {pickCesiumOutputFolder}
-  {runCesiumExport}
-/>
