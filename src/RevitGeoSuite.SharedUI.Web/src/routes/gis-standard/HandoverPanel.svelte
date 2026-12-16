@@ -5,7 +5,7 @@
 -->
 <script lang="ts">
   import { untrack } from 'svelte'
-  import { request } from '$lib/bridge/rpc'
+  import { on, request } from '$lib/bridge/rpc'
   import { t } from '$lib/i18n'
   import { Banner, Button, Card, Chip, ProgressCard, Result, SummaryStrip, Table } from '$lib/kit'
   import { format } from '$lib/shell'
@@ -37,6 +37,13 @@
     void revision
     untrack(() => void readLatestHandover(id))
   })
+
+  // A plain save leaves the revision as it was, and Revit then says only that the project's status moved.
+  $effect(() =>
+    on('project.statusChanged', (evt) => {
+      if (documentId && evt?.documentId === documentId) void readLatestHandover(documentId)
+    })
+  )
 
   async function openReceipt() {
     openError = null
@@ -131,7 +138,8 @@
           </tr>
         </thead>
         <tbody>
-          {#each report.rules as rule (rule.ruleId)}
+          <!-- A rule can apply to many targets, so its id repeats: KZ-TPL-003 has a row per QA schedule. -->
+          {#each report.rules as rule, index (`${rule.ruleId}:${index}`)}
             {@const status = RULE_STATUS[rule.status] ?? RULE_STATUS.notApplicable}
             <tr>
               <td class="font-mono">{rule.ruleId}</td>

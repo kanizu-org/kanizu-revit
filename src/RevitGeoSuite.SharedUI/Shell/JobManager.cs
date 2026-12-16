@@ -55,6 +55,7 @@ public sealed class JobExecutionContext
 {
     private readonly Action<string> bindDocument;
     private readonly Action markCommitted;
+    private readonly Func<bool> tryCommit;
     private readonly Action<string?> notePartialOutput;
     private readonly Func<string> getDocumentId;
 
@@ -65,6 +66,7 @@ public sealed class JobExecutionContext
         Func<string> getDocumentId,
         Action<string> bindDocument,
         Action markCommitted,
+        Func<bool> tryCommit,
         Action<string?> notePartialOutput)
     {
         JobId = jobId;
@@ -73,6 +75,7 @@ public sealed class JobExecutionContext
         this.getDocumentId = getDocumentId;
         this.bindDocument = bindDocument;
         this.markCommitted = markCommitted;
+        this.tryCommit = tryCommit;
         this.notePartialOutput = notePartialOutput;
     }
 
@@ -95,6 +98,12 @@ public sealed class JobExecutionContext
 
     /// <summary>Marks the job as past commit so late cancellations never turn actual success into cancelled.</summary>
     public void MarkCommitted() => markCommitted();
+
+    /// <summary>
+    /// Crosses the commit boundary before the first durable write. False when a cancel was accepted first: the job must
+    /// then end cancelled without writing. True refuses every later cancel, so the job ends with its result.
+    /// </summary>
+    public bool TryCommit() => tryCommit();
 
     /// <summary>Records that partial output was written so cancellation explains which path to inspect.</summary>
     public void NotePartialOutput(string? outputPath) => notePartialOutput(outputPath);
@@ -236,6 +245,7 @@ public sealed class JobManager
             () => entry.DocumentId,
             entry.BindDocument,
             entry.MarkCommitted,
+            entry.TryCommit,
             entry.NotePartialOutput);
 
         _ = scheduleWork(async () =>
@@ -502,6 +512,25 @@ public sealed class JobManager
                 {
                     state = JobLifecycleState.Committed;
                 }
+            }
+        }
+
+        public bool TryCommit()
+        {
+            lock (gate)
+            {
+                if (disposed || state == JobLifecycleState.Cancelling || cts.IsCancellationRequested)
+                {
+                    return false;
+                }
+
+                committed = true;
+                if (state == JobLifecycleState.Running)
+                {
+                    state = JobLifecycleState.Committed;
+                }
+
+                return true;
             }
         }
 

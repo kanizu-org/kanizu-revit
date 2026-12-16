@@ -224,6 +224,78 @@ describe('Check › Handover: the Contractor Handover Check as a host job', () =
     expect(sent('project.getSnapshot')).toHaveLength(1)
   })
 
+  it('lists every row of a rule that applies to many targets, such as the nine QA schedules of KZ-TPL-003', async () => {
+    const errors: unknown[] = []
+    vi.spyOn(console, 'error').mockImplementation((...args) => void errors.push(args))
+    const { target, flush } = await open()
+    const schedules = Array.from({ length: 9 }, (_, index) => ({
+      count: 1,
+      ruleId: 'KZ-TPL-003',
+      severity: 'warning',
+      status: 'warn',
+      summary: `QA schedule ${index + 1} is missing.`,
+      waived: false
+    }))
+    reply(sent('handover.check.getLatest')[0], { report: report({ rules: [...schedules, ...report().rules] }) })
+    await flush()
+
+    const rows = Array.from(target.querySelectorAll('tbody tr'))
+    expect(rows).toHaveLength(11)
+    expect(rows.filter((row) => row.textContent?.includes('KZ-TPL-003'))).toHaveLength(9)
+    expect(target.textContent).toContain('QA schedule 9 is missing.')
+    expect(errors).toEqual([])
+  })
+
+  it('reads the check again from Revit when it ends, so an edit made while it ran marks the receipt stale', async () => {
+    const { target, flush, projectSnapshot } = await open('doc-a', 7)
+    reply(sent('handover.check.getLatest')[0], { report: null })
+    await flush()
+    button(target, /Run handover check/)!.click()
+    await flush()
+    reply(sent('handover.check.run')[0], { jobId: 'job-4' })
+    await flush()
+
+    // An edit while the check runs: the read it triggers still sees the earlier check, and answers after the end.
+    projectSnapshot.set({ state: 'active', documentId: 'doc-a', revision: 8 })
+    await flush()
+    const duringRun = sent('handover.check.getLatest')
+    expect(duringRun).toHaveLength(2)
+
+    emit('job.completed', { jobId: 'job-4', result: report({ current: true, verdict: 'pass', scorePercent: 100 }) })
+    await flush()
+    const afterRun = sent('handover.check.getLatest')
+    expect(afterRun).toHaveLength(3)
+
+    reply(duringRun[1], { report: null })
+    await flush()
+    expect(target.textContent).toContain('Pass · score 100%')
+
+    reply(afterRun[2], { report: report({ current: false, verdict: 'pass', scorePercent: 100 }) })
+    await flush()
+    expect(target.textContent).toContain('Pass · score 100%')
+    expect(target.textContent).toContain('the receipt describes an earlier model')
+  })
+
+  it('reads the check again after a plain save, which leaves the revision as it was', async () => {
+    const { target, flush } = await open('doc-a', 7)
+    reply(sent('handover.check.getLatest')[0], { report: report({ current: true }) })
+    await flush()
+    expect(target.textContent).not.toContain('earlier model')
+
+    emit('project.statusChanged', { documentId: 'doc-a' })
+    await flush()
+    const reads = sent('handover.check.getLatest')
+    expect(reads).toHaveLength(2)
+    reply(reads[1], { report: report({ current: false }) })
+    await flush()
+    expect(target.textContent).toContain('the receipt describes an earlier model')
+
+    // Another model's change is not this model's.
+    emit('project.statusChanged', { documentId: 'doc-b' })
+    await flush()
+    expect(sent('handover.check.getLatest')).toHaveLength(2)
+  })
+
   it('marks a receipt of an earlier save, and shows no other model’s check', async () => {
     const { target, flush, projectSnapshot } = await open('doc-a', 7)
     reply(sent('handover.check.getLatest')[0], { report: report({ current: false }) })

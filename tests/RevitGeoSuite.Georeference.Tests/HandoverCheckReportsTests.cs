@@ -1,6 +1,10 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
+using System.Threading.Tasks;
 using RevitGeoSuite.FloorPlanExport.Core.Standards;
+using RevitGeoSuite.SharedUI.Shell;
+using RevitGeoSuite.SharedUI.Web.Contracts;
 using RevitGeoSuite.Shell.Handlers;
 using Xunit;
 
@@ -63,5 +67,120 @@ public sealed class HandoverCheckReportsTests
         var stale = second.WithCurrent(false);
         Assert.False(stale.Current);
         Assert.True(HandoverCheckReports.Latest("doc-keep")!.Current);
+    }
+
+    [Fact]
+    public void A_save_or_an_edit_while_the_receipt_is_written_keeps_it_stale()
+    {
+        HandoverCheckReport Checked(string documentId) =>
+            HandoverCheckReports.Describe(Receipt(HandoverReceiptVerdict.Pass), Array.Empty<string>(), documentId, 7, "k.json", "k.html", current: true);
+
+        var clean = HandoverCheckReports.CurrencyOf("doc-clean", 7);
+        Assert.True(HandoverCheckReports.Keep(Checked("doc-clean"), clean, 7, liveCurrent: true).Current);
+        Assert.True(HandoverCheckReports.Latest("doc-clean")!.Current);
+
+        // A plain save between the check and the write: Revit's version may not move, the save still counts.
+        var beforeSave = HandoverCheckReports.CurrencyOf("doc-saved", 7);
+        HandoverCheckReports.NoteSaved("doc-saved");
+        Assert.False(HandoverCheckReports.Keep(Checked("doc-saved"), beforeSave, 7, liveCurrent: true).Current);
+        Assert.False(HandoverCheckReports.Latest("doc-saved")!.Current);
+
+        // An edit moves the project revision.
+        var beforeEdit = HandoverCheckReports.CurrencyOf("doc-edited", 7);
+        Assert.False(HandoverCheckReports.Keep(Checked("doc-edited"), beforeEdit, 8, liveCurrent: true).Current);
+
+        // A save after the receipt was kept outdates the kept report too.
+        HandoverCheckReports.NoteSaved("doc-clean");
+        Assert.False(HandoverCheckReports.Latest("doc-clean")!.Current);
+    }
+
+    [Fact]
+    public async Task A_cancel_accepted_after_the_check_writes_no_receipt_and_keeps_nothing()
+    {
+        var queue = new ManualWorkQueue();
+        var events = new List<string>();
+        var manager = new JobManager((name, _) => events.Add(name), null, queue.Schedule);
+        var checkEnded = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int written = 0;
+
+        string jobId = manager.Start(
+            new JobStartOptions { DocumentId = "doc-cancel", JobType = "handover.check" },
+            async ctx =>
+            {
+                await checkEnded.Task;
+                return await HandoverCheckRunHandler.CommitReceiptAsync(
+                    ctx,
+                    () =>
+                    {
+                        written++;
+                        return ("c.json", "c.html");
+                    },
+                    paths => Task.FromResult(HandoverCheckReports.Keep(
+                        HandoverCheckReports.Describe(Receipt(HandoverReceiptVerdict.Pass), Array.Empty<string>(), "doc-cancel", 7, paths.JsonPath, paths.HtmlPath, current: true),
+                        HandoverCheckReports.CurrencyOf("doc-cancel", 7),
+                        7,
+                        liveCurrent: true)));
+            });
+
+        Task body = queue.RunAllAsync();
+        // The check ended past its last cancellation check, and job.cancel lands before the receipt is written.
+        Assert.True(manager.Cancel(jobId));
+        checkEnded.SetResult(true);
+        await body;
+
+        Assert.Equal(0, written);
+        Assert.Null(HandoverCheckReports.Latest("doc-cancel"));
+        Assert.Equal(new[] { "job.failed" }, events);
+    }
+
+    [Fact]
+    public async Task A_cancel_that_arrives_once_the_receipt_is_being_written_is_refused()
+    {
+        var queue = new ManualWorkQueue();
+        var events = new List<string>();
+        var manager = new JobManager((name, _) => events.Add(name), null, queue.Schedule);
+        string? jobId = null;
+        bool lateCancelAccepted = true;
+
+        jobId = manager.Start(
+            new JobStartOptions { DocumentId = "doc-commit", JobType = "handover.check" },
+            async ctx => await HandoverCheckRunHandler.CommitReceiptAsync(
+                ctx,
+                () =>
+                {
+                    lateCancelAccepted = manager.Cancel(jobId);
+                    return ("w.json", "w.html");
+                },
+                paths => Task.FromResult(HandoverCheckReports.Keep(
+                    HandoverCheckReports.Describe(Receipt(HandoverReceiptVerdict.Pass), Array.Empty<string>(), "doc-commit", 7, paths.JsonPath, paths.HtmlPath, current: true),
+                    HandoverCheckReports.CurrencyOf("doc-commit", 7),
+                    7,
+                    liveCurrent: true))));
+
+        await queue.RunAllAsync();
+
+        Assert.False(lateCancelAccepted);
+        Assert.Equal("w.html", HandoverCheckReports.Latest("doc-commit")!.ReceiptHtmlPath);
+        Assert.Equal(new[] { "job.completed" }, events);
+    }
+
+    /// <summary>Stand-in for the thread pool: queued job bodies start only when the test says so.</summary>
+    private sealed class ManualWorkQueue
+    {
+        private readonly Queue<Func<Task>> queue = new();
+
+        public Task Schedule(Func<Task> work)
+        {
+            queue.Enqueue(work);
+            return Task.CompletedTask;
+        }
+
+        public async Task RunAllAsync()
+        {
+            while (queue.Count > 0)
+            {
+                await queue.Dequeue()();
+            }
+        }
     }
 }

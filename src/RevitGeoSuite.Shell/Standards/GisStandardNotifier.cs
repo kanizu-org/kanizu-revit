@@ -115,6 +115,14 @@ internal sealed class GisStandardNotifier
     private void HandleDocumentSaved(Document? document)
     {
         _buttonDocumentKey = null;
+        // A save leaves the revision as it was: the handover check it outdates is marked, and the page reads it again.
+        string? documentId = ProjectObserver.IdentityOf(document);
+        if (documentId != null)
+        {
+            HandoverCheckReports.NoteSaved(documentId);
+            WebShellWindowManager.Instance.NotifyProjectStatusChanged(documentId);
+        }
+
         if (DocumentIdentity.IsSameDocument(_activeDocument, document))
         {
             WebShellWindowManager.Instance.NotifyActiveDocument(document);

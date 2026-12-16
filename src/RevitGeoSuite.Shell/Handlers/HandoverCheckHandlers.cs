@@ -19,7 +19,8 @@ namespace RevitGeoSuite.Shell.Handlers;
 /// <summary>
 /// <c>handover.check.run</c>: the Contractor Handover Check as a host job on Check. Bound to the document and revision
 /// the page shows; one check at a time. Revit runs the check in one turn, so a cancel lands before the check starts
-/// or after it ends, and then no receipt is written.
+/// or after it ends. The job then commits before it writes the receipt: a cancel accepted before that writes and
+/// keeps nothing, and a cancel after it is refused.
 /// </summary>
 public sealed class HandoverCheckRunHandler : IRpcHandler
 {
@@ -80,29 +81,66 @@ public sealed class HandoverCheckRunHandler : IRpcHandler
                 EnsureBound(document, request);
                 ct.ThrowIfCancellationRequested();
                 ContractorHandoverCheckResult result = ContractorHandoverCheckCommand.RunWithRealExporters(document.Application, document);
-                return (Result: result, Path: document.PathName, Current: IsCurrent(document, result.Receipt.Model));
+                return (
+                    Result: result,
+                    Path: document.PathName,
+                    Current: IsCurrent(document, result.Receipt.Model),
+                    CheckedAt: HandoverCheckReports.CurrencyOf(request.DocumentId, ProjectObserver.Instance.Ledger.Revision));
             },
             cancellationToken: ct).ConfigureAwait(false);
 
-        // A cancel that arrived while Revit ran: the check is discarded and no receipt is written.
-        ct.ThrowIfCancellationRequested();
         job.Progress.Report(new JobProgress { Phase = "receipt", Percent = 90, Message = Text("Handover.Progress.Receipt") });
 
         var options = new ContractorHandoverCheckOptions();
         string outputDirectory = ContractorHandoverCheckCommand.ResolveOutputDirectory(options.OutputDirectory, run.Path);
         string baseFileName = ContractorHandoverCheckOptions.BuildReceiptBaseFileName(options.BaseFileName, run.Path);
-        (string jsonPath, string htmlPath) = run.Result.WriteArtifacts(outputDirectory, baseFileName);
+        return await CommitReceiptAsync(
+            job,
+            () => run.Result.WriteArtifacts(outputDirectory, baseFileName),
+            paths => RevitContext.Instance.InvokeAsync(app => HandoverCheckReports.Keep(
+                HandoverCheckReports.Describe(
+                    run.Result.Receipt,
+                    run.Result.Diagnostics,
+                    request.DocumentId,
+                    request.Revision,
+                    paths.JsonPath,
+                    paths.HtmlPath,
+                    run.Current),
+                run.CheckedAt,
+                ProjectObserver.Instance.Ledger.Revision,
+                IsLiveCurrent(app, request.DocumentId, run.Result.Receipt.Model)))).ConfigureAwait(false);
+    }
 
-        HandoverCheckReport report = HandoverCheckReports.Describe(
-            run.Result.Receipt,
-            run.Result.Diagnostics,
-            request.DocumentId,
-            request.Revision,
-            jsonPath,
-            htmlPath,
-            run.Current);
-        HandoverCheckReports.Remember(report);
-        return report;
+    /// <summary>
+    /// Writes the receipt only past the job's commit boundary: a cancel accepted before it, also one Revit queued while
+    /// the check ran, ends the job cancelled with no file written and nothing kept. <paramref name="keep"/> reads the
+    /// live model as it keeps the report, on Revit's thread.
+    /// </summary>
+    internal static async Task<HandoverCheckReport> CommitReceiptAsync(
+        JobExecutionContext job,
+        Func<(string JsonPath, string HtmlPath)> write,
+        Func<(string JsonPath, string HtmlPath), Task<HandoverCheckReport>> keep)
+    {
+        if (!job.TryCommit())
+        {
+            throw new OperationCanceledException(job.CancellationToken);
+        }
+
+        return await keep(write()).ConfigureAwait(false);
+    }
+
+    /// <summary>Whether the checked model is open and still the saved version the receipt names. Revit's thread only.</summary>
+    private static bool IsLiveCurrent(Autodesk.Revit.UI.UIApplication app, string documentId, HandoverReceiptModel model)
+    {
+        foreach (Document document in app.Application.Documents)
+        {
+            if (string.Equals(ProjectObserver.IdentityOf(document), documentId?.Trim(), StringComparison.Ordinal))
+            {
+                return IsCurrent(document, model);
+            }
+        }
+
+        return false;
     }
 
     private static bool EnsureBound(Document document, HandoverCheckRunRequest request)
@@ -155,7 +193,7 @@ public sealed class HandoverCheckLatestHandler : IRpcHandler
             {
                 Report = report is null || document is null
                     ? null
-                    : report.WithCurrent(HandoverCheckRunHandler.IsCurrent(document, HandoverCheckReports.ModelOf(report))),
+                    : report.WithCurrent(report.Current && HandoverCheckRunHandler.IsCurrent(document, HandoverCheckReports.ModelOf(report))),
             };
         });
 }
@@ -190,6 +228,7 @@ internal static class HandoverCheckReports
     private const int Memory = 8;
     private static readonly object Gate = new();
     private static readonly List<HandoverCheckReport> Reports = new();
+    private static readonly Dictionary<string, long> Saves = new(StringComparer.Ordinal);
 
     public static HandoverCheckReport Describe(
         HandoverReceipt receipt,
@@ -243,6 +282,52 @@ internal static class HandoverCheckReports
             Guid.TryParse(report.DocumentVersionGuid, out Guid guid) ? guid : Guid.Empty,
             report.NumberOfSaves,
             "host");
+
+    /// <summary>Where a check read the model: the project revision, and the saves of the document seen so far.</summary>
+    public static (long Revision, long Saves) CurrencyOf(string? documentId, long revision)
+    {
+        lock (Gate)
+        {
+            return (revision, SavesOf(documentId));
+        }
+    }
+
+    /// <summary>A save of the model: its kept check no longer describes it, whether or not Revit's version moved.</summary>
+    public static void NoteSaved(string? documentId)
+    {
+        if (string.IsNullOrWhiteSpace(documentId))
+        {
+            return;
+        }
+
+        lock (Gate)
+        {
+            Saves[documentId!] = SavesOf(documentId) + 1;
+            int kept = Reports.FindLastIndex(report => report.DocumentId == documentId);
+            if (kept >= 0)
+            {
+                Reports[kept] = Reports[kept].WithCurrent(false);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Keeps the report of a written receipt. Current only when the check found it current, the live model still is,
+    /// and no edit or save came between the check and now.
+    /// </summary>
+    public static HandoverCheckReport Keep(HandoverCheckReport report, (long Revision, long Saves) checkedAt, long revisionNow, bool liveCurrent)
+    {
+        lock (Gate)
+        {
+            bool unchanged = checkedAt == (revisionNow, SavesOf(report.DocumentId));
+            HandoverCheckReport kept = report.WithCurrent(report.Current && liveCurrent && unchanged);
+            Remember(kept);
+            return kept;
+        }
+    }
+
+    private static long SavesOf(string? documentId) =>
+        documentId != null && Saves.TryGetValue(documentId, out long saves) ? saves : 0;
 
     public static void Remember(HandoverCheckReport report)
     {
