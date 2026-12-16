@@ -5,7 +5,7 @@ using RevitGeoSuite.Core.Modules;
 namespace RevitGeoSuite.Shell;
 
 /// <summary>
-/// Draws the ribbon buttons as a pine tile (Kanizu's Framed sheet primary, #1D5E51) with a white
+/// Draws the ribbon buttons as a pine tile (Kanizu's Framed sheet primary, #144A3F) with a white
 /// Lucide glyph, the same glyphs the web UI uses for each workflow (src/lib/kit/icons.ts):
 /// map-pin for Georeference, download for Import, upload for Export, send for Send to Kanizu.
 /// </summary>
@@ -18,7 +18,7 @@ internal static class RibbonIconFactory
     private const double GlyphSize = 20d;
     private const double GlyphOffset = (CanvasSize - GlyphSize) / 2d;
 
-    private static readonly Color Pine = Color.FromRgb(0x1D, 0x5E, 0x51);
+    private static readonly Color Pine = Color.FromRgb(0x14, 0x4A, 0x3F);
     private static readonly Color Slate = Color.FromRgb(0x56, 0x60, 0x5C);
 
     public static ImageSource CreateLarge(RibbonIconKind iconKind)

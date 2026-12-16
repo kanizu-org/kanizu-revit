@@ -68,6 +68,5 @@
 
   <p class="text-small text-muted-foreground">
     {$t('Sync.Edits.Where', 'Each edit is accepted into Revit or kept as Revit has it on the GDB edits page, one row at a time.')}
-    {$t('Project.Step.Sync.Limit', 'Revit does not report yet whether a newer send waits for the GDB.')}
   </p>
 </div>

@@ -1,22 +1,37 @@
 <script lang="ts">
   import { t } from '$lib/i18n'
   import { Icon } from '$lib/kit'
-  import { formatCrsLabel } from '$lib/georeference/coordinateFormat'
+  import { projectSnapshot } from '$lib/project/snapshot'
   import { mapCursor } from './cursor'
+  import { buildProjectStatus, type SegmentTone } from './projectStatus'
   import { findingHintKey, findingTitleKey, goToProblem, problems, readiness, targetFor } from './readiness'
   import type { ReadinessStatus } from './status'
 
-  // 28 px status bar on the frame: document, CRS, mesh code, the map position under the pointer,
-  // and readiness at the right. Every readiness finding is about the georeference, so the line names
-  // it: "Georeference: Confidence not recorded", the first problem as a link to where it is fixed,
-  // or "Georeference: Ready" when there is none. The status itself is the dot, its tooltip and a
-  // screen-reader word. GIS-standard audit findings are not readiness findings: they stay on the
-  // GIS standard page and its problems pill. A read-only or unsupported document is about the
-  // model, not its georeference, and has nowhere to be fixed, so it shows without the subject. The subject keeps its own spacing ("Georeference: "
-  // ends in a space, the Japanese full-width colon needs none), so no gap follows it.
-  let { documentName = '', crs = '', meshCode = '' }: { documentName?: string; crs?: string; meshCode?: string } = $props()
+  // The Project Status Bar on the frame. At the left, one button per part of the project: station,
+  // coordinates and T.P., GIS standard, and round trip, all from the one project snapshot, each opening
+  // where it is put right. Then the map position under the pointer, and georeference readiness at the
+  // right. Every readiness finding is about the georeference, so the line names it: "Georeference:
+  // Confidence not recorded", the first problem as a link to where it is fixed, or "Georeference: Ready"
+  // when there is none. The status itself is the dot, its tooltip and a screen-reader word. GIS-standard
+  // audit findings are not readiness findings: they stay on the GIS standard page and its problems pill.
+  // A read-only or unsupported document is about the model, not its georeference, and has nowhere to be
+  // fixed, so it shows without the subject. The subject keeps its own spacing ("Georeference: " ends in a
+  // space, the Japanese full-width colon needs none), so no gap follows it.
+  let { meshCode = '' }: { meshCode?: string } = $props()
 
-  const crsDisplay = $derived(crs ? formatCrsLabel(crs, $t) : '')
+  const segments = $derived(buildProjectStatus($projectSnapshot, meshCode, $t))
+
+  // Review and blocked add an icon to their colour; calm and unknown stay quiet.
+  const TONE: Record<SegmentTone, { text: string; icon?: 'triangle-alert' | 'circle-alert' }> = {
+    calm: { text: '' },
+    unknown: { text: '' },
+    review: { text: 'text-warning-text', icon: 'triangle-alert' },
+    blocked: { text: 'text-destructive-text', icon: 'circle-alert' }
+  }
+
+  function open(route: string) {
+    if (window.location.hash.replace(/^#/, '') !== route) window.location.hash = route
+  }
 
   const status = $derived<ReadinessStatus>($readiness.status)
   const first = $derived($problems[0] ?? null)
@@ -45,14 +60,23 @@
 </script>
 
 <footer class="flex h-7 shrink-0 items-center gap-4 bg-background px-3 text-small text-muted-foreground">
-  {#if documentName}
-    <span class="flex min-w-0 items-center gap-1.5"><Icon name="file" size={12} /><span class="truncate">{documentName}</span></span>
-  {/if}
-  {#if crsDisplay}
-    <span class="flex min-w-0 items-center gap-1.5" title={crsDisplay}><Icon name="globe" size={12} class="shrink-0" /><span class="truncate">{crsDisplay}</span></span>
-  {/if}
-  {#if meshCode}
-    <span class="flex items-center gap-1.5 font-mono"><Icon name="grid-3x3" size={12} />{meshCode}</span>
+  {#if segments.length}
+    <nav class="flex min-w-0 shrink items-center gap-3" aria-label={$t('StatusBar.Project', 'Project status')}>
+      {#each segments as segment (segment.id)}
+        {@const tone = TONE[segment.tone]}
+        <button
+          type="button"
+          class="flex min-w-0 items-center gap-1.5 rounded-chip underline-offset-2 hover:text-foreground hover:underline {tone.text}"
+          title={segment.title}
+          data-segment={segment.id}
+          data-tone={segment.tone}
+          onclick={() => open(segment.route)}
+        >
+          <Icon name={tone.icon ?? segment.icon} size={12} class="shrink-0" />
+          <span class="truncate">{segment.text}</span>
+        </button>
+      {/each}
+    </nav>
   {/if}
   {#if $mapCursor}
     <span class="flex items-center gap-1.5 font-mono tabular-nums" title={$t('StatusBar.Cursor', 'Cursor')}>

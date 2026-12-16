@@ -103,7 +103,7 @@
                 fill={feature.fillColor}
                 fill-opacity={selectedFeature?.index === feature.index ? 0.82 : 0.52}
                 fill-rule="evenodd"
-                stroke={selectedFeature?.index === feature.index ? 'hsl(var(--primary))' : feature.strokeColor}
+                stroke={selectedFeature?.index === feature.index ? 'var(--canvas-accent)' : feature.strokeColor}
                 stroke-width={selectedFeature?.index === feature.index ? 3 : 1.2}
                 vector-effect="non-scaling-stroke"
                 class="cursor-pointer outline-none focus-visible:stroke-[3]"
@@ -117,7 +117,7 @@
               <polyline
                 points={points(feature.points)}
                 fill="none"
-                stroke={selectedFeature?.index === feature.index ? 'hsl(var(--primary))' : feature.strokeColor}
+                stroke={selectedFeature?.index === feature.index ? 'var(--canvas-accent)' : feature.strokeColor}
                 stroke-width={selectedFeature?.index === feature.index ? 4 : 2}
                 vector-effect="non-scaling-stroke"
                 class="cursor-pointer outline-none"

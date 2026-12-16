@@ -112,6 +112,18 @@ public sealed class WebShellWindowManager
         });
     }
 
+    /// <summary>Tells the open shell to read the project snapshot again after a change outside the model.</summary>
+    public void NotifyProjectStatusChanged(string? documentId)
+    {
+        WebShellWindow? window = currentWindow;
+        if (window == null || window.IsClosed)
+        {
+            return;
+        }
+
+        window.Bridge.SendEvent("project.statusChanged", new ProjectStatusChangedEvent { DocumentId = documentId });
+    }
+
     public void Shutdown()
     {
         WebShellWindow? window = currentWindow;

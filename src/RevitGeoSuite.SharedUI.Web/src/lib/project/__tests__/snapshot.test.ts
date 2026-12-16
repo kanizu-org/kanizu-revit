@@ -68,6 +68,24 @@ describe('project snapshot', () => {
     off()
   })
 
+  it('reads again when the shown project reports a change outside the model, and ignores other projects', async () => {
+    const off = mod.watchProjectSnapshot()
+    void mod.refreshProjectSnapshot()
+    bridge.take('project.getSnapshot').resolve(snapshot('doc-a', 3))
+    await settle()
+
+    bridge.emit('project.statusChanged', { documentId: 'doc-b' })
+    expect(bridge.sent('project.getSnapshot')).toBe(0)
+
+    bridge.emit('project.statusChanged', { documentId: 'doc-a' })
+    expect(bridge.sent('project.getSnapshot')).toBe(1)
+    bridge.take('project.getSnapshot').resolve({ ...snapshot('doc-a', 3), syncState: 'gdbAhead' })
+    await settle()
+    // The revision did not move, so a review bound to it stays valid.
+    expect(get(mod.projectSnapshot)).toMatchObject({ documentId: 'doc-a', revision: 3, syncState: 'gdbAhead' })
+    off()
+  })
+
   it('shows the empty state, and no project, when nothing is open or the read fails', async () => {
     void mod.refreshProjectSnapshot()
     bridge.take('project.getSnapshot').resolve(snapshot(null, 9))

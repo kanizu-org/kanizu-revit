@@ -43,9 +43,9 @@
 
   let currentRoute = $state(takeSettingsAddress(HOME_ROUTE) ? HOME_ROUTE : routeFromHash())
   let meshCode = $state('')
-  // Title and CRS come from the one project snapshot, which drops replies for a previous project.
+  // The title comes from the one project snapshot, which drops replies for a previous project. The
+  // status bar reads the rest of the snapshot itself.
   let documentName = $derived($projectSnapshot.title ?? '')
-  let crs = $derived($projectSnapshot.crsEpsg != null ? `EPSG:${$projectSnapshot.crsEpsg}` : '')
   let statusRun = 0
 
   onMount(() => {
@@ -133,7 +133,7 @@
     </div>
   </div>
 
-  <StatusBar {documentName} {crs} {meshCode} />
+  <StatusBar {meshCode} />
   <WindowResizeGrips />
   <Toaster closeLabel={$t('Common.Dismiss', 'Dismiss')} />
 </div>

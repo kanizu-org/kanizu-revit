@@ -41,12 +41,11 @@ internal sealed class GisStandardNotifier
     private string? _buttonDocumentKey;
     private Document? _activeDocument;
     private string _driftPath = string.Empty;
-    private DateTime _driftWritten;
+    private readonly GisExternalStatus _external = new();
     private DateTime _nextDriftPoll;
     private bool _modelChanged;
     private bool _syncActiveDocument;
     private volatile bool _forceRefresh;
-    private string? _versionStamp;
     private bool _showsModel;
 
     public static GisStandardNotifier Instance { get; } = new();
@@ -224,7 +223,7 @@ internal sealed class GisStandardNotifier
 
         try
         {
-            return WrittenAt(_driftPath) != _driftWritten;
+            return WrittenAt(_driftPath) != _external.DriftWritten;
         }
         catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException or ArgumentException)
         {
@@ -235,6 +234,12 @@ internal sealed class GisStandardNotifier
     private static DateTime WrittenAt(string path) =>
         path.Length > 0 && System.IO.File.Exists(path) ? System.IO.File.GetLastWriteTimeUtc(path) : DateTime.MinValue;
 
+    /// <summary>
+    /// Labels the Check button from the model and the station folder. When the drift file or the exports moved
+    /// since the last label of this live document, the web shell reads the project status again: the model's revision
+    /// did not move. Whichever refresh reads the change sends it, whether the poll, a forced refresh after a
+    /// station send, or the refresh a model edit triggers.
+    /// </summary>
     internal void Refresh(Document? document, bool force)
     {
         if (_button == null || document == null || document.IsFamilyDocument)
@@ -248,15 +253,15 @@ internal sealed class GisStandardNotifier
             return;
         }
 
+        string? statusMoved = null;
         try
         {
             GisStandardStatus status = GisStandardStateReader.Check(document);
             (int waiting, string path) = WaitingIn(document);
             (_, string station, string expected) = GisDriftSource.Locate(document);
             _driftPath = path.Length > 0 ? path : expected;
-            _driftWritten = WrittenAt(_driftPath);
-            _versionStamp = station.Length == 0 ? string.Empty : RoundTrip.VersionStamp(station);
-            RoundTripState? roundTrip = station.Length == 0 ? null : RoundTrip.Station(RoundTrip.Models(station));
+            statusMoved = _external.Record(ProjectObserver.IdentityOf(document), WrittenAt(_driftPath), station.Length == 0 ? string.Empty : RoundTrip.VersionStamp(station));
+            RoundTripState? roundTrip = ProjectObserver.RoundTripOf(document);
             string? stateWord = roundTrip is RoundTripState state ? UiLocalizer.Instance.Get(StateKey(state)) : null;
             string? roundTripHint = roundTrip is RoundTripState shown ? UiLocalizer.Instance.Get(StateKey(shown) + ".Hint") : null;
             UiLanguage language = UiLocalizer.Instance.CurrentLanguage;
@@ -268,6 +273,11 @@ internal sealed class GisStandardNotifier
         catch (Exception ex)
         {
             Trace.WriteLine($"Kanizu GIS standards check failed: {ex}");
+        }
+
+        if (statusMoved != null)
+        {
+            WebShellWindowManager.Instance.NotifyProjectStatusChanged(statusMoved);
         }
     }
 
@@ -327,7 +337,7 @@ internal sealed class GisStandardNotifier
         {
             string station = GisDriftSource.Locate(document).StationFolder;
             string? stamp = station.Length == 0 ? string.Empty : RoundTrip.VersionStamp(station);
-            return stamp != _versionStamp;
+            return stamp != _external.VersionStamp;
         }
         catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException or ArgumentException)
         {

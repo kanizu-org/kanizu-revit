@@ -110,6 +110,7 @@ using RevitGeoSuite.SharedUI.Web.Contracts;
 
 [assembly: RpcEvent("document.changed", typeof(DocumentChangedEvent))]
 [assembly: RpcEvent("project.changed", typeof(ProjectChangedEvent))]
+[assembly: RpcEvent("project.statusChanged", typeof(ProjectStatusChangedEvent))]
 [assembly: RpcEvent("navigate", typeof(NavigateEvent))]
 [assembly: RpcEvent("job.progress", typeof(JobProgress))]
 [assembly: RpcEvent("job.completed", typeof(JobCompleted))]

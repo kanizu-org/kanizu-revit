@@ -50,8 +50,8 @@ function clearProject(): void {
 }
 
 /**
- * Keeps the snapshot current: a different document clears it immediately, and any document or revision
- * change reads it again. Returns the unsubscribe function.
+ * Keeps the snapshot current: a different document clears it immediately, and any document, revision or
+ * status change reads it again. Returns the unsubscribe function.
  */
 export function watchProjectSnapshot(): () => void {
   const offDocument = on('document.changed', (evt) => {
@@ -69,8 +69,13 @@ export function watchProjectSnapshot(): () => void {
     }
     void refreshProjectSnapshot()
   })
+  // Something outside the model changed, such as GDB edits from Kanizu: the revision stays, so only read again.
+  const offStatus = on('project.statusChanged', (evt) => {
+    if ((evt?.documentId || null) === (get(projectSnapshot).documentId || null)) void refreshProjectSnapshot()
+  })
   return () => {
     offDocument()
     offProject()
+    offStatus()
   }
 }

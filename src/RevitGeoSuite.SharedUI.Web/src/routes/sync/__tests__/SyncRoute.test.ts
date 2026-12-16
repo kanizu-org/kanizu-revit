@@ -912,7 +912,6 @@ describe('SyncRoute', () => {
       const panel = target.querySelector('[data-testid="review-edits-panel"]')!
       expect(panel.textContent).toContain('GDB ahead')
       expect(panel.textContent).toContain('3 edit(s) wait for review')
-      expect(panel.textContent).toContain('Revit does not report yet whether a newer send waits for the GDB.')
 
       button(target, /^Review GDB edits$/)!.click()
       expect(window.location.hash).toBe('#/gis-standard/drift')

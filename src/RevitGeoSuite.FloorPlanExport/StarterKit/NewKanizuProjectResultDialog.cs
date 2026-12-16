@@ -42,7 +42,7 @@ public sealed class NewKanizuProjectResultDialog : Window
         ResizeMode = ResizeMode.CanResize;
         Background = new SolidColorBrush(Color.FromRgb(0xF8, 0xFA, 0xFC));
 
-        SolidColorBrush brandTeal = new(Color.FromRgb(0x1D, 0x5E, 0x51));
+        SolidColorBrush brandTeal = new(Color.FromRgb(0x14, 0x4A, 0x3F));
         SolidColorBrush dividerBrush = new(Color.FromRgb(0xE2, 0xE8, 0xF0));
         SolidColorBrush primaryText = new(Color.FromRgb(0x0F, 0x17, 0x2A));
         SolidColorBrush secondaryText = new(Color.FromRgb(0x47, 0x55, 0x69));
