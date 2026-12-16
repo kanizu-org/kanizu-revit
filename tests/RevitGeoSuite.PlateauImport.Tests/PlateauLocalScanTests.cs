@@ -1,9 +1,14 @@
 using System;
+using System.Collections;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
 using Newtonsoft.Json.Linq;
 using RevitGeoSuite.Core.Coordinates;
+using RevitGeoSuite.SharedUI.Shell;
+using RevitGeoSuite.SharedUI.Web.Contracts;
 using RevitGeoSuite.Shell.Handlers;
 using Xunit;
 
@@ -125,6 +130,136 @@ public sealed class PlateauLocalScanTests
         {
             Directory.Delete(root, recursive: true);
         }
+    }
+
+    [Fact]
+    public async Task Folder_listing_cancelled_while_tiles_are_listed_ends_as_a_cancellation()
+    {
+        var events = new JobEvents();
+        var jobs = new JobManager(events.Add);
+        bool accepted = false;
+        // The cancel lands once the tile list has been read once, inside the coverage pass of the tile listing.
+        var tileFiles = new ListThatRunsAfterFirstRead(
+            new[]
+            {
+                new PlateauTileFileSummary("533945", 900, new[] { "tran" }),
+                new PlateauTileFileSummary("53394536", 100, new[] { "bldg" }),
+                new PlateauTileFileSummary("53394537", 70, new[] { "bldg" }),
+            },
+            () => accepted = jobs.CancelAll() == 1);
+        var handler = new PlateauScanFolderHandler(jobs, (_, _) => tileFiles);
+
+        await handler.HandleAsync(new JObject { ["path"] = "C:/synthetic" });
+        (string method, object? payload) = await events.Terminal;
+
+        Assert.True(accepted);
+        Assert.Equal("job.failed", method);
+        Assert.True(Assert.IsType<JobFailed>(payload).Cancelled);
+        Assert.DoesNotContain("job.completed", events.Methods);
+    }
+
+    [Fact]
+    public async Task Folder_listing_cancelled_after_its_last_check_still_ends_as_a_cancellation()
+    {
+        var events = new JobEvents();
+        var jobs = new JobManager(events.Add);
+        bool accepted = false;
+        // An empty folder lists no tile, so no per-tile check runs after this cancel: only the commit can refuse it.
+        var handler = new PlateauScanFolderHandler(jobs, (_, _) =>
+        {
+            accepted = jobs.CancelAll() == 1;
+            return Array.Empty<PlateauTileFileSummary>();
+        });
+
+        await handler.HandleAsync(new JObject { ["path"] = "C:/synthetic" });
+        (string method, object? payload) = await events.Terminal;
+
+        Assert.True(accepted);
+        Assert.Equal("job.failed", method);
+        Assert.True(Assert.IsType<JobFailed>(payload).Cancelled);
+        Assert.DoesNotContain("job.completed", events.Methods);
+    }
+
+    [Fact]
+    public async Task Folder_listing_that_is_not_cancelled_completes_with_the_selectable_tiles()
+    {
+        var events = new JobEvents();
+        var jobs = new JobManager(events.Add);
+        var handler = new PlateauScanFolderHandler(jobs, (_, _) => new[]
+        {
+            new PlateauTileFileSummary("533945", 900, new[] { "tran" }),
+            new PlateauTileFileSummary("53394536", 100, new[] { "bldg" }),
+        });
+
+        await handler.HandleAsync(new JObject { ["path"] = "C:/synthetic" });
+        (string method, object? payload) = await events.Terminal;
+
+        Assert.Equal("job.completed", method);
+        JObject result = JObject.FromObject(Assert.IsType<JobCompleted>(payload).Result!);
+        JToken tile = Assert.Single(result["tiles"]!);
+        Assert.Equal("53394536", tile.Value<string>("id"));
+        Assert.Equal(new[] { "bldg", "tran" }, tile["themes"]!.Values<string>());
+    }
+
+    [Fact]
+    public void Selectable_tiles_stop_when_cancelled()
+    {
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+
+        Assert.ThrowsAny<OperationCanceledException>(() => PlateauFolderScanService.SelectableTiles(
+            new[] { new PlateauTileFileSummary("53394536", 100) }, cancellation.Token));
+    }
+
+    /// <summary>Collects job events and resolves on the first terminal one.</summary>
+    private sealed class JobEvents
+    {
+        private readonly TaskCompletionSource<(string, object?)> terminal = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly List<string> methods = new();
+
+        public Task<(string Method, object? Payload)> Terminal => WithTimeout(terminal.Task);
+
+        public IReadOnlyList<string> Methods
+        {
+            get { lock (methods) return methods.ToArray(); }
+        }
+
+        public void Add(string method, object? payload)
+        {
+            lock (methods) methods.Add(method);
+            if (method is "job.completed" or "job.failed") terminal.TrySetResult((method, payload));
+        }
+
+        private static async Task<(string, object?)> WithTimeout(Task<(string, object?)> task)
+        {
+            Assert.Same(task, await Task.WhenAny(task, Task.Delay(TimeSpan.FromSeconds(30))));
+            return await task;
+        }
+    }
+
+    /// <summary>A tile list that runs <c>afterFirstRead</c> once, as soon as it has been enumerated to the end once.</summary>
+    private sealed class ListThatRunsAfterFirstRead : IReadOnlyList<PlateauTileFileSummary>
+    {
+        private readonly IReadOnlyList<PlateauTileFileSummary> items;
+        private Action? afterFirstRead;
+
+        public ListThatRunsAfterFirstRead(IReadOnlyList<PlateauTileFileSummary> items, Action afterFirstRead)
+        {
+            this.items = items;
+            this.afterFirstRead = afterFirstRead;
+        }
+
+        public int Count => items.Count;
+
+        public PlateauTileFileSummary this[int index] => items[index];
+
+        public IEnumerator<PlateauTileFileSummary> GetEnumerator()
+        {
+            foreach (PlateauTileFileSummary item in items) yield return item;
+            Interlocked.Exchange(ref afterFirstRead, null)?.Invoke();
+        }
+
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
     }
 
     private static Action<PlateauScanProgress> CancelWhenParsingStarts(CancellationTokenSource cancellation) => progress =>

@@ -1403,6 +1403,7 @@
     if (!activeDocumentId || !hasProject(snapshot) || snapshot.documentId !== activeDocumentId) return undefined
     return snapshot.crsEpsg != null ? formatCrsLabel(snapshot.crsEpsg, $t) : null
   })
+  const contextCrsMissing = $derived((source === 'local' || source === 'online') && projectCrs === null)
 
   // What the radius found holds only for the grids and the radius it was asked about.
   $effect(() => {
@@ -1572,19 +1573,23 @@
   {#if step === 'preflight'}
     {#if !readinessChecked}
       <Progress label={$t('Problems.Checking', 'Checking the project…')} />
-    {:else if $blocked}
-      <BlockedNotice />
     {:else}
-      {#if (source === 'local' || source === 'online') && projectCrs === null}
-        <!-- Export's pattern: say what is missing and where it is set, before anything is chosen. -->
-        <Banner tone="warning" title={$t('Import.Context.Crs.None.Title', 'No coordinate system')}>
+      {#if contextCrsMissing}
+        <!-- Export's pattern: say what is missing and where it is set, before anything is chosen. A project
+             without a coordinate system is always readiness-blocked, so this banner stands in for the generic
+             blocked notice and the options stay closed until readiness clears. -->
+        <Banner tone={$blocked ? 'danger' : 'warning'} title={$t('Import.Context.Crs.None.Title', 'No coordinate system')}>
           {$t('Import.Context.Crs.None', 'PLATEAU context is placed from the project coordinate system. Set it up in Coordinates first.')}
           {#snippet actions()}
             <Button size="sm" icon="map-pin" onclick={() => (window.location.hash = '/georeference')}>{$t('Import.Context.Crs.Open', 'Open Coordinates')}</Button>
           {/snippet}
         </Banner>
       {/if}
-      {#if source === 'local'}
+      {#if $blocked}
+        {#if !contextCrsMissing}
+          <BlockedNotice />
+        {/if}
+      {:else if source === 'local'}
         <LocalOptions
           {browseFolder}
           {cachedPackages}

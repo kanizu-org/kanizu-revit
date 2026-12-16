@@ -125,9 +125,11 @@ describe('PLATEAU Context preflight', () => {
     await flush()
   }
 
-  async function chooseLocal() {
+  const READY = { status: 'Ready', statusMessage: '', findings: [], exportReadiness: { status: 'ready', statusMessage: '', statusTitle: 'Ready', items: [] } }
+
+  async function chooseLocal(readiness: unknown = READY) {
     await click(all<HTMLButtonElement>('ul button')[0])
-    web.reply(web.next('readiness.getStatus'), { status: 'Ready', statusMessage: '', findings: [], exportReadiness: { status: 'ready', statusMessage: '', statusTitle: 'Ready', items: [] } })
+    web.reply(web.next('readiness.getStatus'), readiness)
     await flush()
   }
 
@@ -299,12 +301,62 @@ describe('PLATEAU Context preflight', () => {
       expect(facts().Coordinates).toBeUndefined()
     })
 
-    it('links to Coordinates before the scan when the project has no coordinate system', async () => {
+    // What readiness.getStatus answers for a project with geo metadata but no CRS: ProjectHealthChecker reports
+    // missing-crs as an error and ExportReadinessChecker always marks a project without a CRS as blocked.
+    const missingCrsReadiness = (findings = [{ code: 'missing-crs', severity: 'error', message: 'CRS reference is missing from GeoProjectInfo.' }]) => ({
+      status: 'Blocking Issues Found',
+      statusMessage: 'Canonical georeference data is incomplete or invalid. Fix the blocking items below before relying on later mesh, import, or export modules.',
+      findings,
+      exportReadiness: {
+        status: 'blocked',
+        statusTitle: 'Blocked',
+        statusMessage: 'Downstream modules are blocked until the missing or invalid canonical geo data is fixed.',
+        items: [{ title: 'Canonical CRS reference', isSatisfied: false, detail: 'Run Georeference Setup and save a CRS reference first.', statusText: 'Needs Attention' }]
+      }
+    })
+
+    it('links to Coordinates while readiness blocks a project with no coordinate system, and keeps the import closed', async () => {
+      await openImport(snapshot(null))
+      await chooseLocal(missingCrsReadiness())
+
+      expect(text()).toContain('No coordinate system')
+      expect(text()).toContain('PLATEAU context is placed from the project coordinate system. Set it up in Coordinates first.')
+      // One banner: the CRS one stands in for the generic blocked notice.
+      expect(hasButton('Go to problem')).toBe(false)
+      // Readiness still gates the import: no folder to scan, nothing sent.
+      expect(target.querySelector('#import-folder-path')).toBeNull()
+      expect(sent('plateau.scanFolder')).toEqual([])
+
+      await click(button('Open Coordinates'))
+      expect(window.location.hash).toBe('#/georeference')
+    })
+
+    it('links to Coordinates when the project has no metadata at all', async () => {
+      await openImport(snapshot(null))
+      await chooseLocal(missingCrsReadiness([{ code: 'missing-info', severity: 'error', message: 'Shared geo metadata is missing. Run Georeference Setup before relying on downstream mesh, import, or export workflows.' }]))
+
+      expect(text()).toContain('No coordinate system')
+      expect(hasButton('Go to problem')).toBe(false)
+      expect(target.querySelector('#import-folder-path')).toBeNull()
+      await click(button('Open Coordinates'))
+      expect(window.location.hash).toBe('#/georeference')
+    })
+
+    it('keeps the generic blocked notice when the project has a coordinate system', async () => {
+      await openImport(snapshot(6677))
+      await chooseLocal(missingCrsReadiness([{ code: 'missing-origin', severity: 'error', message: 'Canonical origin is missing from GeoProjectInfo.' }]))
+
+      expect(hasButton('Go to problem')).toBe(true)
+      expect(text()).not.toContain('No coordinate system')
+      expect(target.querySelector('#import-folder-path')).toBeNull()
+    })
+
+    it('still links to Coordinates beside the options when readiness gates nothing', async () => {
       await openImport(snapshot(null))
       await chooseLocal()
 
       expect(text()).toContain('No coordinate system')
-      expect(text()).toContain('PLATEAU context is placed from the project coordinate system. Set it up in Coordinates first.')
+      expect(target.querySelector('#import-folder-path')).not.toBeNull()
       await click(button('Open Coordinates'))
       expect(window.location.hash).toBe('#/georeference')
     })

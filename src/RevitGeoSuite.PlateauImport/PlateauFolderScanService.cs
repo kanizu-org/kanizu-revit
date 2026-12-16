@@ -340,24 +340,35 @@ public sealed class PlateauFolderScanService
     /// names the themes of its own files and of every coarser file it lies in, because an import of the tile
     /// reads those parents too. A theme here says a file is present, not that it holds features.
     /// </summary>
-    public static IReadOnlyList<PlateauTileFileSummary> SelectableTiles(IReadOnlyList<PlateauTileFileSummary> tileFiles)
+    public static IReadOnlyList<PlateauTileFileSummary> SelectableTiles(
+        IReadOnlyList<PlateauTileFileSummary> tileFiles,
+        CancellationToken cancellationToken = default)
     {
         var leaves = new HashSet<string>(PlateauSchemaHelper.SelectLeafTileIds(tileFiles.Select(tile => tile.TileId)), StringComparer.Ordinal);
-        return tileFiles
-            .Where(tile => leaves.Contains(tile.TileId))
-            .Select(tile =>
+        // The files covering a tile are those whose id is a prefix of its own, itself included. Looking each prefix
+        // up keeps the scan linear in the tile count instead of comparing every tile with every other.
+        ILookup<string, PlateauTileFileSummary> byTileId = tileFiles.ToLookup(tile => tile.TileId, StringComparer.Ordinal);
+        var selectable = new List<PlateauTileFileSummary>(leaves.Count);
+        foreach (PlateauTileFileSummary tile in tileFiles)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!leaves.Contains(tile.TileId))
             {
-                PlateauTileFileSummary[] covering = tileFiles
-                    .Where(other => tile.TileId.StartsWith(other.TileId, StringComparison.Ordinal))
-                    .ToArray();
-                string[] themes = covering
-                    .SelectMany(other => other.Themes)
-                    .Distinct(StringComparer.Ordinal)
-                    .OrderBy(theme => theme, StringComparer.Ordinal)
-                    .ToArray();
-                return new PlateauTileFileSummary(tile.TileId, tile.FileSizeBytes, themes, covering.Any(other => other.HasUnthemedFiles));
-            })
-            .ToList();
+                continue;
+            }
+
+            PlateauTileFileSummary[] covering = Enumerable.Range(1, tile.TileId.Length)
+                .SelectMany(length => byTileId[tile.TileId.Substring(0, length)])
+                .ToArray();
+            string[] themes = covering
+                .SelectMany(other => other.Themes)
+                .Distinct(StringComparer.Ordinal)
+                .OrderBy(theme => theme, StringComparer.Ordinal)
+                .ToArray();
+            selectable.Add(new PlateauTileFileSummary(tile.TileId, tile.FileSizeBytes, themes, covering.Any(other => other.HasUnthemedFiles)));
+        }
+
+        return selectable;
     }
 
     /// <summary>
