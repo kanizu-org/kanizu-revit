@@ -162,6 +162,11 @@ public sealed class KanizuRibbonLayoutTests : IDisposable
         Assert.All(onHome, id => Assert.Contains(Button(id).Availability!.TypeName.Split('.').Last(), new[] { "ShellZeroDocumentCommandAvailability", "ZeroDocumentCommandAvailability", "AlwaysAvailable" }));
         Assert.EndsWith(".ShellZeroDocumentCommandAvailability", Button("KanizuProject").Availability!.TypeName);
         Assert.EndsWith(".ShellZeroDocumentCommandAvailability", Button("KanizuSettings").Availability!.TypeName);
+
+        var project = Button("NewKanizuProject");
+        Assert.Equal("/project/new", Built(project.Command)!.GetField("Route")!.GetRawConstantValue());
+        Assert.Equal(RibbonClass.FloorPlanExportAssembly, project.Availability!.AssemblyName);
+        Assert.Equal("RevitGeoSuite.FloorPlanExport.StarterKit.ZeroDocumentCommandAvailability", project.Availability.TypeName);
     }
 
     [Fact]

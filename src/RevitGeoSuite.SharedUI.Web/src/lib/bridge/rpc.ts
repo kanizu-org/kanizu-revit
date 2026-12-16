@@ -34,6 +34,7 @@ const NO_TIMEOUT_METHODS = new Set<string>([
   // Modal OS file/folder pickers
   'dialog.openFolder',
   'dialog.openFile',
+  'dialog.saveFile',
   'gisParameters.write',
   'gisParameters.read',
   'gisDrift.inspect',

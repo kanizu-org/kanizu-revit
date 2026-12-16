@@ -305,7 +305,7 @@ public sealed class JobManager
                 bool hasPartial = entry.HasPartialOutput;
                 string? inspectPath = hasPartial ? entry.PartialOutputPath : null;
                 RecordSummary(entry, HostJobOutcome.Failed, 0, inspectPath, hasPartial, ex.Message);
-                Send("job.failed", new JobFailed { JobId = jobId, Error = ex.Message });
+                Send("job.failed", new JobFailed { JobId = jobId, Code = (ex as RpcFailureException)?.Code, Error = ex.Message });
             }
             finally
             {

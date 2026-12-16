@@ -28,6 +28,12 @@ internal static class WebShellHandlerRegistry
         bridge.RegisterHandler(new GeoreferenceRevertHandler());
         bridge.RegisterHandler(new GeoreferenceHasUndoSnapshotHandler());
 
+        // New project (also available from Revit Home)
+        bridge.RegisterHandler(new NewProjectGetStateHandler());
+        bridge.RegisterHandler(new NewProjectValidateHandler());
+        bridge.RegisterHandler(new NewProjectGenerateStarterKitHandler(jobs));
+        bridge.RegisterHandler(new NewProjectRunHandler(jobs));
+
         // GIS standard route
         bridge.RegisterHandler(new GisStandardInspectHandler());
         bridge.RegisterHandler(new GisStandardTemplateReadinessHandler());
@@ -56,6 +62,7 @@ internal static class WebShellHandlerRegistry
         // Import route
         bridge.RegisterHandler(new DialogOpenFolderHandler());
         bridge.RegisterHandler(new DialogOpenFileHandler());
+        bridge.RegisterHandler(new DialogSaveFileHandler());
         bridge.RegisterHandler(new PlateauScanFolderHandler(jobs));
         bridge.RegisterHandler(new PlateauImportTilesHandler(jobs));
         bridge.RegisterHandler(new PlateauSelectionContextHandler());

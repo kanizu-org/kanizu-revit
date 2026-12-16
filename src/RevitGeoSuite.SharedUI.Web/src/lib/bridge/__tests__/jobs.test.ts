@@ -64,6 +64,20 @@ describe('startJob', () => {
     await expect(job.result).resolves.toEqual({ tiles: [1, 2] })
   })
 
+  it.each(['start', 'event'])('preserves coded %s refusals as BridgeError', async phase => {
+    const { startJob } = await import('../jobs')
+    const { BridgeError } = await import('../rpc')
+    const job = startJob('newProject.generateStarterKit', { outputDirectory: 'out' })
+    const reply = { kind: 'res', id: postedMessages[0].id, method: postedMessages[0].method }
+    if (phase === 'start') emit({ ...reply, error: { code: 'BUSY', message: 'Busy' } })
+    else {
+      emit({ ...reply, payload: { jobId: 'kit' } })
+      emit({ kind: 'evt', method: 'job.failed', payload: { jobId: 'kit', code: ' BUSY ', error: 'Busy' } })
+    }
+    await expect(job.result).rejects.toBeInstanceOf(BridgeError)
+    await expect(job.result).rejects.toMatchObject({ code: 'BUSY', message: 'Busy' })
+  })
+
   it('rejects when the job fails', async () => {
     const { startJob } = await import('../jobs')
 
@@ -75,7 +89,7 @@ describe('startJob', () => {
 
     emit({ kind: 'evt', method: 'job.failed', payload: { jobId: 'job-2', error: 'boom' } })
 
-    await expect(job.result).rejects.toThrow('boom')
+    await expect(job.result).rejects.toMatchObject({ name: 'Error', message: 'boom' })
   })
 
   it('ignores events for other jobs', async () => {

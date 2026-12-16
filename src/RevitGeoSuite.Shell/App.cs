@@ -27,6 +27,7 @@ public sealed class App : IExternalApplication
 
         // Create the shared ExternalEvent marshaller while we're in a valid Revit API context.
         RevitContext.Initialize();
+        NewKanizuProjectCommand.WebShellRouteOpener = WebShellWorkspace.Open;
         ProjectObserver.Instance.Attach();
         HostJobLifetime.Instance.Attach(application);
 
@@ -57,6 +58,7 @@ public sealed class App : IExternalApplication
         GisStandardNotifier.Instance.Detach(application);
         KanizuRibbon.Instance.Detach(application);
         ProjectObserver.Instance.Detach();
+        NewKanizuProjectCommand.WebShellRouteOpener = null;
         SelfUpdater.Instance.Detach(application);
         WebShellWindowManager.Instance.Shutdown();
         HostJobLifetime.Instance.Shutdown(application);

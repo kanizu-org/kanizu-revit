@@ -72,6 +72,8 @@ export type WebView = ReturnType<typeof installWebView>
 
 /** The methods that change a model or write files. A page that only shows state posts none of them. */
 export const MUTATING = [
+  'newProject.generateStarterKit',
+  'newProject.run',
   'bootstrapSync.run',
   'station.send.run',
   'gisDrift.apply',

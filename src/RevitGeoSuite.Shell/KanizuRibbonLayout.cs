@@ -180,8 +180,8 @@ internal static class KanizuRibbonLayout
                     RibbonIconKind.WebNewProject,
                     new RibbonText("New project", "新規プロジェクト"),
                     new RibbonText(
-                        "Create or initialize a Kanizu station authoring project with a fresh ModelId, unique level_ids, GIS views, and optional Kanizu worksets. Native: works without WebView2.",
-                        "新しい ModelId、固有の level_id、GIS ビュー、任意の Kanizu ワークセットで、Kanizu 駅のオーサリングプロジェクトを作成または初期化します。ネイティブ画面のため WebView2 がなくても使えます。"),
+                        "Open New project in the shared window to create or initialize a Kanizu project. Nothing is created on open. Works natively without WebView2.",
+                        "共有ウィンドウで「新規プロジェクト」を開き、Kanizu プロジェクトを作成または初期化します。開くだけでは何も作成されません。WebView2 がなくてもネイティブ画面で使えます。"),
                     null),
                 new RibbonButtonSpec(
                     "GeoreferenceSetup",
