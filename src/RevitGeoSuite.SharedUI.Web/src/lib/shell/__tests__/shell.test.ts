@@ -41,6 +41,7 @@ import SettingsDialog from '../SettingsDialog.svelte'
 import { parseUiLocalizer } from '$lib/bridge/mock/strings'
 import { i18n } from '$lib/i18n'
 import { focusRequest, readiness } from '../readiness'
+import { NO_PROJECT, projectSnapshot } from '$lib/project/snapshot'
 import { ALL_ENTRIES, NAV, canonicalRoute, entryFor, format } from '../nav'
 import { stepNumber, workflow } from '../workflow'
 
@@ -313,9 +314,10 @@ describe('Status bar and title bar', () => {
   it('names the CRS with its EPSG code in the status bar in both English and Japanese (rgs-14)', () => {
     const tables = parseUiLocalizer(uiLocalizerSource)
     lang.set(tables.english)
+    projectSnapshot.set({ state: 'active', documentId: 'doc-a', revision: 1, crsEpsg: 6677 })
     const target = document.createElement('div')
     document.body.appendChild(target)
-    instance = mount(StatusBar, { target, props: { crs: 'EPSG:6677' } })
+    instance = mount(StatusBar, { target, props: {} })
     flushSync()
     expect(target.textContent).toContain('JGD2011 / Japan Plane Rectangular CS IX (EPSG:6677)')
 
@@ -324,9 +326,27 @@ describe('Status bar and title bar', () => {
     lang.set(tables.japanese)
     const targetJa = document.createElement('div')
     document.body.appendChild(targetJa)
-    instance = mount(StatusBar, { target: targetJa, props: { crs: 'EPSG:6677' } })
+    instance = mount(StatusBar, { target: targetJa, props: {} })
     flushSync()
     expect(targetJa.textContent).toContain('JGD2011 平面直角座標系 第IX系（EPSG:6677）')
+    projectSnapshot.set(NO_PROJECT)
+  })
+
+  it('opens where each project segment is put right, and marks review and blocked with an icon as well as colour', () => {
+    projectSnapshot.set({ state: 'active', documentId: 'doc-a', revision: 1, crsEpsg: null, templateStatus: 'current', syncState: 'gdbAhead' })
+    const bar = render(StatusBar)
+    const segment = (id: string) => bar.querySelector(`[data-segment="${id}"]`) as HTMLButtonElement
+    expect([...bar.querySelectorAll('[data-segment]')].map((e) => e.getAttribute('data-segment'))).toEqual(['station', 'coordinates', 'template', 'sync'])
+    expect(segment('coordinates').dataset.tone).toBe('blocked')
+    expect(segment('coordinates').className).toContain('text-destructive-text')
+    expect(segment('coordinates').querySelector('svg')).not.toBeNull()
+    segment('sync').click()
+    expect(window.location.hash).toBe('#/sync/review')
+    segment('coordinates').click()
+    expect(window.location.hash).toBe('#/georeference')
+    projectSnapshot.set(NO_PROJECT)
+    flushSync()
+    expect(bar.querySelector('[data-segment]')).toBeNull()
   })
 
   it('supports an x icon or none on ContinueBar Cancel instead of forcing a back arrow (rgs-17)', () => {

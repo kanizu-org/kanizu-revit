@@ -1530,6 +1530,7 @@ export interface ProjectSnapshotResponse {
   revision: number
   state: string
   station?: ProjectStation | null
+  syncState?: string | null
   templateStatus?: string | null
   title?: string | null
   verticalDatumEpsg?: number | null
@@ -1538,6 +1539,10 @@ export interface ProjectSnapshotResponse {
 export interface ProjectStation {
   id: string
   name?: string | null
+}
+
+export interface ProjectStatusChangedEvent {
+  documentId?: string | null
 }
 
 export interface ReadinessExportItem {
@@ -2196,5 +2201,6 @@ export interface RpcEvents {
   'job.progress': JobProgress
   'navigate': NavigateEvent
   'project.changed': ProjectChangedEvent
+  'project.statusChanged': ProjectStatusChangedEvent
 }
 

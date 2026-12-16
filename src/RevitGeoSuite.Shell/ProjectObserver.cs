@@ -7,7 +7,9 @@ using Autodesk.Revit.UI;
 using RevitGeoSuite.Core.ProjectMetadata;
 using RevitGeoSuite.Core.Storage;
 using RevitGeoSuite.FloorPlanExport.Core.Bootstrap;
+using RevitGeoSuite.FloorPlanExport.Core.GisTools;
 using RevitGeoSuite.FloorPlanExport.Export;
+using RevitGeoSuite.FloorPlanExport.GisTools;
 using RevitGeoSuite.RevitInterop;
 using RevitGeoSuite.RevitInterop.GeoPlacement;
 using RevitGeoSuite.RevitInterop.Storage;
@@ -188,6 +190,7 @@ internal sealed class ProjectObserver
             CrsEpsg = Positive(info?.ProjectCrs?.EpsgCode),
             VerticalDatumEpsg = Positive(info?.VerticalDatumEpsg),
             TemplateStatus = template,
+            SyncState = Try(() => RoundTripOf(document) is RoundTripState state ? CamelCase(state.ToString()) : null, "round trip"),
             LastOutcome = ProjectOutcome.WithLatestJob(
                 ProjectOutcome.WithLastSync(outcome, sync?.LastSyncedAtUtc),
                 HostJobLifetime.Instance.TryGetLatestSummaryPayload(documentId)),
@@ -195,6 +198,16 @@ internal sealed class ProjectObserver
             HeightDatumFrame = height.Frame,
             HeightDatumStale = height.Stale,
         };
+    }
+
+    /// <summary>
+    /// The station's round-trip state, read from its folder as the ribbon's Check button reads it, so the two
+    /// never disagree. Null without a station folder or before the first export.
+    /// </summary>
+    internal static RoundTripState? RoundTripOf(Document document)
+    {
+        string station = GisDriftSource.Locate(document).StationFolder;
+        return station.Length == 0 ? null : RoundTrip.Station(RoundTrip.Models(station));
     }
 
     internal static string NowUtc() => DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);

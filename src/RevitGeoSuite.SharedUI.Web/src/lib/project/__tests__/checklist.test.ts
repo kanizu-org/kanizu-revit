@@ -30,6 +30,15 @@ describe('project checklist', () => {
     expect(nextStep(steps)).toBeNull()
   })
 
+  it('names the round-trip state Revit reports when no GDB edit waits', () => {
+    const hints: Record<string, string> = { 'RoundTrip.RevitAhead.Hint': 'A new export waits for the GDB.' }
+    const withHints = (key: string, fallback?: string) => hints[key] ?? fallback ?? ''
+    const note = (syncState: string | null) => buildChecklist(project({ ...TP, syncState }), [], { count: 0, path: '' }, withHints)[4].note
+    expect(note('revitAhead')).toBe('Revit ahead: A new export waits for the GDB.')
+    expect(note('inSync')).toBe('In sync')
+    expect(note(null)).toContain('holds no export of this model yet')
+  })
+
   it('sends a georeference error to the place it is fixed', () => {
     const problems: Problem[] = [
       { code: 'stale-mesh', severity: 'warning', message: 'warn', target: { route: '/georeference', step: 'review' } },

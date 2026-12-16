@@ -103,6 +103,13 @@ public sealed class ProjectSnapshotResponse
     /// <summary>GIS standard state: <c>notSetUp</c>, <c>current</c>, <c>updateAvailable</c> and so on.</summary>
     public string? TemplateStatus { get; set; }
 
+    /// <summary>
+    /// Where the station stands in the round trip, the word the ribbon shows: <c>inSync</c>, <c>revitAhead</c>,
+    /// <c>gdbAhead</c>, <c>bothChanged</c> or <c>blocked</c>. Null when the model has no station folder or the
+    /// station holds no Revit export yet.
+    /// </summary>
+    public string? SyncState { get; set; }
+
     public ProjectOutcome? LastOutcome { get; set; }
 
     /// <summary>
@@ -134,6 +141,17 @@ public sealed class ProjectConfirmHeightDatumRequest
 
     /// <summary><c>TP</c> or <c>notTp</c>.</summary>
     public string Answer { get; set; } = string.Empty;
+}
+
+/// <summary>
+/// Emitted when something outside the model changed what the snapshot reports, such as Kanizu writing GDB
+/// edits or a new export in the station folder. The revision does not move, so reviews stay valid; the shell
+/// only reads the snapshot again.
+/// </summary>
+[TsExport]
+public sealed class ProjectStatusChangedEvent
+{
+    public string? DocumentId { get; set; }
 }
 
 /// <summary>

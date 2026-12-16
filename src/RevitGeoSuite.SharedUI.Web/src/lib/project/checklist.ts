@@ -178,6 +178,23 @@ function standard(snapshot: ProjectSnapshot, t: Translate): ChecklistStep {
   }
 }
 
+const ROUND_TRIP: Record<string, [string, string]> = {
+  inSync: ['RoundTrip.InSync', 'In sync'],
+  revitAhead: ['RoundTrip.RevitAhead', 'Revit ahead'],
+  gdbAhead: ['RoundTrip.GdbAhead', 'GDB ahead'],
+  bothChanged: ['RoundTrip.BothChanged', 'Both changed'],
+  blocked: ['RoundTrip.Blocked', 'Blocked']
+}
+
+/** The station's round-trip word and what it means, as the ribbon and the status bar show it. */
+function roundTripNote(state: string | null | undefined, t: Translate): string {
+  const known = state ? ROUND_TRIP[state] : undefined
+  if (!known) return t('StatusBar.Sync.NotSent.Hint', 'The station folder holds no export of this model yet. Open Kanizu Sync to send one.')
+  const [key, word] = known
+  const hint = t(`${key}.Hint`, '')
+  return hint ? `${t(key, word)}: ${hint}` : t(key, word)
+}
+
 function sync(snapshot: ProjectSnapshot, waiting: WaitingEdits | undefined, t: Translate): ChecklistStep {
   const title = t('Project.Step.Sync', 'Round trip with Kanizu')
   const open = { label: t('Project.Open.Sync', 'Open Kanizu Sync'), route: '/sync' }
@@ -208,7 +225,7 @@ function sync(snapshot: ProjectSnapshot, waiting: WaitingEdits | undefined, t: T
     state: snapshot.station ? 'done' : 'unknown',
     title,
     detail: t('Project.Step.Sync.None', 'No GDB edits wait for this model.'),
-    note: t('Project.Step.Sync.Limit', 'Revit does not report yet whether a newer send waits for the GDB.'),
+    note: roundTripNote(snapshot.syncState, t),
     action: open
   }
 }

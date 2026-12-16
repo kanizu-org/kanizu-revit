@@ -86,7 +86,7 @@ public sealed class NewKanizuProjectDialog : Window
         Background = new SolidColorBrush(Color.FromRgb(0xF8, 0xFA, 0xFC));
 
         SolidColorBrush dividerBrush = new(Color.FromRgb(0xE2, 0xE8, 0xF0));
-        SolidColorBrush accentBrush = new(Color.FromRgb(0x1D, 0x5E, 0x51));
+        SolidColorBrush accentBrush = new(Color.FromRgb(0x14, 0x4A, 0x3F));
 
         // 3-row shell: pinned header (Auto) + scrollable form body (*) + pinned footer (Auto).
         // Keeping the action buttons in an Auto bottom row guarantees they are never clipped off-screen.

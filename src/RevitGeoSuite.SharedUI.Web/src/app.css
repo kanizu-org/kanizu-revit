@@ -98,7 +98,15 @@
   --map-control-bg: hsl(var(--popover));
   --map-control-border: hsl(var(--border));
   --map-control-text: hsl(var(--popover-foreground));
-  --map-accent: hsl(var(--primary));
+  --map-accent: var(--canvas-accent);
+
+  /* Kanizu tokens.css --canvas-accent: Modern Blue marks what the pointer selects on a map or canvas;
+     pine (--primary) stays on the chrome. lib/ui/mapTokens.ts gives Leaflet the same two values. */
+  --canvas-accent: #0b7ad1;
+}
+
+.dark {
+  --canvas-accent: #38a8ff;
 }
 
 body {

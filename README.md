@@ -44,7 +44,7 @@ The suite is especially focused on Japanese coordinate reference systems and [PL
 | ![Georeference: the current setup, with the problems pill and the status line](docs/screenshots/georeference.png) | ![Problems: every readiness finding in one list, with Next problem](docs/screenshots/problems.png) |
 | ![Import in Japanese while the project is not georeferenced yet](docs/screenshots/import-blocked-ja.png) | ![GeoPackage export preview in dark mode](docs/screenshots/floorplan-preview-dark.png) |
 
-One status language runs through every screen. The pill at the top right counts the problems and lists them, and Next problem opens the step that fixes each one. The status bar names the first problem, and the sidebar marks show where each one is fixed.
+One status language runs through every screen. The pill at the top right counts the problems and lists them, and Next problem opens the step that fixes each one. The status bar shows the project's station, coordinates and T.P., GIS standard and round-trip state, each opening the page that fixes it, and names the first georeference problem. The sidebar marks show where each problem is fixed.
 
 ---
 

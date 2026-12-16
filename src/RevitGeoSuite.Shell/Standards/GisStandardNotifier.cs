@@ -206,10 +206,16 @@ internal sealed class GisStandardNotifier
         if (DateTime.UtcNow >= _nextDriftPoll)
         {
             _nextDriftPoll = DateTime.UtcNow + DriftPollInterval;
-            if (_modelChanged || DriftFileChanged() || VersionFoldersChanged(active))
+            bool modelChanged = _modelChanged;
+            if (modelChanged || DriftFileChanged() || VersionFoldersChanged(active))
             {
                 _modelChanged = false;
                 Refresh(active, force: true);
+                if (!modelChanged)
+                {
+                    // Kanizu wrote GDB edits or a new export landed: the model's revision did not move.
+                    WebShellWindowManager.Instance.NotifyProjectStatusChanged(ProjectObserver.IdentityOf(active));
+                }
             }
         }
     }
@@ -256,7 +262,7 @@ internal sealed class GisStandardNotifier
             _driftPath = path.Length > 0 ? path : expected;
             _driftWritten = WrittenAt(_driftPath);
             _versionStamp = station.Length == 0 ? string.Empty : RoundTrip.VersionStamp(station);
-            RoundTripState? roundTrip = station.Length == 0 ? null : RoundTrip.Station(RoundTrip.Models(station));
+            RoundTripState? roundTrip = ProjectObserver.RoundTripOf(document);
             string? stateWord = roundTrip is RoundTripState state ? UiLocalizer.Instance.Get(StateKey(state)) : null;
             string? roundTripHint = roundTrip is RoundTripState shown ? UiLocalizer.Instance.Get(StateKey(shown) + ".Hint") : null;
             UiLanguage language = UiLocalizer.Instance.CurrentLanguage;
