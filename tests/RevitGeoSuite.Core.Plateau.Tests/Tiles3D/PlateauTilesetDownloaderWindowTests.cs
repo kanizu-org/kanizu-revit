@@ -1282,7 +1282,7 @@ public sealed class PlateauTilesetDownloaderWindowTests
             }
         }
 
-        public DracoDecodedMesh Decode(ReadOnlySpan<byte> dracoBuffer, DracoMeshAttributes attributes)
+        public DracoDecodedMesh Decode(ReadOnlySpan<byte> dracoBuffer, DracoMeshAttributes attributes, int maxVertexCount, int maxTriangleCount)
         {
             if (Interlocked.Increment(ref activeCalls) > 1)
             {

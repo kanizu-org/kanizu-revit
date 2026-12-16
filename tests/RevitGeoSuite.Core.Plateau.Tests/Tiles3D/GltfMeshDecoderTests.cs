@@ -333,31 +333,71 @@ public sealed class GltfMeshDecoderTests
     }
 
     [Fact]
-    public void Decode_rejects_a_tile_with_more_primitives_than_the_budget()
+    public void Decode_rejects_primitives_over_the_budget_while_reading_the_json()
     {
-        byte[] bin = new byte[36 + 4];
-        bin[37] = 1;
-        bin[38] = 2;
-        string primitive = "{\"attributes\":{\"POSITION\":0},\"indices\":1}";
-        string primitives = string.Join(",", Enumerable.Repeat(primitive, Tiles3DLimits.MaxPrimitivesPerTile + 1));
+        // The cap counts across meshes. The JSON after the first primitive over the cap is
+        // truncated, so the tile only fails with the primitive error if the cap is checked
+        // while the array is read, before the document is fully deserialized.
+        string first = string.Join(",", Enumerable.Repeat("{}", Tiles3DLimits.MaxPrimitivesPerTile - 1));
         string json = "{" +
             "\"asset\":{\"version\":\"2.0\"}," +
-            "\"bufferViews\":[" +
-                "{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36}," +
-                "{\"buffer\":0,\"byteOffset\":36,\"byteLength\":3}" +
-            "]," +
-            "\"accessors\":[" +
-                "{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"}," +
-                "{\"bufferView\":1,\"componentType\":5121,\"count\":3,\"type\":\"SCALAR\"}" +
-            "]," +
-            "\"meshes\":[{\"primitives\":[" + primitives + "]}]" +
-        "}";
+            "\"meshes\":[" +
+                "{\"primitives\":[" + first + "]}," +
+                "{\"primitives\":[{},{},{\"attributes\":";
 
-        byte[] b3dm = BuildB3dm("{\"BATCH_LENGTH\":1}", string.Empty, BuildGlb(json, bin));
+        byte[] b3dm = BuildB3dm("{\"BATCH_LENGTH\":1}", string.Empty, BuildGlb(json, new byte[4]));
         GltfMeshDecoder decoder = new GltfMeshDecoder(new MissingDracoMeshDecoder());
 
         InvalidOperationException error = Assert.Throws<InvalidOperationException>(() => decoder.Decode(B3dmParser.Parse(b3dm)));
-        Assert.Contains("primitives", error.Message);
+        Assert.Contains($"more than {Tiles3DLimits.MaxPrimitivesPerTile} primitives", error.Message);
+    }
+
+    [Fact]
+    public void Decode_passes_the_remaining_tile_budget_to_each_Draco_primitive()
+    {
+        string draco = "{\"attributes\":{},\"extensions\":{\"KHR_draco_mesh_compression\":{\"bufferView\":0,\"attributes\":{\"POSITION\":0}}}}";
+        string json = "{" +
+            "\"asset\":{\"version\":\"2.0\"}," +
+            "\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":4}]," +
+            "\"meshes\":[{\"primitives\":[" + draco + "]},{\"primitives\":[" + draco + "," + draco + "]}]" +
+        "}";
+        byte[] b3dm = BuildB3dm("{\"BATCH_LENGTH\":1}", string.Empty, BuildGlb(json, new byte[] { 0, 1, 2, 3 }));
+        FakeDracoDecoder fake = new FakeDracoDecoder();
+
+        new GltfMeshDecoder(fake).Decode(B3dmParser.Parse(b3dm));
+
+        Assert.Equal(
+            new[]
+            {
+                (Tiles3DLimits.MaxVerticesPerTile, Tiles3DLimits.MaxTrianglesPerTile),
+                (Tiles3DLimits.MaxVerticesPerTile - 3, Tiles3DLimits.MaxTrianglesPerTile - 1),
+                (Tiles3DLimits.MaxVerticesPerTile - 6, Tiles3DLimits.MaxTrianglesPerTile - 2),
+            },
+            fake.Budgets);
+    }
+
+    [Fact]
+    public void Decode_rejects_sequential_indices_that_do_not_fit_the_remaining_triangle_budget()
+    {
+        // A Draco primitive uses all but one triangle; the next, non-indexed primitive has six
+        // vertices and so needs two triangles of sequential indices.
+        string json = "{" +
+            "\"asset\":{\"version\":\"2.0\"}," +
+            "\"bufferViews\":[" +
+                "{\"buffer\":0,\"byteOffset\":0,\"byteLength\":4}," +
+                "{\"buffer\":0,\"byteOffset\":4,\"byteLength\":72}" +
+            "]," +
+            "\"accessors\":[{\"bufferView\":1,\"componentType\":5126,\"count\":6,\"type\":\"VEC3\"}]," +
+            "\"meshes\":[{\"primitives\":[" +
+                "{\"attributes\":{},\"extensions\":{\"KHR_draco_mesh_compression\":{\"bufferView\":0,\"attributes\":{\"POSITION\":0}}}}," +
+                "{\"attributes\":{\"POSITION\":0}}" +
+            "]}]" +
+        "}";
+        byte[] b3dm = BuildB3dm("{\"BATCH_LENGTH\":1}", string.Empty, BuildGlb(json, new byte[4 + 72]));
+        GltfMeshDecoder decoder = new GltfMeshDecoder(new FakeDracoDecoder((Tiles3DLimits.MaxTrianglesPerTile - 1) * 3, vertexCount: 0));
+
+        InvalidOperationException error = Assert.Throws<InvalidOperationException>(() => decoder.Decode(B3dmParser.Parse(b3dm)));
+        Assert.Contains("triangles", error.Message);
     }
 
     [Fact]
@@ -403,22 +443,27 @@ public sealed class GltfMeshDecoderTests
         Assert.Contains("triangles", error.Message);
     }
 
+    // Returns a fixed mesh and records the budget each call was given.
     private sealed class FakeDracoDecoder : IDracoMeshDecoder
     {
         private readonly int indexCount;
+        private readonly int vertexCount;
 
-        public FakeDracoDecoder(int indexCount = 3)
+        public FakeDracoDecoder(int indexCount = 3, int vertexCount = 3)
         {
             this.indexCount = indexCount;
+            this.vertexCount = vertexCount;
         }
 
-        public bool DecodeWasCalled { get; private set; }
+        public bool DecodeWasCalled => Budgets.Count > 0;
 
-        public DracoDecodedMesh Decode(ReadOnlySpan<byte> dracoBuffer, DracoMeshAttributes attributes)
+        public List<(int MaxVertices, int MaxTriangles)> Budgets { get; } = new List<(int MaxVertices, int MaxTriangles)>();
+
+        public DracoDecodedMesh Decode(ReadOnlySpan<byte> dracoBuffer, DracoMeshAttributes attributes, int maxVertexCount, int maxTriangleCount)
         {
-            DecodeWasCalled = true;
-            float[] positions = { 0, 0, 0, 1, 0, 0, 1, 1, 0 };
-            uint[] batchIds = { 0, 0, 0 };
+            Budgets.Add((maxVertexCount, maxTriangleCount));
+            float[] positions = new float[vertexCount * 3];
+            uint[] batchIds = new uint[vertexCount];
             uint[] indices = new uint[indexCount];
             for (int i = 0; i < indices.Length; i++) indices[i] = (uint)(i % 3);
             return new DracoDecodedMesh(positions, batchIds, indices);

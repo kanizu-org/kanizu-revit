@@ -23,7 +23,11 @@ public sealed class GltfMeshDecoder
         if (b3dm is null) throw new ArgumentNullException(nameof(b3dm));
 
         GlbContents glb = GlbReader.Read(b3dm.GltfBytes);
-        GltfDocument doc = JsonConvert.DeserializeObject<GltfDocument>(glb.Json)
+        JsonSerializerSettings settings = new JsonSerializerSettings
+        {
+            Converters = { new BoundedPrimitiveListConverter() },
+        };
+        GltfDocument doc = JsonConvert.DeserializeObject<GltfDocument>(glb.Json, settings)
             ?? throw new InvalidOperationException("glTF JSON was empty.");
 
         // Both CESIUM_RTC.center and b3dm RTC_CENTER are translations in the Z-up 3D
@@ -44,7 +48,6 @@ public sealed class GltfMeshDecoder
             if (mesh.Primitives is null) continue;
             foreach (GltfPrimitive primitive in mesh.Primitives)
             {
-                budget.TakePrimitive();
                 DecodedPrimitive decoded = DecodePrimitive(primitive, doc, glb.Binary, budget);
                 if (decoded.VertexCount == 0 || decoded.Indices.Length == 0) continue;
                 AppendTrianglesByBatch(decoded, worldRtc, byBatch);
@@ -105,7 +108,8 @@ public sealed class GltfMeshDecoder
 
         ArraySegment<byte> dracoBytes = SliceBufferView(doc, bin, bufferViewIndex);
         DracoMeshAttributes dracoAttributes = new DracoMeshAttributes(positionId, batchIdAttrId, normalAttrId);
-        DracoDecodedMesh decoded = dracoDecoder.Decode(dracoBytes.AsSpan(), dracoAttributes);
+        DracoDecodedMesh decoded = dracoDecoder.Decode(
+            dracoBytes.AsSpan(), dracoAttributes, budget.RemainingVertices, budget.RemainingTriangles);
         budget.TakeVertices(decoded.VertexCount);
         budget.TakeIndices(decoded.Indices.Length);
 
@@ -130,12 +134,13 @@ public sealed class GltfMeshDecoder
         if (primitive.Indices.HasValue)
         {
             indices = ReadScalarUInt32Accessor(doc, bin, primitive.Indices.Value, allowFloat: false, maxCount: budget.RemainingIndices);
+            budget.TakeIndices(indices.Length);
         }
         else
         {
+            budget.TakeIndices(vertexCount);
             indices = BuildSequentialIndices(vertexCount);
         }
-        budget.TakeIndices(indices.Length);
         return new DecodedPrimitive(positions, batchIds, indices, vertexCount, indices.Length);
     }
 
@@ -343,26 +348,55 @@ public sealed class GltfMeshDecoder
         return new Vector3d(px + worldRtc.X, -pz + worldRtc.Y, py + worldRtc.Z);
     }
 
-    // Running totals for one tile. Each Take* call rejects the tile before the next array is allocated.
+    // Counts primitives across every mesh while the JSON is read, so an oversized
+    // primitives array is rejected before the rest of it is materialised. One instance per document.
+    private sealed class BoundedPrimitiveListConverter : JsonConverter<List<GltfPrimitive>>
+    {
+        private int primitives;
+
+        public override bool CanWrite => false;
+
+        public override List<GltfPrimitive>? ReadJson(JsonReader reader, Type objectType, List<GltfPrimitive>? existingValue, bool hasExistingValue, JsonSerializer serializer)
+        {
+            if (reader.TokenType == JsonToken.Null) return null;
+            if (reader.TokenType != JsonToken.StartArray)
+            {
+                throw new InvalidOperationException("glTF mesh primitives must be an array.");
+            }
+
+            List<GltfPrimitive> result = new List<GltfPrimitive>();
+            while (true)
+            {
+                if (!reader.Read()) throw new InvalidOperationException("glTF mesh primitives array is truncated.");
+                if (reader.TokenType == JsonToken.EndArray) return result;
+                if (++primitives > Tiles3DLimits.MaxPrimitivesPerTile)
+                {
+                    throw new InvalidOperationException($"glTF tile has more than {Tiles3DLimits.MaxPrimitivesPerTile} primitives.");
+                }
+
+                result.Add(serializer.Deserialize<GltfPrimitive>(reader)
+                    ?? throw new InvalidOperationException("glTF mesh primitive cannot be null."));
+            }
+        }
+
+        public override void WriteJson(JsonWriter writer, List<GltfPrimitive>? value, JsonSerializer serializer) =>
+            throw new NotSupportedException();
+    }
+
+    // Running totals for one tile. Each Take* call rejects the tile before the next array is allocated,
+    // and the Remaining* values bound the arrays a decoder may allocate.
     private sealed class TileBudget
     {
         private const int MaxIndices = Tiles3DLimits.MaxTrianglesPerTile * 3;
 
-        private int primitives;
         private int vertices;
         private int indices;
 
+        public int RemainingVertices => Tiles3DLimits.MaxVerticesPerTile - vertices;
+
         public int RemainingIndices => MaxIndices - indices;
 
-        public void TakePrimitive()
-        {
-            if (primitives >= Tiles3DLimits.MaxPrimitivesPerTile)
-            {
-                throw new InvalidOperationException($"glTF tile has more than {Tiles3DLimits.MaxPrimitivesPerTile} primitives.");
-            }
-
-            primitives++;
-        }
+        public int RemainingTriangles => RemainingIndices / 3;
 
         public void TakeVertices(int count)
         {
