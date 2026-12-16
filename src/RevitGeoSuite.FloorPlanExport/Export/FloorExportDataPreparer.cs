@@ -42,6 +42,7 @@ public sealed class FloorExportDataPreparer
     private readonly ZoneCatalog _zoneCatalog;
     private readonly ViewExportContextProvider _contextProvider;
     private StairDrawingSettings _stairDrawingSettings = StairDrawingSettings.Default;
+    private FloorPartNumbering _floorParts = FloorPartHistory.None.StartExport();
     private StairProjectionProfile _stairProjectionProfile = StairProjectionProfile.ReferenceGdb;
 
     public FloorExportDataPreparer(
@@ -183,6 +184,7 @@ public sealed class FloorExportDataPreparer
             simplifyEscalatorUnits: options?.SimplifyEscalatorUnits == true);
         DetailExtractor detailExtractor = new(_document, geometryRepairOptions, hostSourceDescriptor, activeSchemaProfile);
         _stairDrawingSettings = options?.StairDrawingSettings ?? StairDrawingSettings.Default;
+        _floorParts = (options?.FloorPartHistory ?? FloorPartHistory.None).StartExport();
         _stairProjectionProfile = options?.StairProjectionProfile ?? StairProjectionProfile.ReferenceGdb;
         bool emitStairMouthOpenings = options?.EmitStairMouthOpenings ?? true;
         bool subtractEscalatorOpenSoffit = options?.SubtractEscalatorOpenSoffit == true;
@@ -197,6 +199,7 @@ public sealed class FloorExportDataPreparer
         Dictionary<string, VerticalHandoverEscalatorInput> handoverEscalatorsByKey = new(StringComparer.Ordinal);
         IReadOnlyList<Level> referenceLevels = allLevels.Count > 0 ? allLevels : contexts.Select(x => x.Level).ToList();
         unitExtractor.StairDrawingSettings = _stairDrawingSettings;
+        unitExtractor.FloorParts = _floorParts;
         unitExtractor.StairProjectionProfile = _stairProjectionProfile;
         unitExtractor.SubtractEscalatorOpenSoffit = subtractEscalatorOpenSoffit;
         unitExtractor.EscalatorProfiles = escalatorProfiles;
@@ -218,6 +221,7 @@ public sealed class FloorExportDataPreparer
         void PrepareSingleView(ViewExportContext context, CancellationToken viewCancellationToken)
         {
             viewCancellationToken.ThrowIfCancellationRequested();
+            _floorParts.BeginView();
             unitExtractor.SetGeometryViewContext(context.GeometryView, context.GetOrCreateVerticalFallbackGeometryView);
             detailExtractor.SetGeometryViewContext(context.GeometryView, context.GetOrCreateVerticalFallbackGeometryView);
             List<string> viewWarnings = new();
@@ -279,6 +283,7 @@ public sealed class FloorExportDataPreparer
                         StairProjectionProfile = _stairProjectionProfile,
                         SubtractEscalatorOpenSoffit = subtractEscalatorOpenSoffit,
                         EscalatorProfiles = escalatorProfiles,
+                        FloorParts = _floorParts,
                     };
                     linkedExtractor.SetGeometryViewContext(context.GeometryView, context.GetOrCreateVerticalFallbackGeometryView);
                     linkedExtractorsByLinkId[linkedSource.LinkInstance.Id.Value] = linkedExtractor;

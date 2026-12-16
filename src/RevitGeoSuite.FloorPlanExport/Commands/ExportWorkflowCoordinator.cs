@@ -169,7 +169,8 @@ public sealed class ExportWorkflowCoordinator
             rules,
             requireCompleteLinkCoverage,
             requirePersistedLevelIds: requirePersistedLevelIds,
-            cancellationToken: cancellationToken);
+            cancellationToken: cancellationToken,
+            floorPartHistory: request.FloorPartHistory);
         session.OutputFormat = request.OutputFormat;
         session.OutputNamePrefix = request.OutputNamePrefix;
         session.StageVerticalCirculationForPackage = request.StageVerticalCirculationForPackage;

@@ -78,12 +78,15 @@ internal static class CesiumExportSupport
     /// Runs the floor plan export of profile <paramref name="profileName"/> into
     /// <paramref name="gisDirectory"/> as one GeoPackage per building, for a station package.
     /// <paramref name="baselineName"/> keeps this caller's change baseline apart from the others'.
+    /// Each floor drawn in several pieces keeps the part numbers the model's newest version in
+    /// <paramref name="stationFolder"/> gave its pieces.
     /// </summary>
     public static GisStepResult RunGisExport(
         Document document,
         string profileName,
         string gisDirectory,
         string baselineName,
+        string? stationFolder,
         List<string> warnings,
         CancellationToken cancellationToken)
     {
@@ -95,6 +98,8 @@ internal static class CesiumExportSupport
         // The links as the export resolves them, read before it runs: it records its links in
         // gis-model.json. Its own warning for a listed link that is gone is enough.
         LinkExportOptions links = GisModelSettings.ApplyRecordedLinks(document, settings.LinkExportOptions, new List<string>());
+        string? modelId = new GeoProjectInfoStorage().Load(new RevitDocumentHandle(document))?.ModelId;
+        FloorPartHistory floorParts = FloorPartHistory.ReadLatest(stationFolder, modelId, warnings);
         var exporter = new FloorPlanHeadlessExporter(document, uiDocument: null);
         FloorGeoPackageExportResult result = exporter.Export(
             profile,
@@ -106,7 +111,8 @@ internal static class CesiumExportSupport
             cancellationToken: cancellationToken,
             baselineKeyOverride: $"{projectKey}__{profile.Name}__{baselineName}",
             persistBaseline: false,
-            stageVerticalCirculationForPackage: true);
+            stageVerticalCirculationForPackage: true,
+            floorPartHistory: floorParts);
         warnings.AddRange(result.Warnings);
 
         return new GisStepResult
@@ -600,7 +606,13 @@ public sealed class CesiumExportRunHandler : IRpcHandler
         }
 
         return CesiumExportSupport.RunGisExport(
-            document, request.FloorPlanProfileName, layout.GisDirectory, "cesium", warnings, cancellationToken);
+            document,
+            request.FloorPlanProfileName,
+            layout.GisDirectory,
+            "cesium",
+            request.KeepVersions ? request.OutputFolder : null,
+            warnings,
+            cancellationToken);
     }
 }
 

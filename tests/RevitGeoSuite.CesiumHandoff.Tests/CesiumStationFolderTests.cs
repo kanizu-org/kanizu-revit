@@ -227,14 +227,17 @@ public sealed class CesiumStationFolderTests : IDisposable
     {
         DateTime start = new(2026, 11, 15, 1, 0, 0, DateTimeKind.Utc);
         Assert.Null(CesiumStationFolder.LatestSource(_station, "model-a"));
-        PublishGis("model-a", start.AddHours(2), documentKey: "path:B");
+        Assert.Null(CesiumStationFolder.LatestVersion(_station, "model-a"));
+        CesiumPackageLayout newest = PublishGis("model-a", start.AddHours(2), documentKey: "path:B");
         PublishGis("model-a", start, documentKey: "path:A");
         PublishGis("model-b", start.AddHours(3), documentKey: "path:C");
 
         CesiumPackageSource? latest = CesiumStationFolder.LatestSource(_station, "model-a");
         Assert.NotNull(latest);
         Assert.Equal(("model-a", "path:B"), (latest!.ModelId, latest.DocumentKey));
+        Assert.Equal(newest.RootDirectory, CesiumStationFolder.LatestVersion(_station, "model-a"));
         Assert.Null(CesiumStationFolder.LatestSource(_station, "model-c"));
+        Assert.Null(CesiumStationFolder.LatestVersion(_station, "model-c"));
     }
 
     [Fact]

@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using RevitGeoSuite.FloorPlanExport.Core.Geometry;
+using RevitGeoSuite.FloorPlanExport.Core.GisTools;
 using RevitGeoSuite.FloorPlanExport.Core.Models;
 using RevitGeoSuite.FloorPlanExport.Core.Schema;
 using RevitGeoSuite.FloorPlanExport.Core.Validation;
@@ -41,6 +42,12 @@ public sealed class FloorExportPreparationOptions
 
     /// <summary>The stair drawing rule's numbers, from the model's <c>gis-model.json</c>. Null uses the standard's.</summary>
     public StairDrawingSettings? StairDrawingSettings { get; set; }
+
+    /// <summary>
+    /// The pieces of each floor as the previous export numbered them, in the frame floors are drawn
+    /// in. <see cref="FloorPartHistory.None"/> numbers every floor's pieces south to north.
+    /// </summary>
+    public FloorPartHistory FloorPartHistory { get; set; } = FloorPartHistory.None;
 
     /// <summary>
     /// Stair 2D plan projection profile. Defaults to <see cref="StairProjectionProfile.ReferenceGdb"/>

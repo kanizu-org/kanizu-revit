@@ -424,7 +424,7 @@ internal static class StationSend
             throw new InvalidOperationException(UiLocalizer.Instance.Get("Send.NoProfile"));
         }
 
-        GisStepResult gis = CesiumExportSupport.RunGisExport(document, profileName, staging.GisDirectory, "station", warnings, ct);
+        GisStepResult gis = CesiumExportSupport.RunGisExport(document, profileName, staging.GisDirectory, "station", stationFolder, warnings, ct);
 
         // The levels the GIS export used, by UniqueId, each with its count of features.
         Dictionary<string, string> levelIdByUniqueId = new FilteredElementCollector(document)

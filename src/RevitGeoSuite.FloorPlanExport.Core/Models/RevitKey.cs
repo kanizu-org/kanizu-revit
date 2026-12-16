@@ -14,8 +14,12 @@ namespace RevitGeoSuite.FloorPlanExport.Core.Models;
 /// RevitGeoSuite (a lowercase GUID), or <c>doc:</c> plus the document key when the model has none
 /// yet; the document key holds the file path, so it changes between PCs and on Save As.
 /// <c>UniqueId</c> is the element's Revit UniqueId, which survives edits, worksharing and
-/// Save As. <c>part</c> counts the features one element makes on a floor: 0 for the only or
-/// first one, then 1, 2 and so on. A key is unique within one layer of one floor; the same stair
+/// Save As. <c>part</c> numbers the features one element makes on a floor: 0 for the only or
+/// first one, then 1, 2 and so on. A floor drawn in several pieces numbers them south to north on
+/// its first export. A station export then gives each piece the number of the piece of the same
+/// floor it overlaps most in the model's previous version, and any other piece the lowest number
+/// no piece of that floor had then, so a piece left alone after another is removed can keep 1 or 2
+/// (<c>GisTools.FloorPartHistory</c>). A key is unique within one layer of one floor; the same stair
 /// exported on two floors carries the same key on both, and <c>level_id</c> tells them apart.
 /// A feature from a linked model carries <c>model@LinkUniqueId</c> as its model part, where
 /// <c>LinkUniqueId</c> is the UniqueId of the link instance in the host, so a model linked twice

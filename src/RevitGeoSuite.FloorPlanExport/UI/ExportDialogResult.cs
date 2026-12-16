@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using Autodesk.Revit.DB;
 using RevitGeoSuite.FloorPlanExport.Core.Geometry;
+using RevitGeoSuite.FloorPlanExport.Core.GisTools;
 using RevitGeoSuite.FloorPlanExport.Export;
 using RevitGeoSuite.FloorPlanExport.Core.Models;
 using RevitGeoSuite.FloorPlanExport.Core.Schema;
@@ -229,4 +230,10 @@ public sealed class ExportDialogResult
     /// standalone export, which continues the output folder's own lineage.
     /// </summary>
     public bool StageVerticalCirculationForPackage { get; set; }
+
+    /// <summary>
+    /// The pieces of each floor as the model's previous station export numbered them, so each piece
+    /// keeps its <c>revit_key</c>. <see cref="FloorPartHistory.None"/> numbers them as on a first export.
+    /// </summary>
+    public FloorPartHistory FloorPartHistory { get; set; } = FloorPartHistory.None;
 }

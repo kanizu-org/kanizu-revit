@@ -233,7 +233,17 @@ public static class CesiumStationFolder
     /// hashes the file path the version was written from, so a Save As copy of the model, which
     /// keeps the model id, can tell that the last version came from another file.
     /// </summary>
-    public static CesiumPackageSource? LatestSource(string stationFolder, string modelId)
+    public static CesiumPackageSource? LatestSource(string stationFolder, string modelId) =>
+        Latest(stationFolder, modelId)?.Manifest.Source;
+
+    /// <summary>
+    /// The folder of the newest version of the model <paramref name="modelId"/> in the station
+    /// folder, chosen as <see cref="LatestSource"/> chooses it, or null.
+    /// </summary>
+    public static string? LatestVersion(string stationFolder, string modelId) =>
+        Latest(stationFolder, modelId)?.Folder;
+
+    private static (string Folder, CesiumPackageManifest Manifest)? Latest(string stationFolder, string modelId)
     {
         if (string.IsNullOrWhiteSpace(stationFolder) || string.IsNullOrWhiteSpace(modelId))
         {
@@ -250,7 +260,7 @@ public static class CesiumStationFolder
                 return null;
             }
 
-            CesiumPackageSource? best = null;
+            (string Folder, CesiumPackageManifest Manifest)? best = null;
             DateTime bestCreated = DateTime.MinValue;
             IEnumerable<string> versions = Directory.EnumerateDirectories(revit)
                 .Where(model =>
@@ -271,7 +281,7 @@ public static class CesiumStationFolder
                 DateTime created = manifest.CreatedUtc.ToUniversalTime();
                 if (best is null || created > bestCreated)
                 {
-                    best = manifest.Source;
+                    best = (version, manifest);
                     bestCreated = created;
                 }
             }

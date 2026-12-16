@@ -33,6 +33,25 @@ public sealed class RevitKeyMergerTests
     }
 
     [Fact]
+    public void ARenamedCopy_LeavesTheKeysOfLaterViews()
+    {
+        ExportLayer[] views = new[] { "A", "B", "C" }.Select(_ => Layer("unit")).ToArray();
+        views[0].AddFeature(Feature("m|floor|0", null, "L1", "A"));
+        views[1].AddFeature(Feature("m|floor|0", null, "L1", "B"));
+        views[2].AddFeature(Feature("m|floor|1", null, "L1", "C"));
+        RevitKeyMerger merger = new(views);
+        ExportLayer target = Layer("unit");
+
+        foreach (ExportLayer view in views)
+        {
+            merger.Append(target, view);
+        }
+
+        // View C's piece keeps 1, the number the previous export gave it; the copy from B takes 2.
+        Assert.Equal(new[] { "m|floor|0", "m|floor|2", "m|floor|1" }, Values(target, RevitKey.AttributeName));
+    }
+
+    [Fact]
     public void DifferentFloors_KeepTheirKeys()
     {
         RevitKeyMerger merger = new();
