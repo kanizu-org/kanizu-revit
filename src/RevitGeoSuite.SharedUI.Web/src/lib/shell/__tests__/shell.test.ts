@@ -50,9 +50,9 @@ describe('nav', () => {
   const JOBS = [
     ['Project', 'Project', '/project'],
     ['Station', 'Kanizu Sync', '/sync'],
-    ['Station', 'PLATEAU Context', '/import'],
+    ['Station', 'PLATEAU Context', '/context'],
     ['Deliver', 'Export', '/export'],
-    ['Deliver', 'Check', '/gis-standard']
+    ['Deliver', 'Check', '/check']
   ]
 
   it('lists the ribbon panels and large buttons, in ribbon order, on the ribbon addresses', () => {
@@ -75,8 +75,8 @@ describe('nav', () => {
     expect(entryFor('/georeference')?.fallback).toBe('Coordinates')
     expect(entryFor('/export/geopackage')?.route).toBe('/export/geopackage')
     expect(entryFor('/export/tiles3d')?.route).toBe('/export')
-    expect(entryFor('/gis-standard/drift')?.route).toBe('/gis-standard')
-    expect(entryFor('/gis-standard')?.fallback).toBe('Check')
+    expect(entryFor('/check/drift')?.route).toBe('/check')
+    expect(entryFor('/check')?.fallback).toBe('Check')
     expect(entryFor('/settings')).toBeUndefined()
     expect(entryFor('/nowhere')).toBeUndefined()
   })
@@ -89,6 +89,15 @@ describe('nav', () => {
     expect(entryFor('/project')?.fallback).toBe('Project')
     expect(ALL_ENTRIES.some((entry) => entry.route.startsWith('/send'))).toBe(false)
     expect(new Set(ALL_ENTRIES.map((e) => e.route)).size).toBe(ALL_ENTRIES.length)
+  })
+
+  it('opens the earlier Import and GIS standard addresses on Context and Check, and lists them nowhere', () => {
+    expect(canonicalRoute('/import')).toBe('/context')
+    expect(canonicalRoute('/gis-standard')).toBe('/check')
+    expect(canonicalRoute('/gis-standard/drift')).toBe('/check/drift')
+    expect(entryFor(canonicalRoute('/import'))?.fallback).toBe('PLATEAU Context')
+    expect(entryFor(canonicalRoute('/gis-standard/drift'))?.fallback).toBe('Check')
+    expect(ALL_ENTRIES.some((entry) => entry.route.startsWith('/import') || entry.route.startsWith('/gis-standard'))).toBe(false)
   })
 
   it('names the frame with its own keys, in English and Japanese, and no page borrows them', () => {
@@ -178,7 +187,7 @@ describe('Sidebar', () => {
       const { default: NarrowSidebar } = await import('../Sidebar.svelte')
       const target = document.createElement('div')
       document.body.appendChild(target)
-      const rail = fresh.mount(NarrowSidebar, { target, props: { currentRoute: '/import' } })
+      const rail = fresh.mount(NarrowSidebar, { target, props: { currentRoute: '/context' } })
       fresh.flushSync()
 
       const labels = Array.from(target.querySelectorAll('nav button')).map((button) => button.getAttribute('aria-label'))

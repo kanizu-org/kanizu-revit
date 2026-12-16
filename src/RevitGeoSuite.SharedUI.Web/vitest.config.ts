@@ -8,11 +8,11 @@ export default defineConfig({
   test: {
     globals: true,
     environment: 'jsdom',
-    // Vitest blanks CSS imports by default; the token test reads the Kanizu sheet and app.css as text.
-    css: { include: [/kanizu-framed-sheet\.css/, /src\/app\.css/] }
+    // Vitest blanks CSS imports by default; the token test reads the token sheets and app.css as text.
+    css: { include: [/src\/styles\/.*\.css/, /src\/app\.css/] }
   },
   // The mock bridge tests read UiLocalizer.cs from the sibling .NET project; the token test reads the
-  // native files that paint pine.
+  // generated native tokens and the native files that paint with them.
   server: {
     fs: {
       allow: [
@@ -20,6 +20,7 @@ export default defineConfig({
         resolve('../RevitGeoSuite.SharedUI/Localization'),
         // Folders, not files: Vite checks a ?raw import against an allowed folder.
         resolve('../RevitGeoSuite.SharedUI/Shell'),
+        resolve('../RevitGeoSuite.SharedUI/Theme'),
         resolve('../RevitGeoSuite.Shell'),
         resolve('../RevitGeoSuite.FloorPlanExport/StarterKit')
       ]

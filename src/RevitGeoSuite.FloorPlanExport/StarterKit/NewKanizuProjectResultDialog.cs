@@ -5,6 +5,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using RevitGeoSuite.FloorPlanExport.Core.StarterKit;
+using RevitGeoSuite.SharedUI.Theme;
 
 namespace RevitGeoSuite.FloorPlanExport.StarterKit;
 
@@ -42,7 +43,7 @@ public sealed class NewKanizuProjectResultDialog : Window
         ResizeMode = ResizeMode.CanResize;
         Background = new SolidColorBrush(Color.FromRgb(0xF8, 0xFA, 0xFC));
 
-        SolidColorBrush brandTeal = new(Color.FromRgb(0x14, 0x4A, 0x3F));
+        SolidColorBrush brandTeal = new(KanizuTokens.Primary);
         SolidColorBrush dividerBrush = new(Color.FromRgb(0xE2, 0xE8, 0xF0));
         SolidColorBrush primaryText = new(Color.FromRgb(0x0F, 0x17, 0x2A));
         SolidColorBrush secondaryText = new(Color.FromRgb(0x47, 0x55, 0x69));

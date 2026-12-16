@@ -28,7 +28,7 @@ export const NAV: NavGroup[] = [
     fallback: 'Station',
     entries: [
       { route: '/sync', labelKey: 'Shell.Nav.Sync', fallback: 'Kanizu Sync', icon: 'arrow-right-left', ungated: true },
-      { route: '/import', labelKey: 'Shell.Nav.PlateauContext', fallback: 'PLATEAU Context', icon: 'download' }
+      { route: '/context', labelKey: 'Shell.Nav.PlateauContext', fallback: 'PLATEAU Context', icon: 'download' }
     ]
   },
   {
@@ -37,16 +37,23 @@ export const NAV: NavGroup[] = [
     entries: [
       { route: '/export', labelKey: 'Shell.Nav.Export', fallback: 'Export', icon: 'upload' },
       { route: '/export/geopackage', labelKey: 'Shell.Nav.GeoPackage', fallback: 'GeoPackage', icon: 'layers', under: '/export' },
-      { route: '/gis-standard', labelKey: 'Shell.Nav.Check', fallback: 'Check', icon: 'list-checks' }
+      { route: '/check', labelKey: 'Shell.Nav.Check', fallback: 'Check', icon: 'list-checks' }
     ]
   }
 ]
 
 export const ALL_ENTRIES = NAV.flatMap((group) => group.entries)
 
-// Send to Kanizu moved into Kanizu Sync. The old addresses still open it, on the Send tab; the
-// ribbon's #/send/now no longer sends by itself.
-const MOVED: Record<string, string> = { '/send': '/sync/send', '/send/now': '/sync/send' }
+// Addresses that moved keep working, for saved links, journals and UI-test scripts. Send to Kanizu moved
+// into Kanizu Sync and opens on its Send tab; the ribbon's #/send/now no longer sends by itself. Import
+// became PLATEAU Context, and GIS standard became Check.
+const MOVED: Record<string, string> = {
+  '/send': '/sync/send',
+  '/send/now': '/sync/send',
+  '/import': '/context',
+  '/gis-standard': '/check',
+  '/gis-standard/drift': '/check/drift'
+}
 
 /** The page a new window opens on when the address names none. */
 export const HOME_ROUTE = '/project'

@@ -1,0 +1,427 @@
+/*
+ * Framed Island Design System Tokens
+ * Origin: born in Kanizu. Standalone, dependency-free token stylesheet for
+ * desktop, web, and 2D/3D spatial-editing applications.
+ *
+ * Color role convention:
+ *   base        = surface or control fill
+ *   -foreground = text or icon painted on top of that fill
+ *   -text       = colored text or icon painted on a neutral surface
+ *   -muted      = low-contrast tinted container background
+ */
+
+:root {
+  color-scheme: light;
+
+  /* Grounds and containers */
+  --background: hsl(160 14.3% 91.8%);         /* #E7EDEB */
+  --foreground: hsl(160 7% 8.4%);             /* #141716 */
+  --card: hsl(0 0% 100%);                     /* #FFFFFF */
+  --card-foreground: hsl(160 7% 8.4%);        /* #141716 */
+  --popover: hsl(0 0% 100%);                  /* #FFFFFF */
+  --popover-foreground: hsl(160 7% 8.4%);     /* #141716 */
+  --group-box: hsl(150 15.4% 94.9%);          /* #F0F4F2 recessed inside popover */
+  --secondary: hsl(150 15.4% 94.9%);          /* #F0F4F2 */
+  --secondary-foreground: hsl(160 7% 8.4%);   /* #141716 */
+  --secondary-active: hsl(156 14% 88.5%);     /* #DEE6E2 row hover and press */
+  --muted: hsl(150 15.4% 94.9%);              /* #F0F4F2 table stripe and rail */
+  --muted-foreground: hsl(156 5.9% 33.3%);    /* #505A56 */
+  --accent: hsl(160 27.3% 91.4%);             /* #E3EFEB selected row fill */
+  --accent-foreground: hsl(160 7% 8.4%);      /* #141716 */
+
+  /* UI chrome accent: Deep Pine */
+  --primary: hsl(168 57.4% 18.4%);            /* #144A3F */
+  --primary-hover: hsl(168 57.4% 14.5%);      /* #103A32 */
+  --primary-active: hsl(168 57.4% 11.5%);     /* #0C2E27 */
+  --primary-foreground: hsl(0 0% 100%);       /* #FFFFFF */
+  --primary-text: hsl(168 57.4% 18.4%);       /* #144A3F */
+  --ring: hsl(168 57.4% 18.4%);               /* #144A3F keyboard focus ring */
+
+  /* Hairlines and WCAG 1.4.11 control edges (>= 3:1) */
+  --border: hsl(157.5 11.1% 85.9%);           /* #D7DFDC */
+  --input: hsl(154.3 6.3% 56.1%);             /* #889690 (3.08:1 on popover) */
+  --input-frame: hsl(154 6% 50%);             /* #788781 (3.17:1 on background) */
+
+  /* Semantic states */
+  --destructive: hsl(4.2 76.5% 40%);          /* #B42318 blocking errors only */
+  --destructive-active: hsl(4.2 76.5% 33%);   /* #951D14 */
+  --destructive-foreground: hsl(0 0% 100%);   /* #FFFFFF */
+  --destructive-text: hsl(4.2 76.5% 40%);     /* #B42318 */
+  --destructive-muted: hsl(8.6 84% 95.1%);    /* #FDEBE8 */
+
+  --warning: hsl(37.6 72.8% 55.3%);           /* #E0A23A non-blocking attention */
+  --warning-foreground: hsl(160 7% 8.4%);     /* #141716 */
+  --warning-text: hsl(34.4 100% 28%);         /* #8F5200 */
+  --warning-surface: hsl(37.5 84.2% 92.5%);   /* #FCF0DC */
+
+  --info: hsl(211.6 63.9% 40.2%);             /* #2563A8 */
+  --info-foreground: hsl(0 0% 100%);          /* #FFFFFF */
+  --info-text: hsl(211.6 63.9% 40.2%);        /* #2563A8 */
+  --info-muted: hsl(211.6 57.6% 93.5%);       /* #E5EEF8 */
+
+  --success: hsl(168 57.4% 18.4%);            /* #144A3F */
+  --success-text: hsl(168 57.4% 18.4%);       /* #144A3F */
+
+  /* Scrims and overlays */
+  --scrim: hsl(160 10% 4%);
+  --scrim-flow: rgba(9, 12, 11, 0.28);
+  --scrim-dialog: rgba(9, 12, 11, 0.45);
+  --scrim-help: rgba(9, 12, 11, 0.62);
+  --help-ring: hsl(0 0% 100%);
+
+  /* Spatial canvas interaction: Modern Cobalt Blue */
+  --canvas-accent: #0B7AD1;
+  --canvas-accent-bright: #0D99FF;
+  --canvas-wash: rgba(11, 122, 209, 0.10);
+  --canvas-wash-3d: rgba(11, 122, 209, 0.12);
+  --canvas-hover-wash: rgba(11, 122, 209, 0.05);
+  --canvas-halo: rgba(255, 255, 255, 0.90);
+
+  /* Calm spatial canvas grounds and idle linework */
+  --canvas-bg: #DCE6E3;
+  --canvas-grid: rgba(74, 93, 96, 0.11);
+  --canvas-shell: rgba(58, 76, 79, 0.72);
+  --canvas-wall: rgba(74, 93, 96, 0.36);
+  --canvas-detail: rgba(74, 93, 96, 0.32);
+  --canvas-label: #23302D;
+  --canvas-label-halo: rgba(255, 255, 255, 0.92);
+
+  /* Four calm pastel spatial zone buckets */
+  --zone-warm-peach: hsl(24 52% 92%);         /* #F5E8E0 food and hospitality */
+  --zone-soft-teal: hsl(182 34% 90%);         /* #DDEEEE general retail */
+  --zone-soft-sage: hsl(145 28% 90%);         /* #DEEDE4 convenience and health */
+  --zone-soft-slate: hsl(212 26% 91%);        /* #E2E8EE services and utility */
+
+  /* Categorical data layers */
+  --layer-1: hsl(221 83% 53%);
+  --layer-2: hsl(192 91% 36%);
+  --layer-3: hsl(85 85% 35%);
+  --layer-4: hsl(33 5% 32%);
+
+  /* Elevation shadows */
+  --shadow-flush: none;
+  --shadow-resting: 0 1px 2px rgba(30, 36, 38, 0.08), 0 0 0 1px rgba(30, 36, 38, 0.06);
+  --shadow-floating: 0 4px 12px rgba(30, 36, 38, 0.10), 0 0 0 1px rgba(30, 36, 38, 0.06);
+  --shadow-island: 0 6px 20px rgba(30, 36, 38, 0.08), 0 0 0 1px rgba(30, 36, 38, 0.05);
+  --shadow-modal: 0 12px 32px rgba(30, 36, 38, 0.16), 0 0 0 1px rgba(30, 36, 38, 0.08);
+  --shadow-card: 0 16px 44px rgba(30, 36, 38, 0.12), 0 0 0 1px rgba(30, 36, 38, 0.06);
+
+  /* Typography */
+  --font-ui: "IBM Plex Sans JP", "Hiragino Kaku Gothic ProN", "Yu Gothic UI",
+    -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "Geist Mono", "JetBrains Mono", ui-monospace, SFMono-Regular,
+    Menlo, Consolas, monospace;
+  --font-weight-regular: 400;
+  --font-weight-semibold: 600;
+
+  /* User text scale (90%, 100%, 115%, 130%) */
+  --ui-scale: 1;
+
+  /* Five-step type scale (12 px floor at 100%) */
+  --text-caption-size: max(12px, calc(12px * var(--ui-scale)));
+  --text-caption-leading: max(16px, calc(16px * var(--ui-scale)));
+  --text-body-size: calc(13px * var(--ui-scale));
+  --text-body-leading: calc(20px * var(--ui-scale));
+  --text-emphasis-size: calc(15px * var(--ui-scale));
+  --text-emphasis-leading: calc(22px * var(--ui-scale));
+  --text-title-size: calc(20px * var(--ui-scale));
+  --text-title-leading: calc(26px * var(--ui-scale));
+  --text-display-size: calc(28px * var(--ui-scale));
+  --text-display-leading: calc(34px * var(--ui-scale));
+
+  /* Spacing grid (8 px grid with 4 px half-step) */
+  --space-4: 4px;
+  --space-8: 8px;
+  --space-12: 12px;
+  --space-16: 16px;
+  --space-24: 24px;
+  --space-32: 32px;
+  --space-48: 48px;
+  --sheet-inset: 8px;
+  --island-gap: 16px;
+
+  /* Strict radius nesting ladder: 16 > 14 > 10 > 8 > 6 > 4 */
+  --radius-chip: 4px;
+  --radius-control: 6px;
+  --radius-card: 8px;
+  --radius-floating: 10px;
+  --radius-sheet: 14px;
+  --radius-island: 14px;
+  --radius-panel-card: 16px;
+  --radius-pill: 9999px;
+
+  /* Component heights and panel bounds */
+  --title-bar-height: 36px;
+  --row-height: calc(32px * var(--ui-scale));
+  --control-height: calc(30px * var(--ui-scale));
+  --island-control-height: calc(32px * var(--ui-scale));
+  --small-control-height: calc(24px * var(--ui-scale));
+  --tool-button-size: 36px;
+  --toolbar-button-height: 56px;
+  --next-bar-height: 48px;
+  --drawer-tab-height: 28px;
+  --badge-size: 18px;
+  --dot-size: 8px;
+  --selection-edge-width: 2px;
+  --empty-tile-size: 56px;
+  --empty-icon-size: 24px;
+  --icon-size: 16px;
+  --icon-rail-size: 18px;
+  --icon-toolbar-size: 20px;
+
+  --window-min-width: 1000px;
+  --window-min-height: 640px;
+  --large-card-max-width: 1248px;
+  --confirm-width: 400px;
+  --popover-form-width: 400px;
+  --panel-inspector-width: 288px;
+  --panel-inspector-min: 240px;
+  --panel-inspector-max: 420px;
+  --panel-library-width: 264px;
+  --panel-library-min: 232px;
+  --panel-library-max: 360px;
+  --panel-wide-width: 480px;
+  --panel-wide-min: 400px;
+  --panel-wide-max: 720px;
+  --panel-workbench-width: 380px;
+  --panel-workbench-min: 300px;
+  --panel-workbench-max: 600px;
+  --panel-fold-below: 1100px;
+  --panel-folded-width: 40px;
+
+  /* Motion and timing */
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --duration-key: 0ms;
+  --duration-enter: 160ms;
+  --duration-exit: 120ms;
+  --duration-fade-in: 180ms;
+  --duration-fade-out: 150ms;
+  --tooltip-delay: 400ms;
+  --tooltip-chain-delay: 0ms;
+  --loading-delay: 300ms;
+  --loading-min-show: 300ms;
+  --toast-plain: 4000ms;
+  --toast-undo: 6000ms;
+
+  /* 2D and 3D spatial editing geometry */
+  --canvas-shell-width: 1.5px;
+  --canvas-wall-width: 0.9px;
+  --canvas-detail-width: 0.65px;
+  --canvas-opening-width: 2px;
+  --canvas-point-size: 6.5px;
+  --canvas-point-ring: 1.5px;
+  --canvas-hover-width: 1.5px;
+  --canvas-hover-halo-width: 3px;
+  --canvas-sel-width: 2px;
+  --canvas-sel-halo-width: 3.5px;
+  --canvas-handle-size: 8px;
+  --canvas-handle-active-size: 10px;
+  --canvas-handle-border: 1.75px;
+  --canvas-handle-hit-radius: 12px;
+  --canvas-midpoint-size: 6px;
+  --canvas-midpoint-min-edge: 36px;
+  --canvas-snap-hysteresis: 3px;
+  --canvas-upper-ghost-opacity: 0.12;
+}
+
+/* Text scale presets */
+:root[data-scale="90"] { --ui-scale: 0.9; }
+:root[data-scale="100"] { --ui-scale: 1; }
+:root[data-scale="115"] { --ui-scale: 1.15; }
+:root[data-scale="130"] { --ui-scale: 1.3; }
+
+/* Dark theme (explicit toggle) */
+:root[data-theme="dark"],
+.dark {
+  color-scheme: dark;
+
+  --background: hsl(160 9.1% 6.5%);           /* #0F1211 */
+  --foreground: hsl(156 15.2% 93.5%);         /* #ECF1EF */
+  --card: hsl(156 8.8% 11.2%);                /* #1A1F1D */
+  --card-foreground: hsl(156 15.2% 93.5%);    /* #ECF1EF */
+  --popover: hsl(160 7.7% 15.3%);             /* #242A28 */
+  --popover-foreground: hsl(156 15.2% 93.5%); /* #ECF1EF */
+  --group-box: hsl(156 8.8% 11.2%);           /* #1A1F1D recessed inside popover */
+  --secondary: hsl(165 9.1% 12.0%);           /* #1C2120 */
+  --secondary-foreground: hsl(156 15.2% 93.5%);
+  --secondary-active: hsl(162 8% 22%);        /* #343D3A row hover and press */
+  --muted: hsl(165 9.1% 12.0%);               /* #1C2120 (1.16:1 on bg, 1.11:1 on popover) */
+  --muted-foreground: hsl(156 6% 67.1%);      /* #A6B0AC */
+  --accent: hsl(167 27.7% 16.3%);             /* #1E3530 selected row fill */
+  --accent-foreground: hsl(156 15.2% 93.5%);  /* #ECF1EF */
+
+  --primary: hsl(164.7 41.3% 59.2%);          /* #6CC2AC */
+  --primary-hover: hsl(164.7 41.3% 65%);      /* #7FD0BB */
+  --primary-active: hsl(164.7 41.3% 52%);     /* #54B39B */
+  --primary-foreground: hsl(161.5 31.7% 8%);  /* #0E1B17 */
+  --primary-text: hsl(164.7 41.3% 59.2%);     /* #6CC2AC */
+  --ring: hsl(164.7 41.3% 59.2%);             /* #6CC2AC */
+
+  --border: hsl(162.9 7.2% 19.5%);            /* #2E3533 */
+  --input: hsl(155 5.8% 45%);                 /* #6C7974 (3.23:1 on popover, WCAG 1.4.11) */
+  --input-frame: hsl(155 5.8% 45%);           /* #6C7974 (4.16:1 on background) */
+
+  --destructive: hsl(7.2 62% 47.5%);          /* #C4402E */
+  --destructive-active: hsl(7.2 62% 40%);     /* #A53627 */
+  --destructive-foreground: hsl(0 0% 100%);   /* #FFFFFF */
+  --destructive-text: hsl(9.2 83.4% 69.2%);   /* #F2836F */
+  --destructive-muted: hsl(8.6 43.2% 15.9%);  /* #3A1C17 */
+
+  --warning: hsl(37.2 77.9% 61%);             /* #E9AE4E */
+  --warning-foreground: hsl(160 9.1% 6.5%);   /* #0F1211 */
+  --warning-text: hsl(37.2 77.9% 61%);        /* #E9AE4E */
+  --warning-surface: hsl(37.7 49.3% 13.9%);   /* #352812 */
+
+  --info: hsl(212.3 75.4% 72.9%);             /* #86B6EE */
+  --info-foreground: hsl(160 7.7% 7.6%);      /* #121514 */
+  --info-text: hsl(212.3 75.4% 72.9%);        /* #86B6EE */
+  --info-muted: hsl(211.7 43.9% 16.1%);       /* #17283B */
+
+  --success: hsl(164.7 41.3% 59.2%);          /* #6CC2AC */
+  --success-text: hsl(164.7 41.3% 59.2%);     /* #6CC2AC */
+
+  --scrim: hsl(160 10% 2%);
+  --scrim-flow: rgba(4, 7, 6, 0.45);
+  --scrim-dialog: rgba(4, 7, 6, 0.56);
+  --scrim-help: rgba(4, 7, 6, 0.68);
+  --help-ring: hsl(0 0% 100%);
+
+  --canvas-accent: #38A8FF;
+  --canvas-accent-bright: #5EC0FF;
+  --canvas-wash: rgba(56, 168, 255, 0.13);
+  --canvas-wash-3d: rgba(56, 168, 255, 0.16);
+  --canvas-hover-wash: rgba(56, 168, 255, 0.06);
+  --canvas-halo: rgba(14, 19, 18, 0.92);
+
+  --canvas-bg: #121716;
+  --canvas-grid: rgba(168, 184, 179, 0.07);
+  --canvas-shell: rgba(168, 184, 179, 0.65);
+  --canvas-wall: rgba(168, 184, 179, 0.36);
+  --canvas-detail: rgba(168, 184, 179, 0.32);
+  --canvas-label: #D9E5E1;
+  --canvas-label-halo: rgba(15, 18, 17, 0.92);
+
+  --zone-warm-peach: hsl(24 24% 19%);         /* #3C2E25 */
+  --zone-soft-teal: hsl(182 24% 18%);         /* #233839 */
+  --zone-soft-sage: hsl(145 20% 18%);         /* #25372C */
+  --zone-soft-slate: hsl(212 20% 19%);        /* #27303A */
+
+  --layer-1: hsl(213 94% 68%);
+  --layer-2: hsl(188 86% 53%);
+  --layer-3: hsl(83 78% 55%);
+  --layer-4: hsl(24 5% 64%);
+
+  --shadow-flush: none;
+  --shadow-resting: 0 0 0 1px rgba(255, 255, 255, 0.06);
+  --shadow-floating: 0 6px 16px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.07);
+  --shadow-island: 0 8px 24px rgba(0, 0, 0, 0.36), 0 0 0 1px rgba(255, 255, 255, 0.07);
+  --shadow-modal: 0 16px 40px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.09);
+  --shadow-card: 0 20px 52px rgba(0, 0, 0, 0.46), 0 0 0 1px rgba(255, 255, 255, 0.09);
+}
+
+/* Automatic OS dark mode when no explicit light override is set */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+
+    --background: hsl(160 9.1% 6.5%);
+    --foreground: hsl(156 15.2% 93.5%);
+    --card: hsl(156 8.8% 11.2%);
+    --card-foreground: hsl(156 15.2% 93.5%);
+    --popover: hsl(160 7.7% 15.3%);
+    --popover-foreground: hsl(156 15.2% 93.5%);
+    --group-box: hsl(156 8.8% 11.2%);
+    --secondary: hsl(165 9.1% 12.0%);
+    --secondary-foreground: hsl(156 15.2% 93.5%);
+    --secondary-active: hsl(162 8% 22%);
+    --muted: hsl(165 9.1% 12.0%);
+    --muted-foreground: hsl(156 6% 67.1%);
+    --accent: hsl(167 27.7% 16.3%);
+    --accent-foreground: hsl(156 15.2% 93.5%);
+
+    --primary: hsl(164.7 41.3% 59.2%);
+    --primary-hover: hsl(164.7 41.3% 65%);
+    --primary-active: hsl(164.7 41.3% 52%);
+    --primary-foreground: hsl(161.5 31.7% 8%);
+    --primary-text: hsl(164.7 41.3% 59.2%);
+    --ring: hsl(164.7 41.3% 59.2%);
+
+    --border: hsl(162.9 7.2% 19.5%);
+    --input: hsl(155 5.8% 45%);
+    --input-frame: hsl(155 5.8% 45%);
+
+    --destructive: hsl(7.2 62% 47.5%);
+    --destructive-active: hsl(7.2 62% 40%);
+    --destructive-foreground: hsl(0 0% 100%);
+    --destructive-text: hsl(9.2 83.4% 69.2%);
+    --destructive-muted: hsl(8.6 43.2% 15.9%);
+
+    --warning: hsl(37.2 77.9% 61%);
+    --warning-foreground: hsl(160 9.1% 6.5%);
+    --warning-text: hsl(37.2 77.9% 61%);
+    --warning-surface: hsl(37.7 49.3% 13.9%);
+
+    --info: hsl(212.3 75.4% 72.9%);
+    --info-foreground: hsl(160 7.7% 7.6%);
+    --info-text: hsl(212.3 75.4% 72.9%);
+    --info-muted: hsl(211.7 43.9% 16.1%);
+
+    --success: hsl(164.7 41.3% 59.2%);
+    --success-text: hsl(164.7 41.3% 59.2%);
+
+    --scrim: hsl(160 10% 2%);
+    --scrim-flow: rgba(4, 7, 6, 0.45);
+    --scrim-dialog: rgba(4, 7, 6, 0.56);
+    --scrim-help: rgba(4, 7, 6, 0.68);
+    --help-ring: hsl(0 0% 100%);
+
+    --canvas-accent: #38A8FF;
+    --canvas-accent-bright: #5EC0FF;
+    --canvas-wash: rgba(56, 168, 255, 0.13);
+    --canvas-wash-3d: rgba(56, 168, 255, 0.16);
+    --canvas-hover-wash: rgba(56, 168, 255, 0.06);
+    --canvas-halo: rgba(14, 19, 18, 0.92);
+
+    --canvas-bg: #121716;
+    --canvas-grid: rgba(168, 184, 179, 0.07);
+    --canvas-shell: rgba(168, 184, 179, 0.65);
+    --canvas-wall: rgba(168, 184, 179, 0.36);
+    --canvas-detail: rgba(168, 184, 179, 0.32);
+    --canvas-label: #D9E5E1;
+    --canvas-label-halo: rgba(15, 18, 17, 0.92);
+
+    --zone-warm-peach: hsl(24 24% 19%);
+    --zone-soft-teal: hsl(182 24% 18%);
+    --zone-soft-sage: hsl(145 20% 18%);
+    --zone-soft-slate: hsl(212 20% 19%);
+
+    --layer-1: hsl(213 94% 68%);
+    --layer-2: hsl(188 86% 53%);
+    --layer-3: hsl(83 78% 55%);
+    --layer-4: hsl(24 5% 64%);
+
+    --shadow-flush: none;
+    --shadow-resting: 0 0 0 1px rgba(255, 255, 255, 0.06);
+    --shadow-floating: 0 6px 16px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.07);
+    --shadow-island: 0 8px 24px rgba(0, 0, 0, 0.36), 0 0 0 1px rgba(255, 255, 255, 0.07);
+    --shadow-modal: 0 16px 40px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.09);
+    --shadow-card: 0 20px 52px rgba(0, 0, 0, 0.46), 0 0 0 1px rgba(255, 255, 255, 0.09);
+  }
+}
+
+/* Reduced motion: zero every UI transition and hold loading states still */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --duration-enter: 0ms;
+    --duration-exit: 0ms;
+    --duration-fade-in: 0ms;
+    --duration-fade-out: 0ms;
+  }
+}
+
+/* Tabular numerals helper for coordinates, areas, counts, codes, and timestamps */
+.tnum {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
+}

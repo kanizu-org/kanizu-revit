@@ -83,7 +83,7 @@ Modules are independent over a shared foundation — no module depends on anothe
 ```text
  Shell — Revit add-in · "Kanizu Revit" ribbon · hosts the WebView2 window
    │
- SharedUI.Web — Svelte SPA · routes: /georeference · /import · /export
+ SharedUI.Web — Svelte SPA · routes: /project · /georeference · /sync · /context · /export · /check
    │   ↕ typed RPC bridge (TypeScript contracts generated from .NET)
    ▼
  Workflows

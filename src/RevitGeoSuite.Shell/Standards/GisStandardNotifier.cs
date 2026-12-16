@@ -22,11 +22,11 @@ namespace RevitGeoSuite.Shell.Standards;
 
 /// <summary>
 /// The standards check outside the export: one notice per model per Revit session when a GIS model
-/// opens behind the standard, and the state on the ribbon's Check button, with the count of
-/// GDB edits from Kanizu that wait for the model and where the station stands in the round trip.
-/// The count follows the drift file, and the round-trip word follows a new export: both are read
-/// again when the file changes on disk, after Review GDB edits applies, and after a station export
-/// is published.
+/// opens behind the standard, the standard state on the ribbon's Check button, and on the Kanizu Sync
+/// face where the station stands in the round trip, with the count of GDB edits from Kanizu that wait
+/// for the model. The count follows the drift file, and the round-trip word follows a new export: both
+/// are read again when the file changes on disk, after Review GDB edits applies, and after a station
+/// export is published.
 /// </summary>
 internal sealed class GisStandardNotifier
 {
@@ -38,6 +38,7 @@ internal sealed class GisStandardNotifier
     private static readonly TimeSpan DriftPollInterval = TimeSpan.FromSeconds(5);
 
     private PushButton? _button;
+    private PushButton? _sync;
     private string? _buttonDocumentKey;
     private Document? _activeDocument;
     private string _driftPath = string.Empty;
@@ -50,9 +51,10 @@ internal sealed class GisStandardNotifier
 
     public static GisStandardNotifier Instance { get; } = new();
 
-    public void Attach(UIControlledApplication application, PushButton? button)
+    public void Attach(UIControlledApplication application, PushButton? button, PushButton? sync)
     {
         _button = button;
+        _sync = sync;
         UiLocalizer.Instance.PropertyChanged += OnLanguageChanged;
         application.ControlledApplication.DocumentOpened += OnDocumentOpened;
         application.ControlledApplication.DocumentSaved += OnDocumentSaved;
@@ -235,7 +237,7 @@ internal sealed class GisStandardNotifier
         path.Length > 0 && System.IO.File.Exists(path) ? System.IO.File.GetLastWriteTimeUtc(path) : DateTime.MinValue;
 
     /// <summary>
-    /// Labels the Check button from the model and the station folder. When the drift file or the exports moved
+    /// Labels the Check button from the model, and the Kanizu Sync face from the station folder. When the drift file or the exports moved
     /// since the last label of this live document, the web shell reads the project status again: the model's revision
     /// did not move. Whichever refresh reads the change sends it, whether the poll, a forced refresh after a
     /// station send, or the refresh a model edit triggers.
@@ -265,8 +267,14 @@ internal sealed class GisStandardNotifier
             string? stateWord = roundTrip is RoundTripState state ? UiLocalizer.Instance.Get(StateKey(state)) : null;
             string? roundTripHint = roundTrip is RoundTripState shown ? UiLocalizer.Instance.Get(StateKey(shown) + ".Hint") : null;
             UiLanguage language = UiLocalizer.Instance.CurrentLanguage;
-            _button.ItemText = KanizuRibbonLayout.CheckText(language, KanizuRibbonLayout.CheckState(status).In(language), stateWord, waiting);
-            _button.ToolTip = KanizuRibbonLayout.CheckToolTipFor(language, status, roundTripHint, waiting);
+            _button.ItemText = KanizuRibbonLayout.CheckText(language, KanizuRibbonLayout.CheckState(status).In(language));
+            _button.ToolTip = KanizuRibbonLayout.CheckSummary(status).In(language);
+            if (_sync != null)
+            {
+                _sync.ItemText = KanizuRibbonLayout.SyncText(language, stateWord, waiting);
+                _sync.ToolTip = KanizuRibbonLayout.SyncToolTipFor(language, roundTripHint, waiting);
+            }
+
             _buttonDocumentKey = key;
             _showsModel = true;
         }
@@ -307,12 +315,17 @@ internal sealed class GisStandardNotifier
         try
         {
             UiLanguage language = UiLocalizer.Instance.CurrentLanguage;
-            _button.ItemText = KanizuRibbonLayout.CheckText(language, null, null, 0);
+            _button.ItemText = KanizuRibbonLayout.CheckText(language, null);
             _button.ToolTip = KanizuRibbonLayout.CheckToolTip.In(language);
+            if (_sync != null)
+            {
+                _sync.ItemText = KanizuRibbonLayout.SyncText(language, null, 0);
+                _sync.ToolTip = KanizuRibbonLayout.SyncToolTip.In(language);
+            }
         }
         catch (Exception ex)
         {
-            Trace.WriteLine($"Could not reset the Check button: {ex}");
+            Trace.WriteLine($"Could not reset the Check and Kanizu Sync buttons: {ex}");
         }
     }
 

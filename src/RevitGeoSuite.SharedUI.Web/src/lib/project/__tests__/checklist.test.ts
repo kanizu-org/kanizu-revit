@@ -58,7 +58,7 @@ describe('project checklist', () => {
   ])('reads the GIS standard state %s as %s', (templateStatus, state, label) => {
     const standard = buildChecklist(project({ templateStatus }), [], { count: 0, path: '' }, t)[3]
     expect(standard.state).toBe(state)
-    expect(standard.action).toEqual({ label, route: '/gis-standard' })
+    expect(standard.action).toEqual({ label, route: '/check' })
   })
 
   it('makes the first step that needs the user the next one', () => {

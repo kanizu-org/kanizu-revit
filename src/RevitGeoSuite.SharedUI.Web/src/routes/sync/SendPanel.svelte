@@ -16,6 +16,7 @@
   import { changeLine } from '$lib/send/changes'
   import { PROJECT_CONTEXT_CHANGED_EVENT } from '$lib/projectContext'
   import { hasProject, projectSnapshot } from '$lib/project/snapshot'
+  import { SYNC_ACTIONS } from '$lib/project/syncActions'
 
   let {
     fromRibbon = false,
@@ -258,7 +259,7 @@
   }
 
   function openAudit() {
-    window.location.hash = '#/gis-standard'
+    window.location.hash = '#/check'
   }
 
   const LAYER_KEYS: Record<string, string> = {
@@ -309,7 +310,7 @@
       <Banner tone="warning" title={format($t('Sync.Edits.Context', '{0} GDB edit(s) wait for review'), waitingEdits)}>
         {$t('Sync.Edits.SendWarning', 'Sending before they are reviewed writes the model\'s values over them.')}
         {#snippet actions()}
-          {#if onreviewedits}<Button size="sm" onclick={onreviewedits}>{$t('Project.Step.Sync.Action', 'Review edits')}</Button>{/if}
+          {#if onreviewedits}<Button size="sm" onclick={onreviewedits}>{$t(SYNC_ACTIONS.pull.labelKey, SYNC_ACTIONS.pull.fallback)}</Button>{/if}
         {/snippet}
       </Banner>
     {/if}

@@ -291,7 +291,7 @@ Key wire and validation rules for `kanizu.pedestrian-network` v2 (matching `kani
 
 ## Round-trip state
 
-Both apps say where each model stands in the round trip with the same five words, read from the station folder alone, so they agree on the same folder. RevitGeoSuite shows the station's state on the GIS standard ribbon button and Kanizu beside its window title.
+Both apps say where each model stands in the round trip with the same five words, read from the station folder alone, so they agree on the same folder. RevitGeoSuite shows the station's state on the Kanizu Sync ribbon button and in the status bar, and Kanizu beside its window title.
 
 Per model, take the model's newest export under `revit/`: versions are grouped by `source.modelId` in lower case; a version without one belongs to the model id seen in its model folder (from that folder's newest version that has one), else to its folder; the newest is the one with the latest `createdUtc` (then the version folder's path). Then read the model's drift file, `gis-drift/<model>.gis-drift.json`, named by that version's model id in lower case, or its `source.documentKey` without one.
 

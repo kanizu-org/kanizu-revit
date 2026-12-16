@@ -21,9 +21,9 @@ import { MUTATING, activeProject, hostStrings, installWebView, type WebView } fr
 const JOBS = [
   { panel: 'Project', primary: 'Project', route: '/project', panelJa: 'プロジェクト', primaryJa: 'プロジェクト' },
   { panel: 'Station', primary: 'Kanizu Sync', route: '/sync', panelJa: '駅', primaryJa: 'Kanizu 同期' },
-  { panel: 'Station', primary: 'PLATEAU Context', route: '/import', panelJa: '駅', primaryJa: 'PLATEAU コンテキスト' },
+  { panel: 'Station', primary: 'PLATEAU Context', route: '/context', panelJa: '駅', primaryJa: 'PLATEAU コンテキスト' },
   { panel: 'Deliver', primary: 'Export', route: '/export', panelJa: '納品', primaryJa: 'エクスポート' },
-  { panel: 'Deliver', primary: 'Check', route: '/gis-standard', panelJa: '納品', primaryJa: 'チェック' }
+  { panel: 'Deliver', primary: 'Check', route: '/check', panelJa: '納品', primaryJa: 'チェック' }
 ]
 
 /** What opening a page may ask Revit: reads only. Anything that starts work, writes or sends is not one. */
@@ -197,7 +197,10 @@ describe('App', () => {
     it.each([
       { address: '/georeference', entry: 'Coordinates' },
       { address: '/export/geopackage', entry: 'GeoPackage' },
+      { address: '/check/drift', entry: 'Check' },
+      { address: '/gis-standard', entry: 'Check' },
       { address: '/gis-standard/drift', entry: 'Check' },
+      { address: '/import', entry: 'PLATEAU Context' },
       { address: '/sync/receive', entry: 'Kanizu Sync' },
       { address: '/sync/review', entry: 'Kanizu Sync' },
       { address: '/sync/send', entry: 'Kanizu Sync' }
@@ -209,8 +212,8 @@ describe('App', () => {
       expect(audits()).toEqual([])
     })
 
-    it('opens the drift address on the GDB edits tab of Check', async () => {
-      const target = await open('#/gis-standard/drift')
+    it.each(['/check/drift', '/gis-standard/drift'])('opens %s on the GDB edits tab of Check', async (address) => {
+      const target = await open(`#${address}`)
       const tab = Array.from(target.querySelectorAll('main [role="radio"]')).find((radio) => radio.getAttribute('aria-checked') === 'true')
       expect(tab?.textContent?.trim()).toBe('GDB edits')
       // The drift file is read for the tab. The model audit waits for Check model, on this tab and after a document switch.
@@ -227,7 +230,7 @@ describe('App', () => {
       expect(label(current(target))).toBe('Kanizu Sync')
       expect(window.location.hash).toBe('#/sync/send')
       const tab = Array.from(target.querySelectorAll('main [role="radio"]')).find((radio) => radio.getAttribute('aria-checked') === 'true')
-      expect(tab?.textContent?.trim()).toBe('Send')
+      expect(tab?.textContent?.trim()).toBe('Send changes')
       expect(web.sent('gisStandard.inspect')).toEqual([])
       expect(writes()).toEqual([])
     })
@@ -259,7 +262,7 @@ describe('App', () => {
     })
 
     it('waits for Check model, then audits once and offers the repair', async () => {
-      const target = await open('#/gis-standard')
+      const target = await open('#/check')
 
       expect(audits()).toEqual([])
       expect(guide(target)).toContain('This model has not been checked yet')
@@ -281,7 +284,7 @@ describe('App', () => {
 
     it('offers Check model and its guide in Japanese, from the host table', async () => {
       language = 'japanese'
-      const target = await open('#/gis-standard')
+      const target = await open('#/check')
       const strings = hostStrings('japanese').strings
 
       expect(strings['GisStandard.CheckModel']).toBe('モデルをチェック')
@@ -308,7 +311,7 @@ describe('App', () => {
     })
 
     it('shows nothing of a model audit that answers after the document changed, and offers no repair for it', async () => {
-      const target = await open('#/gis-standard')
+      const target = await open('#/check')
       checkModelButton(target)!.click()
       await flush()
       const stale = audits()[0]
@@ -403,19 +406,19 @@ describe('App', () => {
     })
 
     it('opens the same dialog from the sidebar, and a job chosen afterwards opens normally', async () => {
-      const target = await open('#/gis-standard/drift')
+      const target = await open('#/check/drift')
       const button = settingsButton(target)
       expect(button.getAttribute('aria-haspopup')).toBe('dialog')
 
       button.click()
       await flush()
       expect(settings()).toHaveLength(1)
-      expect(window.location.hash).toBe('#/gis-standard/drift')
+      expect(window.location.hash).toBe('#/check/drift')
       await dismiss()
 
       await hostNavigates('/settings')
       expect(settings()).toHaveLength(1)
-      expect(window.location.hash).toBe('#/gis-standard/drift')
+      expect(window.location.hash).toBe('#/check/drift')
       await dismiss()
 
       await hostNavigates('/export')

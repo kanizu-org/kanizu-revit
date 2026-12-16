@@ -2,6 +2,8 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Reflection.Metadata;
+using System.Reflection.PortableExecutable;
 using System.Runtime.InteropServices;
 using RevitGeoSuite.FloorPlanExport.Core.Standards;
 using RevitGeoSuite.SharedUI.Localization;
@@ -46,9 +48,9 @@ public sealed class KanizuRibbonLayoutTests : IDisposable
             {
                 ("Project", "Project", "/project"),
                 ("Station", "Kanizu Sync", "/sync"),
-                ("Station", "PLATEAU Context", "/import"),
+                ("Station", "PLATEAU Context", "/context"),
                 ("Deliver", "Export", "/export"),
-                ("Deliver", "Check", "/gis-standard"),
+                ("Deliver", "Check", "/check"),
             },
             primaries.Select(p => (p.Name, p.Label, p.Route)));
     }
@@ -69,6 +71,59 @@ public sealed class KanizuRibbonLayoutTests : IDisposable
         Assert.All(KanizuRibbonLayout.Panels.SelectMany(panel => panel.Jobs), job => Assert.Contains(job.Stack.Count, new[] { 0, 2, 3 }));
         Assert.Equal("/georeference", Button("GeoreferenceSetup").Route);
         Assert.Equal("/settings", Button("KanizuSettings").Route);
+    }
+
+    [Fact]
+    public void KanizuSyncIsASplitButtonWhoseMenuPullsAndSendsInTheWebShellsWords()
+    {
+        RibbonJobSpec sync = KanizuRibbonLayout.Panels.SelectMany(panel => panel.Jobs).Single(job => job.Primary.Id == KanizuRibbonLayout.SyncButtonId);
+        Assert.Equal("KanizuSyncMenu", sync.SplitId);
+        Assert.Equal(new[] { "KanizuSyncPull", "KanizuSyncSend" }, sync.Menu.Select(button => button.Id));
+        Assert.Equal(new[] { "/sync/review", "/sync/send" }, sync.Menu.Select(button => button.Route));
+        Assert.All(KanizuRibbonLayout.Panels.SelectMany(panel => panel.Jobs).Where(job => job != sync), job => Assert.Empty(job.Menu));
+
+        // The labels are the UiLocalizer strings the web shell's Sync tabs show, in both languages.
+        Assert.Equal(new[] { "Pull latest", "Send changes" }, sync.Menu.Select(button => button.Label.English));
+        Assert.Equal(new[] { "最新を取り込む", "変更を送る" }, sync.Menu.Select(button => button.Label.Japanese));
+        foreach (UiLanguage language in new[] { UiLanguage.English, UiLanguage.Japanese })
+        {
+            Assert.Equal(UiLocalizer.Text(language, KanizuRibbonLayout.SyncPullKey), sync.Menu[0].Label.In(language));
+            Assert.Equal(UiLocalizer.Text(language, KanizuRibbonLayout.SyncSendKey), sync.Menu[1].Label.In(language));
+        }
+
+        // Neither item does anything on its own: both open a review in the shared window.
+        Assert.All(sync.Menu, button => Assert.Contains("nothing", button.ToolTip.English));
+    }
+
+    // Revit draws a split button's face from its first item and ignores the split's own text and tooltip,
+    // so the round-trip word goes to that PushButton. RevitAPIUI loads only inside Revit: read the
+    // declared types from the built Shell's metadata.
+    [Fact]
+    public void TheNotifierLabelsTheKanizuSyncFaceButtonNotItsSplit()
+    {
+        using var pe = new PEReader(File.OpenRead(Path.Combine(AppContext.BaseDirectory, "RevitGeoSuite.Shell.dll")));
+        MetadataReader reader = pe.GetMetadataReader();
+        TypeDefinition Type(string name) => reader.TypeDefinitions.Select(reader.GetTypeDefinition).Single(type => reader.GetString(type.Name) == name);
+        string ClassName(ref BlobReader blob)
+        {
+            Assert.Equal(SignatureTypeCode.TypeHandle, blob.ReadSignatureTypeCode());
+            return reader.GetString(reader.GetTypeReference((TypeReferenceHandle)blob.ReadTypeHandle()).Name);
+        }
+
+        PropertyDefinition face = Type("KanizuRibbon").GetProperties().Select(reader.GetPropertyDefinition).Single(property => reader.GetString(property.Name) == "SyncButton");
+        BlobReader faceType = reader.GetBlobReader(face.Signature);
+        faceType.ReadSignatureHeader();
+        Assert.Equal(0, faceType.ReadCompressedInteger());
+        Assert.Equal("PushButton", ClassName(ref faceType));
+
+        MethodDefinition attach = Type("GisStandardNotifier").GetMethods().Select(reader.GetMethodDefinition).Single(method => reader.GetString(method.Name) == "Attach");
+        BlobReader parameters = reader.GetBlobReader(attach.Signature);
+        parameters.ReadSignatureHeader();
+        Assert.Equal(3, parameters.ReadCompressedInteger());
+        Assert.Equal(SignatureTypeCode.Void, parameters.ReadSignatureTypeCode());
+        Assert.Equal("UIControlledApplication", ClassName(ref parameters));
+        Assert.Equal("PushButton", ClassName(ref parameters));
+        Assert.Equal("PushButton", ClassName(ref parameters));
     }
 
     [Fact]
@@ -178,25 +233,37 @@ public sealed class KanizuRibbonLayoutTests : IDisposable
     [Fact]
     public void CheckKeepsItsNameWhateverTheStatus()
     {
-        Assert.Equal("Check", KanizuRibbonLayout.CheckText(UiLanguage.English, null, null, 0));
-        Assert.Equal("チェック", KanizuRibbonLayout.CheckText(UiLanguage.Japanese, null, null, 3));
-        Assert.Equal("Check\nCurrent · 1 GDB edit", KanizuRibbonLayout.CheckText(UiLanguage.English, "Current", null, 1));
-        Assert.Equal("Check\nCurrent · In sync · 2 GDB edits", KanizuRibbonLayout.CheckText(UiLanguage.English, "Current", "In sync", 2));
-        Assert.Equal("チェック\nCurrent · GDB の編集 2 件", KanizuRibbonLayout.CheckText(UiLanguage.Japanese, "Current", null, 2));
+        Assert.Equal("Check", KanizuRibbonLayout.CheckText(UiLanguage.English, null));
+        Assert.Equal("チェック", KanizuRibbonLayout.CheckText(UiLanguage.Japanese, null));
+        Assert.Equal("Check\nCurrent", KanizuRibbonLayout.CheckText(UiLanguage.English, "Current"));
+        Assert.Equal("チェック\n最新", KanizuRibbonLayout.CheckText(UiLanguage.Japanese, "最新"));
+        Assert.DoesNotContain("GIS standard", KanizuRibbonLayout.CheckText(UiLanguage.English, "Current"));
+    }
 
-        // Too long for the button with the state word: the count moves to the tooltip.
-        Assert.Equal("Check\nBehind (v3) · Both changed", KanizuRibbonLayout.CheckText(UiLanguage.English, "Behind (v3)", "Both changed", 12));
+    [Fact]
+    public void KanizuSyncShowsTheRoundTripWordAndTheWaitingEdits()
+    {
+        // No station folder yet: the plain two-line name.
+        Assert.Equal("Kanizu\nSync", KanizuRibbonLayout.SyncText(UiLanguage.English, null, 0));
+        Assert.Equal("Kanizu\n同期", KanizuRibbonLayout.SyncText(UiLanguage.Japanese, null, 0));
 
-        foreach (UiLanguage language in new[] { UiLanguage.English, UiLanguage.Japanese })
-        {
-            string text = KanizuRibbonLayout.CheckText(language, "Current", "In sync", 4);
-            Assert.DoesNotContain("GIS standard", text);
-            Assert.StartsWith(KanizuRibbonLayout.CheckLabel.In(language) + "\n", text);
-            Assert.DoesNotContain("GIS standard", KanizuRibbonLayout.WaitingHint(language, 4));
-        }
+        Assert.Equal("Kanizu Sync\nIn sync", KanizuRibbonLayout.SyncText(UiLanguage.English, "In sync", 0));
+        Assert.Equal("Kanizu Sync\nGDB ahead · 2 GDB edits", KanizuRibbonLayout.SyncText(UiLanguage.English, "GDB ahead", 2));
+        Assert.Equal("Kanizu Sync\n1 GDB edit", KanizuRibbonLayout.SyncText(UiLanguage.English, null, 1));
+        Assert.Equal("Kanizu 同期\n両方で変更あり · GDB の編集 3 件", KanizuRibbonLayout.SyncText(UiLanguage.Japanese, "両方で変更あり", 3));
 
-        Assert.Contains("Open Check", KanizuRibbonLayout.WaitingHint(UiLanguage.English, 1));
+        // Too long for the button with the word: the count stays in the tooltip.
+        Assert.Equal("Kanizu Sync\nBoth changed since the send", KanizuRibbonLayout.SyncText(UiLanguage.English, "Both changed since the send", 12));
+
+        Assert.Equal(
+            $"{KanizuRibbonLayout.SyncToolTip.English}\nThe GDB holds edits.\n{KanizuRibbonLayout.WaitingHint(UiLanguage.English, 2)}",
+            KanizuRibbonLayout.SyncToolTipFor(UiLanguage.English, "The GDB holds edits.", 2));
+        Assert.Equal(KanizuRibbonLayout.SyncToolTip.Japanese, KanizuRibbonLayout.SyncToolTipFor(UiLanguage.Japanese, null, 0));
+
+        // The hint sends people to the menu item that shows the edits, in its own words.
         Assert.Contains("1 GDB edit from Kanizu waits", KanizuRibbonLayout.WaitingHint(UiLanguage.English, 1));
+        Assert.Contains("Open Kanizu Sync, then Pull latest", KanizuRibbonLayout.WaitingHint(UiLanguage.English, 1));
+        Assert.Contains("「最新を取り込む」", KanizuRibbonLayout.WaitingHint(UiLanguage.Japanese, 1));
     }
 
     // The single "Kanizu Revit" panel at df4eedbd, in its order. Saved shortcuts, Quick Access Toolbar
@@ -218,7 +285,7 @@ public sealed class KanizuRibbonLayoutTests : IDisposable
             KanizuRibbonLayout.CommandId(KanizuRibbonLayout.CompatibilityPanelName, "SendToKanizu"));
 
         // No earlier ID collides with a visible one: every full command ID is registered once.
-        var visibleIds = KanizuRibbonLayout.Panels.SelectMany(panel => panel.Jobs.SelectMany(job => new[] { job.Primary }.Concat(job.Stack)).Select(button => KanizuRibbonLayout.CommandId(panel.Name, button.Id)));
+        var visibleIds = KanizuRibbonLayout.Panels.SelectMany(panel => panel.Jobs.SelectMany(job => new[] { job.Primary }.Concat(job.Menu).Concat(job.Stack)).Select(button => KanizuRibbonLayout.CommandId(panel.Name, button.Id)));
         var earlierIds = KanizuRibbonLayout.CompatibilityButtons.Select(button => KanizuRibbonLayout.CommandId(KanizuRibbonLayout.CompatibilityPanelName, button.Id));
         var all = visibleIds.Concat(earlierIds).ToArray();
         Assert.Equal(all.Length, all.Distinct().Count());
@@ -273,35 +340,30 @@ public sealed class KanizuRibbonLayoutTests : IDisposable
         Assert.Equal(status.ShortLabel, KanizuRibbonLayout.CheckState(status).English);
         Assert.Equal(status.Summary, KanizuRibbonLayout.CheckSummary(status).English);
 
-        string englishText = KanizuRibbonLayout.CheckText(UiLanguage.English, KanizuRibbonLayout.CheckState(status).In(UiLanguage.English), "In sync", 2);
-        string englishTip = KanizuRibbonLayout.CheckToolTipFor(UiLanguage.English, status, "Revit and the GDB match.", 2);
-        Assert.Equal($"Check\n{status.ShortLabel} · In sync", englishText.Replace(" · 2 GDB edits", string.Empty));
-        Assert.Equal($"{status.Summary}\nRevit and the GDB match.\n{KanizuRibbonLayout.WaitingHint(UiLanguage.English, 2)}", englishTip);
+        string englishText = KanizuRibbonLayout.CheckText(UiLanguage.English, KanizuRibbonLayout.CheckState(status).In(UiLanguage.English));
+        Assert.Equal($"Check\n{status.ShortLabel}", englishText);
 
-        // Switching to Japanese relabels the state, the summary and the hints, and keeps the count.
+        // Switching to Japanese relabels the state and the summary.
         string japaneseState = KanizuRibbonLayout.CheckState(status).In(UiLanguage.Japanese);
-        string japaneseText = KanizuRibbonLayout.CheckText(UiLanguage.Japanese, japaneseState, "同期済み", 2);
-        string japaneseTip = KanizuRibbonLayout.CheckToolTipFor(UiLanguage.Japanese, status, "Revit と GDB は一致しています。", 2);
-        Assert.StartsWith("チェック\n" + japaneseState + " · 同期済み", japaneseText);
-        Assert.Contains("GDB の編集 2 件", japaneseText);
+        string japaneseText = KanizuRibbonLayout.CheckText(UiLanguage.Japanese, japaneseState);
+        string japaneseTip = KanizuRibbonLayout.CheckSummary(status).In(UiLanguage.Japanese);
+        Assert.Equal("チェック\n" + japaneseState, japaneseText);
         Assert.DoesNotContain(status.ShortLabel, japaneseText);
         Assert.Contains(japaneseState, c => c >= '\u3040' && c <= '\u9FFF');
         Assert.DoesNotContain(status.Summary, japaneseTip);
         Assert.DoesNotContain("Kanizu GIS standard", japaneseTip);
         Assert.DoesNotContain("Run Set up model", japaneseTip);
-        Assert.StartsWith(KanizuRibbonLayout.CheckSummary(status).Japanese + "\nRevit と GDB は一致しています。\n", japaneseTip);
-        Assert.EndsWith(KanizuRibbonLayout.WaitingHint(UiLanguage.Japanese, 2), japaneseTip);
         if (status.ModelVersion is int modelVersion)
         {
             Assert.Contains(modelVersion.ToString(), japaneseTip);
         }
 
         // And back: the English returns unchanged.
-        Assert.Equal(englishTip, KanizuRibbonLayout.CheckToolTipFor(UiLanguage.English, status, "Revit and the GDB match.", 2));
+        Assert.Equal(status.Summary, KanizuRibbonLayout.CheckSummary(status).In(UiLanguage.English));
     }
 
     [Fact]
-    public void CheckStatesAreDistinctInEachLanguageAndTheToolTipSkipsMissingHints()
+    public void CheckStatesAreDistinctInEachLanguage()
     {
         GisStandardStatus[] statuses = StandardStates().Select(row => Status((string)row[0], (string)row[1])).ToArray();
         foreach (UiLanguage language in new[] { UiLanguage.English, UiLanguage.Japanese })
@@ -312,9 +374,8 @@ public sealed class KanizuRibbonLayoutTests : IDisposable
         }
 
         GisStandardStatus current = Status(GisStandard.Version.ToString(), string.Empty);
-        Assert.Equal("Kanizu GIS standard " + GisStandard.Version + ": current.", KanizuRibbonLayout.CheckToolTipFor(UiLanguage.English, current, null, 0));
-        Assert.Equal(KanizuRibbonLayout.CheckSummary(current).Japanese, KanizuRibbonLayout.CheckToolTipFor(UiLanguage.Japanese, current, null, 0));
-        Assert.Equal("チェック", KanizuRibbonLayout.CheckText(UiLanguage.Japanese, null, null, 0));
+        Assert.Equal("Kanizu GIS standard " + GisStandard.Version + ": current.", KanizuRibbonLayout.CheckSummary(current).In(UiLanguage.English));
+        Assert.Equal("チェック", KanizuRibbonLayout.CheckText(UiLanguage.Japanese, null));
         Assert.Equal(KanizuRibbonLayout.CheckToolTip.Japanese, KanizuRibbonLayout.CheckToolTip.In(UiLanguage.Japanese));
     }
 }

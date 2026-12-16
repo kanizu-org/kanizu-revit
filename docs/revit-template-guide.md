@@ -20,10 +20,10 @@ The **Kanizu Revit** ribbon organizes commands into three panels:
 | Panel | Buttons | Template and sync role |
 | --- | --- | --- |
 | Project | **Project**, **New project**, **Coordinates** | Create a project from the template, run **Generate Starter Kit...**, or set coordinates. **New project** is native and works without WebView2 or an open document. |
-| Station | **Kanizu Sync**, **Native Sync from Kanizu**, **Contractor handover check**, **PLATEAU Context** | Sync with Kanizu bundles, run the native handover receipt check, or import PLATEAU context. **Native Sync from Kanizu** and **Contractor handover check** work without WebView2. |
-| Deliver | **Export**, **Settings**, **Updates**, **Help**, **Check** | Export 2D and 3D packages, change settings, or open **GIS standard** (`#/gis-standard`) through **Check**. |
+| Station | **Kanizu Sync**, **Native Sync from Kanizu**, **Contractor handover check**, **PLATEAU Context** | Sync with Kanizu bundles, run the native handover receipt check, or import PLATEAU context. The **Kanizu Sync** menu opens **Pull latest** and **Send changes** for review. **Native Sync from Kanizu** and **Contractor handover check** work without WebView2. |
+| Deliver | **Export**, **Settings**, **Updates**, **Help**, **Check** | Export 2D and 3D packages, change settings, or open **GIS standard** (`#/check`) through **Check**. |
 
-Opening **Check** (`#/gis-standard`) reads and changes nothing on its own. Click **Check model** to audit the active document, then review the preview before clicking an apply button.
+Opening **Check** (`#/check`) reads and changes nothing on its own. Click **Check model** to audit the active document, then review the preview before clicking an apply button.
 
 ## Prepare the Starter Kit and templates
 
@@ -323,7 +323,7 @@ Templates and export views must also satisfy these hygiene rules:
 
 ### Template mode and Project mode readiness
 
-Open **Check** (`#/gis-standard`) on the **Deliver** panel and click **Check model**. Confirm **Template** mode reaches 100% ready before saving a reusable `.rte`:
+Open **Check** (`#/check`) on the **Deliver** panel and click **Check model**. Confirm **Template** mode reaches 100% ready before saving a reusable `.rte`:
 
 | Check group | Template mode (`.rte`) | Project mode (`.rvt`) |
 | --- | --- | --- |
@@ -340,7 +340,7 @@ Open **Check** (`#/gis-standard`) on the **Deliver** panel and click **Check mod
 
 ### Validate external `.rfa` folders
 
-In **Check** (`#/gis-standard`), click **Validate .rfa folder...** to inspect a folder of external `.rfa` files read-only against `standards/families.json`, opening parameter GUIDs and bindings, and closed domains before loading them into a template.
+In **Check** (`#/check`), click **Validate .rfa folder...** to inspect a folder of external `.rfa` files read-only against `standards/families.json`, opening parameter GUIDs and bindings, and closed domains before loading them into a template.
 
 ### Verify Starter Kit build packages
 

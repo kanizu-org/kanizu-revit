@@ -1502,7 +1502,7 @@
       step === 'source' || !source
         ? null
         : {
-            route: '/import',
+            route: '/context',
             steps: flowSteps,
             current: flowCurrent,
             completed: flowCompleted,

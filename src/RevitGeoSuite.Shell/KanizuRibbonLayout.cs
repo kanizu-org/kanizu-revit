@@ -22,6 +22,9 @@ internal readonly struct RibbonText
     public string Japanese { get; }
 
     public string In(UiLanguage language) => language == UiLanguage.Japanese ? Japanese : English;
+
+    /// <summary>A UiLocalizer string in both languages: the same words the web shell shows for that key.</summary>
+    public static RibbonText Ui(string key) => new(UiLocalizer.Text(UiLanguage.English, key), UiLocalizer.Text(UiLanguage.Japanese, key));
 }
 
 /// <summary>A class Revit loads by name for a button: its command or its availability class.</summary>
@@ -78,14 +81,28 @@ internal sealed class RibbonButtonSpec
 internal sealed class RibbonJobSpec
 {
     public RibbonJobSpec(RibbonButtonSpec primary, params RibbonButtonSpec[] stack)
+        : this(primary, Array.Empty<RibbonButtonSpec>(), stack)
+    {
+    }
+
+    public RibbonJobSpec(RibbonButtonSpec primary, IReadOnlyList<RibbonButtonSpec> menu, params RibbonButtonSpec[] stack)
     {
         Primary = primary;
+        Menu = menu;
         Stack = stack;
     }
 
     public RibbonButtonSpec Primary { get; }
 
+    /// <summary>
+    /// With items, the large button is a split button named <see cref="SplitId"/>. Its face keeps the job's
+    /// name and opens the job; its menu lists the job, then these.
+    /// </summary>
+    public IReadOnlyList<RibbonButtonSpec> Menu { get; }
+
     public IReadOnlyList<RibbonButtonSpec> Stack { get; }
+
+    public string SplitId => Primary.Id + "Menu";
 }
 
 internal sealed class RibbonPanelSpec
@@ -123,6 +140,18 @@ internal static class KanizuRibbonLayout
     public static readonly RibbonText CheckToolTip = new(
         "Open Check: where the active model stands against the Kanizu GIS standard. Opening it changes nothing.",
         "チェックを開きます。アクティブなモデルが Kanizu GIS 標準をどこまで満たしているかを表示します。開くだけでは何も変更しません。");
+
+    public const string SyncButtonId = "KanizuSync";
+
+    /// <summary>The Kanizu Sync menu's words: UiLocalizer keys the web shell's Sync tabs read too.</summary>
+    public const string SyncPullKey = "Sync.Action.Pull";
+    public const string SyncSendKey = "Sync.Action.Send";
+
+    public static readonly RibbonText SyncLabel = new("Kanizu\nSync", "Kanizu\n同期");
+
+    public static readonly RibbonText SyncToolTip = new(
+        "Open Kanizu Sync to review what comes from Kanizu and what goes to it. Opening it sends and writes nothing.",
+        "Kanizu 同期を開き、Kanizu から届く内容と Kanizu へ送る内容を確認します。開くだけでは何も送信・書き込みしません。");
 
     public static readonly RibbonText SyncNeedsProject = new(
         "Open a project model to use Kanizu Sync. To create one from a Kanizu bundle, use Native Sync from Kanizu.",
@@ -167,15 +196,36 @@ internal static class KanizuRibbonLayout
             new RibbonText("Station", "駅"),
             new RibbonJobSpec(
                 new RibbonButtonSpec(
-                    "KanizuSync",
+                    SyncButtonId,
                     RibbonClass.Shell(nameof(KanizuSyncCommand)),
                     null,
                     RibbonIconKind.WebSend,
-                    new RibbonText("Kanizu\nSync", "Kanizu\n同期"),
-                    new RibbonText(
-                        "Open Kanizu Sync to review what comes from Kanizu and what goes to it. Opening it sends and writes nothing.",
-                        "Kanizu 同期を開き、Kanizu から届く内容と Kanizu へ送る内容を確認します。開くだけでは何も送信・書き込みしません。"),
+                    SyncLabel,
+                    SyncToolTip,
                     KanizuSyncCommand.Route),
+                new[]
+                {
+                    new RibbonButtonSpec(
+                        "KanizuSyncPull",
+                        RibbonClass.Shell(nameof(KanizuSyncPullCommand)),
+                        null,
+                        RibbonIconKind.WebBootstrapSync,
+                        RibbonText.Ui(SyncPullKey),
+                        new RibbonText(
+                            "Open Kanizu Sync on the GDB edits from Kanizu that wait for this model, to take them in. Opening it changes nothing.",
+                            "Kanizu 同期を開き、このモデルを待っている Kanizu からの GDB の編集を表示して取り込みます。開くだけでは何も変更しません。"),
+                        KanizuSyncPullCommand.Route),
+                    new RibbonButtonSpec(
+                        "KanizuSyncSend",
+                        RibbonClass.Shell(nameof(KanizuSyncSendCommand)),
+                        null,
+                        RibbonIconKind.WebSend,
+                        RibbonText.Ui(SyncSendKey),
+                        new RibbonText(
+                            "Open Kanizu Sync on Send, to review what goes to Kanizu before you send it. Opening it sends nothing.",
+                            "Kanizu 同期の送信を開き、Kanizu へ送る内容を送信前に確認します。開くだけでは何も送信しません。"),
+                        KanizuSyncSendCommand.Route),
+                },
                 new RibbonButtonSpec(
                     "SyncFromKanizuBootstrap",
                     RibbonClass.Shell(nameof(SyncFromKanizuBootstrapCommand)),
@@ -292,7 +342,7 @@ internal static class KanizuRibbonLayout
     public static string CommandId(string panelName, string buttonId) => $"CustomCtrl_%CustomCtrl_%{App.TabName}%{panelName}%{buttonId}";
 
     public static IEnumerable<RibbonButtonSpec> Buttons =>
-        Panels.SelectMany(panel => panel.Jobs).SelectMany(job => new[] { job.Primary }.Concat(job.Stack));
+        Panels.SelectMany(panel => panel.Jobs).SelectMany(job => new[] { job.Primary }.Concat(job.Menu).Concat(job.Stack));
 
     public static RibbonButtonSpec Button(string id) => Buttons.Single(button => button.Id == id);
 
@@ -338,8 +388,8 @@ internal static class KanizuRibbonLayout
 
     public static string WaitingHint(UiLanguage language, int count) =>
         language == UiLanguage.Japanese
-            ? $"Kanizu からの {WaitingLabel(language, count)}がこのモデルを待っています。チェックを開き、「GDB の編集」で確認してください。"
-            : $"{WaitingLabel(language, count)} from Kanizu {(count == 1 ? "waits" : "wait")} for this model. Open Check, then GDB edits, to review them.";
+            ? $"Kanizu からの {WaitingLabel(language, count)}がこのモデルを待っています。Kanizu 同期の「{RibbonText.Ui(SyncPullKey).Japanese}」で確認してください。"
+            : $"{WaitingLabel(language, count)} from Kanizu {(count == 1 ? "waits" : "wait")} for this model. Open Kanizu Sync, then {RibbonText.Ui(SyncPullKey).English}, to review them.";
 
     /// <summary>The model's state on the Check button. The English matches <see cref="GisStandardStatus.ShortLabel"/>.</summary>
     public static RibbonText CheckState(GisStandardStatus status) => status.State switch
@@ -376,13 +426,35 @@ internal static class KanizuRibbonLayout
             "Kanizu GIS標準：未設定です。「モデルの設定」を実行してください。"),
     };
 
+    /// <summary>The Check button's text: its label, then the model's standard state when one is shown.</summary>
+    public static string CheckText(UiLanguage language, string? shortLabel) =>
+        string.IsNullOrEmpty(shortLabel) ? CheckLabel.In(language) : CheckLabel.In(language) + "\n" + shortLabel;
+
+    private const int MaxSecondLine = 32;
+
     /// <summary>
-    /// The Check tooltip for a model: its standard summary, then the round-trip hint and the waiting GDB
-    /// edits when there are any. The round-trip hint comes already localized from the web shell's strings.
+    /// The Kanizu Sync face: its name, then the round-trip word and the waiting GDB edits when there are
+    /// any. The count joins the word only while the line stays short. The word comes already localized
+    /// from the web shell's strings, so the ribbon and the status bar say the same thing.
     /// </summary>
-    public static string CheckToolTipFor(UiLanguage language, GisStandardStatus status, string? roundTripHint, int waiting)
+    public static string SyncText(UiLanguage language, string? stateWord, int waiting)
     {
-        string tooltip = CheckSummary(status).In(language);
+        if (string.IsNullOrEmpty(stateWord) && waiting <= 0)
+        {
+            return SyncLabel.In(language);
+        }
+
+        string count = waiting > 0 ? WaitingLabel(language, waiting) : string.Empty;
+        string second = string.IsNullOrEmpty(stateWord) ? count
+            : waiting > 0 && (stateWord + " · " + count).Length <= MaxSecondLine ? stateWord + " · " + count
+            : stateWord!;
+        return SyncLabel.In(language).Replace("\n", " ") + "\n" + second;
+    }
+
+    /// <summary>The Kanizu Sync tooltip: what it opens, then the round-trip hint and the waiting GDB edits when there are any.</summary>
+    public static string SyncToolTipFor(UiLanguage language, string? roundTripHint, int waiting)
+    {
+        string tooltip = SyncToolTip.In(language);
         if (!string.IsNullOrEmpty(roundTripHint))
         {
             tooltip += "\n" + roundTripHint;
@@ -394,25 +466,5 @@ internal static class KanizuRibbonLayout
         }
 
         return tooltip;
-    }
-
-    private const int MaxSecondLine = 32;
-
-    /// <summary>
-    /// The Check button's text: its label, then the model's state when one is shown. The waiting count
-    /// joins the state only while the line stays short.
-    /// </summary>
-    public static string CheckText(UiLanguage language, string? shortLabel, string? stateWord, int waiting)
-    {
-        string label = CheckLabel.In(language);
-        if (string.IsNullOrEmpty(shortLabel))
-        {
-            return label;
-        }
-
-        string second = shortLabel + (stateWord == null ? string.Empty : " · " + stateWord);
-        string withCount = waiting > 0 ? second + " · " + WaitingLabel(language, waiting) : second;
-        bool countOnButton = stateWord == null || withCount.Length <= MaxSecondLine;
-        return label + "\n" + (countOnButton ? withCount : second);
     }
 }

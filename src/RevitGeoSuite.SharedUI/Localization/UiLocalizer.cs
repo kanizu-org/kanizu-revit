@@ -6,17 +6,32 @@ namespace RevitGeoSuite.SharedUI.Localization;
 
 public sealed class UiLocalizer : INotifyPropertyChanged
 {
+    // Declared before Instance: static fields initialize in order, and the instance reads these.
+    private static readonly IReadOnlyDictionary<UiLanguage, IReadOnlyDictionary<string, string>> Dictionaries = CreateDictionaries();
+
     private readonly UiSettingsStore settingsStore = new UiSettingsStore();
-    private readonly IReadOnlyDictionary<UiLanguage, IReadOnlyDictionary<string, string>> dictionaries;
     private UiLanguage currentLanguage;
 
     private UiLocalizer()
     {
-        dictionaries = CreateDictionaries();
         currentLanguage = settingsStore.Load();
     }
 
     public static UiLocalizer Instance { get; } = new UiLocalizer();
+
+    /// <summary>
+    /// A string in a given language, whatever language is current: for native text that carries both
+    /// languages, such as the ribbon, and must use the same words as the web shell.
+    /// </summary>
+    public static string Text(UiLanguage language, string key)
+    {
+        if (Dictionaries[language].TryGetValue(key, out string? value) || Dictionaries[UiLanguage.English].TryGetValue(key, out value))
+        {
+            return value;
+        }
+
+        return key;
+    }
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -34,13 +49,13 @@ public sealed class UiLocalizer : INotifyPropertyChanged
 
     public string Get(string key)
     {
-        if (dictionaries.TryGetValue(currentLanguage, out IReadOnlyDictionary<string, string>? currentDictionary) &&
+        if (Dictionaries.TryGetValue(currentLanguage, out IReadOnlyDictionary<string, string>? currentDictionary) &&
             currentDictionary.TryGetValue(key, out string? localizedValue))
         {
             return localizedValue;
         }
 
-        if (dictionaries.TryGetValue(UiLanguage.English, out IReadOnlyDictionary<string, string>? englishDictionary) &&
+        if (Dictionaries.TryGetValue(UiLanguage.English, out IReadOnlyDictionary<string, string>? englishDictionary) &&
             englishDictionary.TryGetValue(key, out string? englishValue))
         {
             return englishValue;
@@ -56,7 +71,7 @@ public sealed class UiLocalizer : INotifyPropertyChanged
     /// </summary>
     public IReadOnlyDictionary<string, string> GetAllStrings()
     {
-        if (dictionaries.TryGetValue(currentLanguage, out IReadOnlyDictionary<string, string>? currentDictionary))
+        if (Dictionaries.TryGetValue(currentLanguage, out IReadOnlyDictionary<string, string>? currentDictionary))
         {
             // Cast to IDictionary to disambiguate from Dictionary(int capacity) overload.
             return new Dictionary<string, string>((IDictionary<string, string>)currentDictionary);
@@ -280,7 +295,6 @@ public sealed class UiLocalizer : INotifyPropertyChanged
                 ["Project.Step.Sync.Checking"] = "Checking for GDB edits…",
                 ["Project.Step.Sync.Unknown"] = "Revit could not say whether GDB edits wait for this model.",
                 ["Project.Step.Sync.Waiting"] = "{0} GDB edit(s) wait for review. Sending now would write the model's values over them.",
-                ["Project.Step.Sync.Action"] = "Review edits",
                 ["Project.Step.Sync.None"] = "No GDB edits wait for this model.",
                 ["Project.Outcome.Title"] = "Last run",
                 ["Project.Outcome.None"] = "Revit has no sync or export outcome for this project yet.",
@@ -293,9 +307,9 @@ public sealed class UiLocalizer : INotifyPropertyChanged
                 ["Sync.None.Hint"] = "Kanizu Sync works on an open Revit project. Open one, or use New project or Native Sync from Kanizu on the Revit ribbon to start a station project.",
                 ["Sync.Tabs"] = "Kanizu Sync steps",
                 ["Sync.Tab.Receive"] = "Receive",
-                ["Sync.Tab.Review"] = "Review edits",
-                ["Sync.Tab.ReviewCount"] = "Review edits ({0})",
-                ["Sync.Tab.Send"] = "Send",
+                ["Sync.Action.Pull"] = "Pull latest",
+                ["Sync.Action.PullCount"] = "Pull latest ({0})",
+                ["Sync.Action.Send"] = "Send changes",
                 ["Sync.NoStation"] = "No station linked yet",
                 ["Sync.Receive.Bundle"] = "Kanizu bundle",
                 ["Sync.Receive.Bundle.Description"] = "The kanizu-bootstrap.json that Kanizu wrote for the station. Reviewing reads it; only Apply changes the project.",
@@ -2564,7 +2578,6 @@ public sealed class UiLocalizer : INotifyPropertyChanged
                 ["Project.Step.Sync.Checking"] = "GDB の編集を確認しています…",
                 ["Project.Step.Sync.Unknown"] = "このモデルを待つ GDB の編集があるかどうか、Revit は確認できませんでした。",
                 ["Project.Step.Sync.Waiting"] = "GDB の編集 {0} 件が確認を待っています。今送ると、モデルの値で上書きされます。",
-                ["Project.Step.Sync.Action"] = "編集を確認",
                 ["Project.Step.Sync.None"] = "このモデルを待つ GDB の編集はありません。",
                 ["Project.Outcome.Title"] = "直近の実行",
                 ["Project.Outcome.None"] = "このプロジェクトには、同期や書き出しの結果がまだありません。",
@@ -2577,9 +2590,9 @@ public sealed class UiLocalizer : INotifyPropertyChanged
                 ["Sync.None.Hint"] = "Kanizu 同期は、開いている Revit プロジェクトに対して行います。プロジェクトを開くか、Revit リボンの 「新規プロジェクト」または「Kanizu から同期（ネイティブ）」 で駅プロジェクトを始めてください。",
                 ["Sync.Tabs"] = "Kanizu 同期の手順",
                 ["Sync.Tab.Receive"] = "受け取る",
-                ["Sync.Tab.Review"] = "編集を確認",
-                ["Sync.Tab.ReviewCount"] = "編集を確認（{0}）",
-                ["Sync.Tab.Send"] = "送る",
+                ["Sync.Action.Pull"] = "最新を取り込む",
+                ["Sync.Action.PullCount"] = "最新を取り込む（{0}）",
+                ["Sync.Action.Send"] = "変更を送る",
                 ["Sync.NoStation"] = "駅はまだリンクされていません",
                 ["Sync.Receive.Bundle"] = "Kanizu バンドル",
                 ["Sync.Receive.Bundle.Description"] = "Kanizu がこの駅のために書き出した kanizu-bootstrap.json です。確認では読み取るだけで、プロジェクトを変更するのは「適用」だけです。",

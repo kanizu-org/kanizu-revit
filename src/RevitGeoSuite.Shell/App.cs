@@ -32,7 +32,7 @@ public sealed class App : IExternalApplication
 
         EnsureRibbonTab(application);
         KanizuRibbon.Instance.Attach(application);
-        GisStandardNotifier.Instance.Attach(application, KanizuRibbon.Instance.CheckButton);
+        GisStandardNotifier.Instance.Attach(application, KanizuRibbon.Instance.CheckButton, KanizuRibbon.Instance.SyncButton);
 
         string? starterKitConfigPath = StarterKitBuildStartupSupport.ResolveAutoRunConfigPath(
             Environment.GetEnvironmentVariable(StarterKitBuildConfig.DefaultConfigEnvironmentVariable),

@@ -235,7 +235,7 @@ describe('SyncRoute', () => {
       const run = web.next('bootstrapSync.run')
       expect(run.payload).toMatchObject({ planId: 'plan-1', documentId: 'doc-a', revision: 7, manifestPath: BUNDLE })
       expect(target.textContent).toContain('Applying to Station.rvt in Revit')
-      expect(tab(target, /^Send$/).disabled).toBe(true)
+      expect(tab(target, /^Send changes$/).disabled).toBe(true)
       web.reply(run, runResult())
       await flush()
 
@@ -587,7 +587,7 @@ describe('SyncRoute', () => {
       await flush()
 
       expect(window.location.hash).toBe('#/sync/send')
-      expect(tab(target, /^Send$/).getAttribute('aria-checked')).toBe('true')
+      expect(tab(target, /^Send changes$/).getAttribute('aria-checked')).toBe('true')
       expect(target.querySelector('[data-testid="send-panel"]')).not.toBeNull()
       expect(target.textContent!.includes('Nothing has been sent')).toBe(hash === '#/send/now')
       expect(web.sent('gisStandard.inspect')).toHaveLength(0)
@@ -720,7 +720,7 @@ describe('SyncRoute', () => {
       web.reply(web.next('project.getSnapshot'), activeProject('doc-a', 8, HIGASHI))
       await flush()
 
-      await openTab(target, /^Send$/)
+      await openTab(target, /^Send changes$/)
       expect(target.querySelector('[data-testid="sync-destination"]')!.textContent).toContain('Higashi-Example')
       // Until the model is read again, nothing of the previous station is left to send to.
       expect(sendBar(target)).not.toContain(FOLDER_A)
@@ -898,7 +898,7 @@ describe('SyncRoute', () => {
 
       expect(target.querySelector('[data-testid="send-panel"]')!.textContent).toContain('3 GDB edit(s) wait for review')
       expect(button(target, /^Send$/)!.disabled).toBe(false)
-      button(target, /^Review edits$/)!.click()
+      button(target, /^Pull latest$/)!.click()
       await flush()
       expect(window.location.hash).toBe('#/sync/review')
     })
@@ -908,13 +908,13 @@ describe('SyncRoute', () => {
     it('counts the waiting GDB edits on its tab and opens the existing GDB edits review', async () => {
       const target = await mountRoute('#/sync/review', { waiting: 3 })
 
-      expect(tab(target, /^Review edits \(3\)$/).getAttribute('aria-checked')).toBe('true')
+      expect(tab(target, /^Pull latest \(3\)$/).getAttribute('aria-checked')).toBe('true')
       const panel = target.querySelector('[data-testid="review-edits-panel"]')!
       expect(panel.textContent).toContain('GDB ahead')
       expect(panel.textContent).toContain('3 edit(s) wait for review')
 
       button(target, /^Review GDB edits$/)!.click()
-      expect(window.location.hash).toBe('#/gis-standard/drift')
+      expect(window.location.hash).toBe('#/check/drift')
       expect(web.sent('gisDrift.inspect')).toHaveLength(0)
       expect(mutations()).toEqual([])
     })
@@ -938,7 +938,7 @@ describe('SyncRoute', () => {
     web.reply(await pressReview(target), plan())
     await flush()
 
-    tab(target, /^Review edits$/).click()
+    tab(target, /^Pull latest$/).click()
     await flush()
     window.dispatchEvent(new HashChangeEvent('hashchange'))
     await flush()
@@ -967,8 +967,8 @@ describe('SyncRoute', () => {
     const target = await mountRoute('#/sync/receive', { language: 'japanese' })
     expect(target.querySelector('h1')!.textContent).toBe('Kanizu 同期')
     expect(tab(target, /^受け取る$/).getAttribute('aria-checked')).toBe('true')
-    expect(tab(target, /^編集を確認$/)).toBeDefined()
-    expect(tab(target, /^送る$/)).toBeDefined()
+    expect(tab(target, /^最新を取り込む$/)).toBeDefined()
+    expect(tab(target, /^変更を送る$/)).toBeDefined()
 
     button(target, /^選ぶ$/)!.click()
     await flush()

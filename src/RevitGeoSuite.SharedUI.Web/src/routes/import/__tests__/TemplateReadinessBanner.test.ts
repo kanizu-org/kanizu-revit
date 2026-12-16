@@ -179,7 +179,7 @@ describe('TemplateReadinessBanner', () => {
     messageHandlers = []
     postedMessages = []
     localStorage.clear()
-    window.location.hash = '#/import'
+    window.location.hash = '#/context'
     vi.resetModules()
     setupMockWebView()
   })
@@ -317,7 +317,7 @@ describe('TemplateReadinessBanner', () => {
     expect(buttonLabels).toContain('Continue anyway')
   })
 
-  it('navigates to #/gis-standard and allows Continue anyway without locking out import', async () => {
+  it('navigates to #/check and allows Continue anyway without locking out import', async () => {
     const { target, flush } = await mountBanner()
 
     reply(sent('gisStandard.templateReadiness')[0], missingTemplateResponse())
@@ -327,7 +327,7 @@ describe('TemplateReadinessBanner', () => {
       b.textContent?.includes('Open GIS standard')
     )!
     openBtn.click()
-    expect(window.location.hash).toBe('#/gis-standard')
+    expect(window.location.hash).toBe('#/check')
 
     const continueBtn = Array.from(target.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
       b.textContent?.includes('Continue anyway')

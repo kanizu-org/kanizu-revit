@@ -12,7 +12,11 @@ public sealed class KanizuSyncCommand : IExternalCommand
 {
     public const string Route = "/sync";
 
-    public Result Execute(ExternalCommandData commandData, ref string message, ElementSet elements)
+    public Result Execute(ExternalCommandData commandData, ref string message, ElementSet elements) =>
+        Open(commandData, Route, ref message);
+
+    /// <summary>Opens Kanizu Sync on <paramref name="route"/>, or says why it cannot without a project model.</summary>
+    internal static Result Open(ExternalCommandData commandData, string route, ref string message)
     {
         try
         {
@@ -24,7 +28,7 @@ public sealed class KanizuSyncCommand : IExternalCommand
                 return Result.Cancelled;
             }
 
-            WebShellWorkspace.Open(commandData.Application.MainWindowHandle, Route, "Nav.Sync");
+            WebShellWorkspace.Open(commandData.Application.MainWindowHandle, route, "Nav.Sync");
             return Result.Succeeded;
         }
         catch (Exception ex)

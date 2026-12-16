@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Media;
 using RevitGeoSuite.Core.Modules;
+using RevitGeoSuite.SharedUI.Theme;
 
 namespace RevitGeoSuite.Shell;
 
@@ -18,7 +19,7 @@ internal static class RibbonIconFactory
     private const double GlyphSize = 20d;
     private const double GlyphOffset = (CanvasSize - GlyphSize) / 2d;
 
-    private static readonly Color Pine = Color.FromRgb(0x14, 0x4A, 0x3F);
+    private static readonly Color Pine = KanizuTokens.Primary;
     private static readonly Color Slate = Color.FromRgb(0x56, 0x60, 0x5C);
 
     public static ImageSource CreateLarge(RibbonIconKind iconKind)
