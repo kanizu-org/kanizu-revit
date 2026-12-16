@@ -1,5 +1,5 @@
 import { request, on } from './rpc'
-import type { JobProgress } from './contracts.generated'
+import type { JobProgress, JobStarted, RpcMethods } from './contracts.generated'
 
 export type { JobProgress }
 
@@ -19,6 +19,11 @@ export interface JobHandle<TResult> {
   cancel: () => void
 }
 
+/** Registered methods that start a host job and reply with its `{ jobId }`. */
+export type JobMethod = {
+  [M in keyof RpcMethods]: RpcMethods[M]['response'] extends JobStarted ? M : never
+}[keyof RpcMethods]
+
 interface StartJobOptions {
   onProgress?: (progress: JobProgress) => void
 }
@@ -30,8 +35,8 @@ interface StartJobOptions {
  * buffered, then replayed — so very fast jobs don't race the reply.
  */
 export function startJob<TResult = unknown>(
-  method: string,
-  payload: unknown,
+  method: JobMethod,
+  payload: RpcMethods[JobMethod]['request'],
   options: StartJobOptions = {}
 ): JobHandle<TResult> {
   let jobId: string | null = null
@@ -88,8 +93,9 @@ export function startJob<TResult = unknown>(
     }
   }
 
-  request<{ jobId?: unknown; error?: unknown }>(method, payload)
-    .then(reply => {
+  request(method, payload)
+    // Read defensively: a reply without a job id fails the job, with the host's error text when it sent one.
+    .then((reply: Partial<JobStarted> & { error?: unknown }) => {
       const startedId = typeof reply?.jobId === 'string' ? reply.jobId.trim() : ''
       if (!startedId) {
         if (!settled) {

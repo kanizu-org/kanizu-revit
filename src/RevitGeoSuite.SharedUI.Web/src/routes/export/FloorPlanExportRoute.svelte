@@ -8,11 +8,7 @@
   import { Banner, Button, Checkbox, Dialog, Progress } from '$lib/kit'
   import { ContinueBar, StepBar, format, workflow, type LocalProblem } from '$lib/shell'
   import type {
-    DialogOpenFolderResponse,
     GisAuditFindingItem,
-    GisDriftWaitingResponse,
-    GisStandardInspectResponse,
-    ExecutionActionResponse,
     ExecutionProgressPayload,
     ExporterInitialStateResponse,
     ExporterRunResponse,
@@ -258,7 +254,7 @@
     currentLoadPending = true
     error = ''
     try {
-      const next = await request<ExporterInitialStateResponse>('floorplan.getInitialState', {})
+      const next = await request('floorplan.getInitialState', {})
       if (epoch !== documentEpoch) return
       applyLoadedState(next)
       settings = cloneSettings(next.settings)
@@ -278,7 +274,7 @@
   async function loadWaitingGdbEdits() {
     const epoch = documentEpoch
     try {
-      const response = await request<GisDriftWaitingResponse>('gisDrift.waiting', {})
+      const response = await request('gisDrift.waiting', {})
       if (epoch === documentEpoch) waitingGdbEdits = response.count
     } catch {
       if (epoch === documentEpoch) waitingGdbEdits = 0
@@ -345,7 +341,7 @@
 
   async function browseOutput() {
     try {
-      const result = await request<DialogOpenFolderResponse>('dialog.openFolder', {
+      const result = await request('dialog.openFolder', {
         initialPath: settings.outputDirectory,
         title: $t('Exporter.OutputFolder', 'Output folder')
       })
@@ -373,7 +369,7 @@
     const epoch = documentEpoch
     busy = true
     try {
-      const next = await request<ExporterInitialStateResponse>('floorplan.saveProfile', {
+      const next = await request('floorplan.saveProfile', {
         scope: 'global',
         name,
         settings
@@ -399,7 +395,7 @@
     const epoch = documentEpoch
     busy = true
     try {
-      const next = await request<ExporterInitialStateResponse>('floorplan.deleteProfile', { scope, name })
+      const next = await request('floorplan.deleteProfile', { scope, name })
       if (epoch !== documentEpoch) return
       applyLoadedState(next)
       settings = cloneSettings(next.settings)
@@ -418,13 +414,13 @@
     selectedFeature = null
     selectedFloorTypes = []
     try {
-      const next = await request<PreviewInitialStateResponse>('floorplan.preparePreview', settings)
+      const next = await request('floorplan.preparePreview', settings)
       previewState = next
       previewView = next.currentView ?? null
       selectedCategory = next.supportedCategories[0] ?? ''
       await i18n.setLanguage(next.language)
       if (!previewView && next.views.length > 0) {
-        previewView = await request<PreviewViewPayload>('floorplan.preview.loadView', { viewId: next.views[0].id })
+        previewView = await request('floorplan.preview.loadView', { viewId: next.views[0].id })
       }
       step = 'preview'
     } catch (err) {
@@ -439,7 +435,7 @@
     error = ''
     await letBrowserPaint()
     try {
-      previewView = await request<PreviewViewPayload>('floorplan.preview.loadView', { viewId })
+      previewView = await request('floorplan.preview.loadView', { viewId })
       selectedFeature = null
       selectedFloorTypes = []
     } catch (err) {
@@ -594,11 +590,11 @@
     error = ''
     await letBrowserPaint()
     try {
-      previewView = await request<PreviewViewPayload>('floorplan.preview.assignCategory', {
+      previewView = await request('floorplan.preview.assignCategory', {
         floorTypeNames: cleanNames,
         category: category.trim()
       })
-      previewView = await request<PreviewViewPayload>('floorplan.preview.saveAssignments', {})
+      previewView = await request('floorplan.preview.saveAssignments', {})
       await refreshPreviewState()
       selectedFeature = null
       selectedFloorTypes = []
@@ -616,10 +612,10 @@
     error = ''
     await letBrowserPaint()
     try {
-      previewView = await request<PreviewViewPayload>('floorplan.preview.clearAssignment', {
+      previewView = await request('floorplan.preview.clearAssignment', {
         floorTypeNames: cleanNames
       })
-      previewView = await request<PreviewViewPayload>('floorplan.preview.saveAssignments', {})
+      previewView = await request('floorplan.preview.saveAssignments', {})
       await refreshPreviewState()
       selectedFeature = null
       selectedFloorTypes = []
@@ -632,12 +628,12 @@
 
   async function refreshPreviewState() {
     const currentViewId = previewView?.viewId
-    const next = await request<PreviewInitialStateResponse>('floorplan.preview.getInitialState', {})
+    const next = await request('floorplan.preview.getInitialState', {})
     previewState = next
     if (next.currentView && (!currentViewId || next.currentView.viewId === currentViewId)) {
       previewView = next.currentView
     } else if (currentViewId) {
-      previewView = await request<PreviewViewPayload>('floorplan.preview.loadView', { viewId: currentViewId })
+      previewView = await request('floorplan.preview.loadView', { viewId: currentViewId })
     }
   }
 
@@ -737,7 +733,7 @@
     auditPending = true
     let errors: GisAuditFindingItem[] = []
     try {
-      const inspect = await request<GisStandardInspectResponse>('gisStandard.inspect', { stationFolder: '' })
+      const inspect = await request('gisStandard.inspect', { stationFolder: '' })
       errors = (inspect?.findings ?? []).filter((finding) => finding.severity === 'error')
     } catch {
       errors = []
@@ -816,7 +812,7 @@
     // Reserve the job before yielding control to the Cancel button.
     let response: ExporterRunResponse
     try {
-      response = await request<ExporterRunResponse>('floorplan.run', { ...settings, auditErrorsAccepted, jobId })
+      response = await request('floorplan.run', { ...settings, auditErrorsAccepted, jobId })
     } catch (err) {
       if (destroyed || runningJobId !== jobId) return
       runningJobId = ''
@@ -977,7 +973,7 @@
     error = ''
     exportError = ''
     try {
-      const result = await request<ExecutionActionResponse>('floorplan.execution.result.openOutputFolder', { jobId: jobId || null })
+      const result = await request('floorplan.execution.result.openOutputFolder', { jobId: jobId || null })
       if (!result.success) {
         exportError = result.error ?? 'Unable to open the output folder.'
       }

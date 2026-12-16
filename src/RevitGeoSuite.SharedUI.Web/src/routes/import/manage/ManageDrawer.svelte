@@ -205,7 +205,7 @@
       const asked: ContextIdentity = { documentId: snapshot.documentId, revision: snapshot.revision }
       subject = asked.documentId
       revision = asked.revision
-      const reply = await request<unknown>('plateau.context.inspect', asked)
+      const reply = await request('plateau.context.inspect', asked)
       if (mine !== ticket) return
       const inventory = readInventory(reply, asked)
       if (inventory === 'stale') view = { kind: 'stale', reason: 'revision' }
@@ -227,7 +227,7 @@
     selecting = entry.entryId
     outcome = null
     try {
-      const reply = await request<unknown>('plateau.context.select', { ...asked, entryId: entry.entryId })
+      const reply = await request('plateau.context.select', { ...asked, entryId: entry.entryId })
       if (mine !== ticket) return
       const selected = readSelection(reply, asked)
       if (selected === 'stale') {

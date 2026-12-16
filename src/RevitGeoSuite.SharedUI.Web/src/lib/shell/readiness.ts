@@ -1,6 +1,6 @@
 import { derived, get, writable } from 'svelte/store'
 import { request } from '$lib/bridge/rpc'
-import type { ReadinessFinding, ReadinessStatusResponse } from '$lib/bridge/contracts.generated'
+import type { ReadinessFinding } from '$lib/bridge/contracts.generated'
 import type { ReadinessStatus } from './status'
 
 // One readiness source for the whole frame. App loads it once and again on every route change or
@@ -61,7 +61,7 @@ export function refreshReadiness(): Promise<void> {
   const mine = ++run
   const check = (async () => {
     try {
-      const result = await request<ReadinessStatusResponse>('readiness.getStatus', {})
+      const result = await request('readiness.getStatus', {})
       if (mine !== run) return
       const raw = result?.exportReadiness?.status
       const status: ReadinessStatus = raw === 'ready' || raw === 'blocked' || raw === 'needsattention' ? raw : 'unknown'

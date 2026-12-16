@@ -138,8 +138,9 @@ jobs:
     - name: Verify TypeScript contracts
       run: pwsh tools/VerifyContracts.ps1
 
-    - name: Run svelte-check (non-blocking)
-      continue-on-error: true
+    # Blocking: `request` and `on` accept only methods and events in the generated contracts, and only
+    # this type check enforces that.
+    - name: Run svelte-check
       working-directory: src/RevitGeoSuite.SharedUI.Web
       run: npm run check
 

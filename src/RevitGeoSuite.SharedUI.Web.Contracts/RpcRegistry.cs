@@ -59,7 +59,7 @@ using RevitGeoSuite.SharedUI.Web.Contracts;
 [assembly: RpcMethod("station.send.run", typeof(StationSendRunRequest), typeof(JobStarted))]
 [assembly: RpcMethod("cesium.push", typeof(CesiumPushRequest), typeof(JobStarted))]
 [assembly: RpcMethod("cesium.settings.get", typeof(CesiumViewerSettingsGetRequest), typeof(CesiumViewerSettingsPayload))]
-[assembly: RpcMethod("cesium.settings.save", typeof(CesiumViewerSettingsPayload), typeof(CesiumViewerSettingsPayload))]
+[assembly: RpcMethod("cesium.settings.save", typeof(CesiumViewerSettingsSaveRequest), typeof(CesiumViewerSettingsPayload))]
 [assembly: RpcMethod("floorplan.getInitialState", typeof(ExporterInitialStateRequest), typeof(ExporterInitialStateResponse))]
 [assembly: RpcMethod("floorplan.preparePreview", typeof(ExporterSettingsPayload), typeof(PreviewInitialStateResponse))]
 [assembly: RpcMethod("floorplan.run", typeof(ExporterSettingsPayload), typeof(ExporterRunResponse))]

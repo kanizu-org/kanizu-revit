@@ -5,11 +5,7 @@
     CesiumExportRunResponse,
     CesiumExportStateResponse,
     CesiumPushResponse,
-    CesiumViewerSettingsPayload,
-    CityGmlExportPrepareResponse,
     PlateauContextExportPreviewResponse,
-    Tiles3DExportOptionsResponse,
-    Tiles3DExportPrepareResponse,
     Tiles3DLinkOption,
     Tiles3DViewOption
   } from '$lib/bridge/contracts.generated'
@@ -128,7 +124,7 @@
     // Drop the previous document key while loading. Keep the outcome of a finished export.
     cesiumState = null
     try {
-      const state = await request<CesiumExportStateResponse>('cesium.export.getState', {})
+      const state = await request('cesium.export.getState', {})
       if (token !== cesiumStateToken || !cesiumOpen) return
       const sameDocument = cesiumDocumentKey !== '' && state.documentKey === cesiumDocumentKey
       cesiumDocumentKey = state.documentKey
@@ -175,7 +171,7 @@
 
   async function saveCesiumViewerUrl() {
     try {
-      const saved = await request<CesiumViewerSettingsPayload>('cesium.settings.save', {
+      const saved = await request('cesium.settings.save', {
         viewerUrl: cesiumViewerUrl.trim(),
         token: null
       })
@@ -435,6 +431,16 @@
     step = 'options'
   }
 
+  function tiles3dExportOptions() {
+    const { geoidAuto, geoidOffset, ...baseTiles3dOptions } = tiles3dOptions
+    return {
+      ...baseTiles3dOptions,
+      selectedViewUniqueId: scope === 'view' ? selectedTiles3dViewUniqueId : '',
+      selectedLinkUniqueIds: [...selectedTiles3dLinkIds],
+      ...(!geoidAuto ? { geoidOffset } : {})
+    }
+  }
+
   function buildExportPayload() {
     if (format === 'plateau') {
       return {
@@ -447,23 +453,10 @@
       }
     }
 
-    let options
-    if (format === 'tiles3d') {
-      const { geoidAuto, geoidOffset, ...baseTiles3dOptions } = tiles3dOptions
-      options = {
-        ...baseTiles3dOptions,
-        selectedViewUniqueId: scope === 'view' ? selectedTiles3dViewUniqueId : '',
-        selectedLinkUniqueIds: [...selectedTiles3dLinkIds],
-        ...(!geoidAuto ? { geoidOffset } : {})
-      }
-    } else {
-      options = citygmlOptions
-    }
-
     return {
       scope,
       outputFolder,
-      options
+      options: format === 'tiles3d' ? tiles3dExportOptions() : citygmlOptions
     }
   }
 
@@ -526,9 +519,9 @@
           perLayerCounts: result.perLayerCounts
         }
       } else if (format === 'tiles3d') {
-        const result = await request<Tiles3DExportPrepareResponse>('tiles3d.export.prepare', {
+        const result = await request('tiles3d.export.prepare', {
           scope,
-          options: buildExportPayload().options
+          options: tiles3dExportOptions()
         })
         exportPreview = {
           format: 'tiles3d',
@@ -539,8 +532,8 @@
           geoidOffsetMeters: result.geoidOffsetMeters
         }
       } else if (format === 'citygml') {
-        const result = await request<CityGmlExportPrepareResponse>('citygml.export.prepare', {
-          options: buildExportPayload().options
+        const result = await request('citygml.export.prepare', {
+          options: citygmlOptions
         })
         exportPreview = {
           format: 'citygml',
@@ -628,7 +621,7 @@
     if (tiles3dLinksLoading) return
     tiles3dLinksLoading = true
     try {
-      const result = await request<Tiles3DExportOptionsResponse>('tiles3d.exportOptions', {})
+      const result = await request('tiles3d.exportOptions', {})
       tiles3dLinks = result.links || []
       tiles3dViews = result.views || []
       const defaultViewUniqueId = result.defaultViewUniqueId || tiles3dViews[0]?.uniqueId || ''

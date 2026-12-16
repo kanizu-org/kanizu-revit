@@ -7,7 +7,7 @@
   import { onMount } from 'svelte'
   import { request } from '$lib/bridge/rpc'
   import { startJob } from '$lib/bridge/jobs'
-  import type { GisExportOptionsResponse, GisLevelOption } from '$lib/bridge/contracts.generated'
+  import type { GisLevelOption } from '$lib/bridge/contracts.generated'
   import { inferGisLevelIdFromFileName } from '$lib/import/gisLevelInference'
   import { t } from '$lib/i18n'
   import { format } from '$lib/shell'
@@ -115,7 +115,7 @@
     if (levelsLoading) return
     levelsLoading = true
     try {
-      const response = await request<GisExportOptionsResponse>('gis.exportOptions', {})
+      const response = await request('gis.exportOptions', {})
       levels = response.levels || []
       defaultLevelId = response.defaultLevelId ?? levels[0]?.id ?? null
       const fallback = defaultLevelId
@@ -173,7 +173,7 @@
   async function browseFiles() {
     try {
       if (levels.length === 0 && !levelsLoading) await loadLevels()
-      const response = await request<{ path?: string; paths?: string[]; error?: string }>('dialog.openFile', {
+      const response = await request('dialog.openFile', {
         initialPath: filePaths[0] ?? '',
         title: $t('Import.Source.Gis.Title', 'Local GIS files')
       })

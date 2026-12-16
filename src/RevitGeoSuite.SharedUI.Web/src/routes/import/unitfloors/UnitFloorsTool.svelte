@@ -101,7 +101,7 @@
 
   async function browse() {
     try {
-      const response = await request<{ path?: string; paths?: string[]; error?: string }>('dialog.openFile', {
+      const response = await request('dialog.openFile', {
         initialPath: path,
         title: $t('UnitFloors.Title', 'Unit floors from GIS')
       })

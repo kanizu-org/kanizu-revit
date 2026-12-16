@@ -146,7 +146,6 @@ export function request<M extends keyof RpcMethods>(
   method: M,
   payload: RpcMethods[M]['request']
 ): Promise<RpcMethods[M]['response']>
-export function request<T = unknown>(method: string, payload?: unknown): Promise<T>
 export function request<T = unknown>(method: string, payload?: unknown): Promise<T> {
   return new Promise((resolve, reject) => {
     const id = generateId()
@@ -193,7 +192,6 @@ export function request<T = unknown>(method: string, payload?: unknown): Promise
 }
 
 export function on<E extends keyof RpcEvents>(event: E, handler: (payload: RpcEvents[E]) => void): () => void
-export function on(method: string, handler: (payload: any) => void): () => void
 export function on(method: string, handler: (payload: any) => void): () => void {
   if (!eventHandlers.has(method)) {
     eventHandlers.set(method, new Set())
