@@ -2,12 +2,14 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using Microsoft.Data.Sqlite;
 using NetTopologySuite.Geometries;
 using NtsGeometry = NetTopologySuite.Geometries.Geometry;
 using RevitGeoSuite.CesiumHandoff;
 using RevitGeoSuite.FloorPlanExport.Core.GeoPackage;
 using RevitGeoSuite.FloorPlanExport.Core.GisTools;
 using RevitGeoSuite.FloorPlanExport.Core.Models;
+using RevitGeoSuite.FloorPlanExport.Core.UnitFloors;
 using Xunit;
 
 namespace RevitGeoSuite.FloorPlanExport.Core.Tests.GisTools;
@@ -110,8 +112,94 @@ public sealed class FloorPartHistoryTests : IDisposable
         Polygon2D touching = Square(10, 0);
         Polygon2D sliver = Square(9.95, 40);
 
-        Assert.Equal(new[] { 0, 1 }, Number(history, touching, sliver));
-        Assert.Equal(new[] { 1, 0 }, Number(history, touching, Square(0, 1)));
+        Assert.Equal(new[] { 2, 3 }, Number(history, touching, sliver));
+        Assert.Equal(new[] { 2, 0 }, Number(history, touching, Square(0, 1)));
+    }
+
+    [Fact]
+    public void A_piece_added_in_one_view_leaves_the_number_of_a_piece_in_another_view()
+    {
+        // A section box splits the level into two views: the first shows the southern piece, the
+        // second the northern one. Each view numbers only the pieces it shows.
+        Polygon2D south = Square(0, 0);
+        Polygon2D north = Square(0, 100);
+        FloorPartHistory history = History((0, south), (1, north));
+
+        Polygon2D added = Square(30, 0);
+        IReadOnlyList<int> first = Number(history, south, added);
+        IReadOnlyList<int> second = Number(history, north);
+
+        Assert.Equal(new[] { 0, 2 }, first);
+        Assert.Equal(new[] { 1 }, second);
+
+        // Merged, the northern piece keeps 1, so Kanizu keeps its GDB values with it and not with
+        // the new piece.
+        ExportLayer firstView = UnitLayer((Key(first[0]), south), (Key(first[1]), added));
+        ExportLayer secondView = UnitLayer((Key(second[0]), north));
+        var merger = new RevitKeyMerger(new[] { firstView, secondView });
+        var merged = new ExportLayer(firstView.Name, firstView.GeometryType, firstView.Attributes);
+        Assert.Empty(merger.Append(merged, firstView));
+        Assert.Empty(merger.Append(merged, secondView));
+
+        Assert.Equal(
+            new[] { Key(0), Key(2), Key(1) },
+            merged.Features.Select(feature => feature.Attributes[RevitKey.AttributeName] as string));
+    }
+
+    [Theory]
+    [InlineData("text")]
+    [InlineData("not-a-geopackage-blob")]
+    [InlineData("bad-wkb")]
+    public void A_GeoPackage_with_an_unreadable_unit_falls_back_with_a_warning(string corruption)
+    {
+        string version = Publish(new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc), Epsg, (Key(0), Square(0, 0)), (Key(1), Square(0, 40)));
+        string file = Path.Combine(version, "gis", "station.gpkg");
+        Corrupt(file, corruption);
+        List<string> warnings = new();
+
+        FloorPartHistory history = FloorPartHistory.ReadVersion(version, warnings);
+
+        // With only the southern piece known, a new piece would take the northern piece's 1.
+        Assert.Same(FloorPartHistory.None, history);
+        string warning = Assert.Single(warnings);
+        Assert.Contains("station.gpkg", warning, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void A_readable_GeoPackage_keeps_its_history_beside_an_unreadable_one()
+    {
+        string version = Publish(new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc), Epsg, (Key(1), Square(0, 0)));
+        string broken = Path.Combine(version, "gis", "broken.gpkg");
+        new GpkgWriter().Write(broken, Epsg, new[] { UnitLayer((Key(0, "another-floor"), Square(0, 40))) });
+        Corrupt(broken, "text");
+        List<string> warnings = new();
+
+        FloorPartHistory history = FloorPartHistory.ReadVersion(version, warnings);
+
+        Assert.Contains("broken.gpkg", Assert.Single(warnings), StringComparison.Ordinal);
+        Assert.Equal(new[] { 1 }, Number(history, Square(0, 0)));
+    }
+
+    /// <summary>Overwrites the geometry of the first unit in <paramref name="file"/>.</summary>
+    private static void Corrupt(string file, string corruption)
+    {
+        string geometryColumn = GeoPackageFeatureReader.ListTables(file).Single(table => table.Name == FloorPartHistory.UnitLayerName).GeometryColumn;
+        object value = corruption switch
+        {
+            // SQLite stores any value in any column; a text geometry made the reader's cast throw.
+            "text" => "POLYGON((0 0, 1 0, 1 1, 0 0))",
+            // No GeoPackage header: the reader returns no geometry and no warning.
+            "not-a-geopackage-blob" => new byte[] { 1, 2, 3, 4, 5, 6, 7, 8, 9 },
+            // A GeoPackage header followed by truncated WKB: the reader warns.
+            _ => new byte[] { (byte)'G', (byte)'P', 0, 0, 0, 0, 0, 0, 1, 3, 0 },
+        };
+
+        using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = file, Pooling = false }.ConnectionString);
+        connection.Open();
+        using SqliteCommand command = connection.CreateCommand();
+        command.CommandText = $"UPDATE \"{FloorPartHistory.UnitLayerName}\" SET \"{geometryColumn}\" = $value WHERE rowid = (SELECT MIN(rowid) FROM \"{FloorPartHistory.UnitLayerName}\");";
+        command.Parameters.AddWithValue("$value", value);
+        Assert.Equal(1, command.ExecuteNonQuery());
     }
 
     [Fact]

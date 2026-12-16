@@ -97,9 +97,9 @@ public sealed class FloorPartHistory
 
     /// <summary>
     /// The unit features of every GeoPackage at the top of <paramref name="versionDirectory"/>'s
-    /// <c>gis</c> folder. A GeoPackage that cannot be read is skipped with a warning, so its floors
-    /// number their pieces as if exported for the first time. GeoPackages in different CRSs give no
-    /// history at all.
+    /// <c>gis</c> folder. A GeoPackage that cannot be read, or that has a keyed unit whose geometry
+    /// cannot be read, is skipped with a warning, so its floors number their pieces as if exported
+    /// for the first time. GeoPackages in different CRSs give no history at all.
     /// </summary>
     public static FloorPartHistory ReadVersion(string versionDirectory, ICollection<string> warnings)
     {
@@ -141,9 +141,21 @@ public sealed class FloorPartHistory
 
                 table = GeoPackageFeatureReader.Read(file, UnitLayerName);
             }
-            catch (Exception ex) when (ex is SqliteException or IOException or UnauthorizedAccessException or InvalidOperationException)
+            catch (Exception ex) when (ex is SqliteException or IOException or UnauthorizedAccessException or InvalidOperationException or InvalidCastException or FormatException)
             {
                 warnings.Add(Unread(file, ex.Message));
+                continue;
+            }
+
+            // A floor whose pieces are only partly known would give a remaining piece's number to a
+            // new one, so a file with an unreadable unit is used not at all.
+            string? unreadable = table.Warnings.FirstOrDefault() ?? table.Features
+                .Where(feature => feature.Geometry is null && RevitKey.TryParse(Attribute(feature, RevitKey.AttributeName), out _, out _, out _))
+                .Select(feature => string.Format(CultureInfo.InvariantCulture, "row {0} has no readable geometry", feature.Fid))
+                .FirstOrDefault();
+            if (unreadable is not null)
+            {
+                warnings.Add(Unread(file, unreadable));
                 continue;
             }
 
@@ -204,8 +216,11 @@ public sealed class FloorPartHistory
     /// <summary>
     /// The part number of each of <paramref name="pieces"/>, the pieces of one floor on one level.
     /// A piece that overlaps a piece of the same floor in the previous export takes its number,
-    /// largest overlap first. The other pieces take the lowest free numbers, south to north, then
-    /// west to east, so a floor with no history is numbered as before (0, 1, 2 ...).
+    /// largest overlap first. The other pieces take the lowest numbers that no piece of the floor
+    /// had in the previous export, south to north, then west to east, so a floor with no history is
+    /// numbered as before (0, 1, 2 ...). Every earlier number stays reserved because the floor's
+    /// other pieces may come from another view of the same level, numbered in a separate call; a
+    /// new piece that took one would take that piece's GDB values.
     /// </summary>
     public IReadOnlyList<int> Number(string? levelId, string? modelKey, string? uniqueId, IReadOnlyList<Polygon2D> pieces)
     {
@@ -234,6 +249,7 @@ public sealed class FloorPartHistory
             !string.IsNullOrWhiteSpace(uniqueId) &&
             _pieces.TryGetValue(Key(levelId, modelKey!.Trim(), uniqueId!.Trim()), out List<(int Part, NtsGeometry Outline)>? previous))
         {
+            var reserved = new HashSet<int>(previous.Select(piece => piece.Part));
             var matches = new List<(int Index, int Part, double Overlap)>();
             for (int index = 0; index < count; index++)
             {
@@ -264,6 +280,8 @@ public sealed class FloorPartHistory
                     taken.Add(part);
                 }
             }
+
+            taken.UnionWith(reserved);
         }
 
         int next = 0;

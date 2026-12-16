@@ -1489,7 +1489,10 @@ public sealed class FloorGeoPackageExporter
                 {
                     target = new ExportLayer(layer.Name, layer.GeometryType, layer.Attributes);
                     merged[layerName] = target;
-                    mergers[layerName] = new RevitKeyMerger();
+                    mergers[layerName] = new RevitKeyMerger(views
+                        .Select(other => GetLayerByName(other, layerName))
+                        .Where(other => other != null)
+                        .Cast<ExportLayer>());
                 }
 
                 IReadOnlyDictionary<string, string> renames = mergers[layerName].Append(
