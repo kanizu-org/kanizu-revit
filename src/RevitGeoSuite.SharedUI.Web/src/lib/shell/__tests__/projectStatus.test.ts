@@ -43,7 +43,7 @@ describe('project status bar', () => {
 
   it('opens the page where each part is put right', () => {
     const calm = byId(buildProjectStatus(project(), '', english))
-    expect([calm.station.route, calm.coordinates.route, calm.template.route, calm.sync.route]).toEqual(['/sync', '/georeference', '/gis-standard', '/sync'])
+    expect([calm.station.route, calm.coordinates.route, calm.template.route, calm.sync.route]).toEqual(['/sync', '/georeference', '/check', '/sync'])
 
     const todo = byId(
       buildProjectStatus(project({ station: null, heightDatumAnswer: null, templateStatus: 'notSetUp', syncState: 'gdbAhead' }), '', english)
@@ -51,7 +51,7 @@ describe('project status bar', () => {
     expect(todo.station).toMatchObject({ tone: 'review', text: 'Not linked', route: '/project' })
     expect(todo.coordinates).toMatchObject({ tone: 'review', route: '/project' })
     expect(todo.coordinates.text).toMatch(/· T\.P\. not confirmed$/)
-    expect(todo.template).toMatchObject({ tone: 'blocked', text: 'Model not set up', route: '/gis-standard' })
+    expect(todo.template).toMatchObject({ tone: 'blocked', text: 'Model not set up', route: '/check' })
     expect(todo.sync).toMatchObject({ tone: 'review', text: 'GDB ahead', route: '/sync/review' })
   })
 

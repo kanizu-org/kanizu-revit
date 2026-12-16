@@ -2,7 +2,7 @@
   Pre-flight Kanizu template readiness status for GIS / GDB import workflows.
   When the active model is ready, renders a compact calm green status pill; when template items
   are missing, renders a soft-amber inline alert with one-click in-place preparation, a shortcut
-  to #/gis-standard, and an explicit non-blocking Continue anyway option.
+  to #/check, and an explicit non-blocking Continue anyway option.
 -->
 <script lang="ts">
   import { onMount } from 'svelte'
@@ -130,7 +130,7 @@
   }
 
   function openGisStandard() {
-    window.location.hash = '#/gis-standard'
+    window.location.hash = '#/check'
   }
 
   function continueAnyway() {

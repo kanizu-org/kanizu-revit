@@ -24,7 +24,7 @@ describe('readiness', () => {
   it('counts marks per route', () => {
     const list = toProblems(findings)
     expect(marksFor(list, '/georeference')).toEqual({ errors: 1, warnings: 1 })
-    expect(marksFor(list, '/import')).toEqual({ errors: 0, warnings: 0 })
+    expect(marksFor(list, '/context')).toEqual({ errors: 0, warnings: 0 })
   })
 
   it('walks problems one at a time and hands the request to the route', () => {
@@ -32,7 +32,7 @@ describe('readiness', () => {
     expect(goToNextProblem(list)).toBe(true)
     expect(window.location.hash).toBe('#/georeference')
     const first = get(focusRequest)
-    expect(takeFocusRequest('/import')).toBeNull()
+    expect(takeFocusRequest('/context')).toBeNull()
     expect(takeFocusRequest('/georeference')).toEqual(first)
     expect(get(focusRequest)).toBeNull()
     expect(goToNextProblem([])).toBe(false)

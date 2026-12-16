@@ -914,7 +914,7 @@ describe('SyncRoute', () => {
       expect(panel.textContent).toContain('3 edit(s) wait for review')
 
       button(target, /^Review GDB edits$/)!.click()
-      expect(window.location.hash).toBe('#/gis-standard/drift')
+      expect(window.location.hash).toBe('#/check/drift')
       expect(web.sent('gisDrift.inspect')).toHaveLength(0)
       expect(mutations()).toEqual([])
     })

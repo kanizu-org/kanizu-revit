@@ -11,7 +11,7 @@ namespace RevitGeoSuite.Shell.Commands;
 [Transaction(TransactionMode.Manual)]
 public sealed class ImportCommand : IExternalCommand
 {
-    public const string Route = "/import";
+    public const string Route = "/context";
 
     public Result Execute(ExternalCommandData commandData, ref string message, ElementSet elements)
     {

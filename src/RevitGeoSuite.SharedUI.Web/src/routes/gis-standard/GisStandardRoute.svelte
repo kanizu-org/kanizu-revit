@@ -21,7 +21,7 @@
   } from '$lib/bridge/contracts.generated'
   import { t } from '$lib/i18n'
   import { Banner, Button, Card, Checkbox, Chip, Icon, Segmented, SummaryStrip, Table, type Tone } from '$lib/kit'
-  import { ContinueBar, ToolSheet, format, refreshReadiness } from '$lib/shell'
+  import { ContinueBar, ToolSheet, canonicalRoute, format, refreshReadiness } from '$lib/shell'
   import { allFloorsHint, initiallyTicked, proposalKey, toggled } from '$lib/gisStandard/fixSelection'
   import {
     isSetupIncludedInPrepare,
@@ -38,8 +38,8 @@
 
   type Tab = 'standard' | 'parameters' | 'drift' | 'network'
   const REVIEW_STALE = 'GIS_STANDARD_REVIEW_STALE'
-  // #/gis-standard/drift opens on the GDB edits tab: the export page links there.
-  let tab = $state<Tab>(window.location.hash.endsWith('/gis-standard/drift') ? 'drift' : 'standard')
+  // #/check/drift, and the earlier #/gis-standard/drift, open on the GDB edits tab: the export page links there.
+  let tab = $state<Tab>(canonicalRoute(window.location.hash.replace(/^#/, '')) === '/check/drift' ? 'drift' : 'standard')
   let tabFooter = $state<Snippet | null>(null)
 
   let model = $state<GisStandardInspectResponse | null>(null)

@@ -446,7 +446,7 @@ def render_guide(specs: SpecBundle) -> str:
         [
             "Deliver",
             "**Export**, **Settings**, **Updates**, **Help**, **Check**",
-            "Export 2D and 3D packages, change settings, or open **GIS standard** (`#/gis-standard`) through **Check**.",
+            "Export 2D and 3D packages, change settings, or open **GIS standard** (`#/check`) through **Check**.",
         ],
     ]
 
@@ -471,7 +471,7 @@ def render_guide(specs: SpecBundle) -> str:
                 _md_table(["Panel", "Buttons", "Template and sync role"], ribbon_rows),
                 "",
                 (
-                    "Opening **Check** (`#/gis-standard`) reads and changes nothing on its own. Click **Check model** "
+                    "Opening **Check** (`#/check`) reads and changes nothing on its own. Click **Check model** "
                     "to audit the active document, then review the preview before clicking an apply button."
                 ),
             ]
@@ -1090,7 +1090,7 @@ def render_guide(specs: SpecBundle) -> str:
                 "### Template mode and Project mode readiness",
                 "",
                 (
-                    "Open **Check** (`#/gis-standard`) on the **Deliver** panel and click **Check model**. "
+                    "Open **Check** (`#/check`) on the **Deliver** panel and click **Check model**. "
                     "Confirm **Template** mode reaches 100% ready before saving a reusable `.rte`:"
                 ),
                 "",
@@ -1099,7 +1099,7 @@ def render_guide(specs: SpecBundle) -> str:
                 "### Validate external `.rfa` folders",
                 "",
                 (
-                    "In **Check** (`#/gis-standard`), click **Validate .rfa folder...** to inspect a folder of "
+                    "In **Check** (`#/check`), click **Validate .rfa folder...** to inspect a folder of "
                     "external `.rfa` files read-only against `standards/families.json`, opening parameter GUIDs "
                     "and bindings, and closed domains before loading them into a template."
                 ),

@@ -46,9 +46,9 @@ public sealed class KanizuRibbonLayoutTests : IDisposable
             {
                 ("Project", "Project", "/project"),
                 ("Station", "Kanizu Sync", "/sync"),
-                ("Station", "PLATEAU Context", "/import"),
+                ("Station", "PLATEAU Context", "/context"),
                 ("Deliver", "Export", "/export"),
-                ("Deliver", "Check", "/gis-standard"),
+                ("Deliver", "Check", "/check"),
             },
             primaries.Select(p => (p.Name, p.Label, p.Route)));
     }

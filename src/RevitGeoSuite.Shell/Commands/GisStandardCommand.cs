@@ -9,7 +9,7 @@ namespace RevitGeoSuite.Shell.Commands;
 [Transaction(TransactionMode.Manual)]
 public sealed class GisStandardCommand : IExternalCommand
 {
-    public const string Route = "/gis-standard";
+    public const string Route = "/check";
 
     public Result Execute(ExternalCommandData commandData, ref string message, ElementSet elements)
     {

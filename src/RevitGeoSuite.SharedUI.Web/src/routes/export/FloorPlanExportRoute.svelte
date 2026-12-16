@@ -282,7 +282,7 @@
   }
 
   function openGdbEdits() {
-    window.location.hash = '#/gis-standard/drift'
+    window.location.hash = '#/check/drift'
   }
 
   function findProfileValue(name: string): ProfileValue {
@@ -761,7 +761,7 @@
 
   function openGisStandard() {
     invalidatePendingExportFlow()
-    window.location.hash = '#/gis-standard'
+    window.location.hash = '#/check'
   }
 
   async function exportAnyway() {

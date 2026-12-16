@@ -200,7 +200,7 @@ describe('GisStandardRoute readiness checklist & Prepare Template', () => {
   beforeEach(() => {
     messageHandlers = []
     postedMessages = []
-    window.location.hash = '#/gis-standard'
+    window.location.hash = '#/check'
     vi.resetModules()
     setupMockWebView()
   })
@@ -532,7 +532,7 @@ describe('GisStandardRoute readiness checklist & Prepare Template', () => {
     })
 
     it('opens the drift address on GDB edits, which reads the drift file and not the model audit', async () => {
-      window.location.hash = '#/gis-standard/drift'
+      window.location.hash = '#/check/drift'
       const { target } = await openRoute()
 
       const tab = Array.from(target.querySelectorAll('[role="radio"]')).find((radio) => radio.getAttribute('aria-checked') === 'true')

@@ -145,10 +145,10 @@ function template(snapshot: ProjectSnapshot, t: Translate): StatusSegment {
       icon: 'list-checks',
       text: t('StatusBar.Template.Unknown', 'GIS standard unknown'),
       title: t('Project.Step.Standard.Unknown', 'Revit could not read the GIS standard state. Check it on the GIS standard page.'),
-      route: '/gis-standard'
+      route: '/check'
     }
   }
-  return { id: 'template', tone: known.tone, icon: 'list-checks', text: t(known.key, known.fallback), title: t(known.hintKey, known.hint), route: '/gis-standard' }
+  return { id: 'template', tone: known.tone, icon: 'list-checks', text: t(known.key, known.fallback), title: t(known.hintKey, known.hint), route: '/check' }
 }
 
 // The five words both apps share. Blocked shows amber, as Desktop shows it.

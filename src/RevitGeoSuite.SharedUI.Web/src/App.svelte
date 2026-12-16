@@ -20,9 +20,9 @@
   import ProjectRoute from './routes/project/ProjectRoute.svelte'
   import SyncRoute from './routes/sync/SyncRoute.svelte'
 
-  // The route is driven entirely by the URL hash (e.g. index.html#/import). The shell window sets
+  // The route is driven entirely by the URL hash (e.g. index.html#/context). The shell window sets
   // the initial hash via WebShellOptions.InitialRoute; the rail changes it for in-place navigation.
-  // A moved address (#/send, #/send/now) shows the page that took it over; the page itself reads the
+  // A moved address (#/send, #/import, #/gis-standard) shows the page that took it over; the page itself reads the
   // address it was opened with. An empty address opens Project.
   const addressOf = (url: string) => (url.includes('#') ? url.slice(url.indexOf('#') + 1) : '')
 
@@ -102,10 +102,10 @@
         return ProjectRoute
       case '/georeference':
         return GeoreferenceRoute
-      case '/gis-standard':
-      case '/gis-standard/drift':
+      case '/check':
+      case '/check/drift':
         return GisStandardRoute
-      case '/import':
+      case '/context':
         return ImportRoute
       case '/export':
         return ExportRoute

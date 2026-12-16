@@ -258,7 +258,7 @@
   }
 
   function openAudit() {
-    window.location.hash = '#/gis-standard'
+    window.location.hash = '#/check'
   }
 
   const LAYER_KEYS: Record<string, string> = {

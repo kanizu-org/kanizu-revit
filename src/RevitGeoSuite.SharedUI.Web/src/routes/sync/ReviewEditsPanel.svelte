@@ -23,7 +23,7 @@
   const count = $derived(waiting?.count ?? 0)
 
   function openDrift() {
-    window.location.hash = '/gis-standard/drift'
+    window.location.hash = '/check/drift'
   }
 
   $effect(() => {

@@ -137,7 +137,7 @@ function heights(snapshot: ProjectSnapshot, t: Translate): ChecklistStep {
 
 function standard(snapshot: ProjectSnapshot, t: Translate): ChecklistStep {
   const title = t('Project.Step.Standard', 'GIS standard and template')
-  const open = { label: t('Project.Open.Standard', 'Open GIS standard'), route: '/gis-standard' }
+  const open = { label: t('Project.Open.Standard', 'Open GIS standard'), route: '/check' }
   switch (snapshot.templateStatus) {
     case 'current':
       return { id: 'standard', state: 'done', title, detail: t('Project.Step.Standard.Current', 'On the current GIS standard.'), action: open }
