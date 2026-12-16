@@ -343,7 +343,9 @@ public sealed class RpcRegistryDriftTests
     [InlineData("newProject.validate", typeof(NewProjectValidateRequest), typeof(NewProjectValidateResponse))]
     [InlineData("newProject.generateStarterKit", typeof(NewProjectGenerateStarterKitRequest), typeof(JobStarted))]
     [InlineData("newProject.run", typeof(NewProjectRunRequest), typeof(JobStarted))]
-    public void NewProject_WireContracts(string method, Type request, Type response)
+    [InlineData("bootstrapSync.create.inspect", typeof(BootstrapCreateInspectRequest), typeof(BootstrapCreateInspectResponse))]
+    [InlineData("bootstrapSync.create.run", typeof(BootstrapCreateRunRequest), typeof(JobStarted))]
+    public void ProjectCreation_WireContracts(string method, Type request, Type response)
     {
         var entry = typeof(RpcMethodAttribute).Assembly.GetCustomAttributes<RpcMethodAttribute>().Single(m => m.Method == method);
         Assert.Equal(request, entry.RequestType);
@@ -463,10 +465,16 @@ public sealed class RpcRegistryDriftTests
         // The WebView bridge preserves explicit nulls for missing project metadata.
         Assert.Equal(JTokenType.Null, bootstrapInspectJson["anchorRevision"]!.Type);
         Assert.Equal(JTokenType.Null, bootstrapInspectJson["stationNameJa"]!.Type);
-        // 5b. The inspect handler's anonymous response carries the review binding under the same names.
+        // 5b. Create runs only echo the reviewed destination and one-use ID. In-place retains its binding.
+        var create = JObject.Parse(JsonConvert.SerializeObject(new BootstrapCreateRunRequest(), wireSettings));
+        Assert.Equal(new[] { "planId", "saveAsRvtPath" }, create.Properties().Select(p => p.Name).OrderBy(n => n, StringComparer.Ordinal));
+        var preview = JObject.Parse(JsonConvert.SerializeObject(new BootstrapCreateInspectResponse(), wireSettings));
+        Assert.Equal(JTokenType.Null, preview["planId"]!.Type);
+        Assert.NotNull(preview["contextBuildings3D"]);
+        Assert.NotNull(preview["templateSeed"]!["isProvisional"]);
         string bootstrapHandlersText = File.ReadAllText(TestPaths.GetRepoPath(
             Path.Combine("src", "RevitGeoSuite.Shell", "Handlers", "BootstrapSyncHandlers.cs")));
-        foreach (string reviewKey in new[] { "planId", "documentId", "revision" })
+        foreach (string reviewKey in new[] { "PlanId", "DocumentId", "Revision" })
         {
             Assert.Matches(@"\b" + reviewKey + @"\s*=\s*issued\.Reviewed\.", bootstrapHandlersText);
         }

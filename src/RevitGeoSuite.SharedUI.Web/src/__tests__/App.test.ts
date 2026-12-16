@@ -185,7 +185,8 @@ describe('App', () => {
 
       expect(label(current(target))).toBe('Project')
       expect(target.querySelector('[data-testid="no-project"]')?.textContent).toContain('No project is open')
-      expect(target.querySelector('[data-testid="no-project"]')?.textContent).toContain('New project or Native Sync from Kanizu')
+      expect(target.querySelector('[data-testid="no-project"]')?.textContent).toContain('New project or Sync from Kanizu')
+      expect(target.querySelector('a[href="#/sync/bundle"]')?.textContent?.trim()).toBe('Sync from Kanizu bundle')
       expect(target.querySelector('a[href="#/project/new"]')?.textContent?.trim()).toBe('New project')
       expect(writes()).toEqual([])
 
@@ -203,6 +204,7 @@ describe('App', () => {
       { address: '/gis-standard', entry: 'Check' },
       { address: '/gis-standard/drift', entry: 'Check' },
       { address: '/import', entry: 'PLATEAU Context' },
+      { address: '/sync/bundle', entry: 'Kanizu Sync' },
       { address: '/sync/receive', entry: 'Kanizu Sync' },
       { address: '/sync/review', entry: 'Kanizu Sync' },
       { address: '/sync/send', entry: 'Kanizu Sync' }
@@ -210,6 +212,7 @@ describe('App', () => {
       const target = await open(`#${address}`)
       expect(label(current(target))).toBe(entry)
       expect(window.location.hash).toBe(`#${address}`)
+      if (address === '/sync/bundle') expect(heading(target)).toBe('Sync from Kanizu bundle')
       if (address === '/project/new') {
         expect(heading(target)).toBe('New project')
         expect(web.sent('newProject.getState').length).toBeGreaterThan(0)

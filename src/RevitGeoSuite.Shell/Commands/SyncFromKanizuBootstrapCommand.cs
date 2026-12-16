@@ -11,6 +11,7 @@ using Microsoft.Win32;
 using Newtonsoft.Json;
 using RevitGeoSuite.FloorPlanExport.Core.Bootstrap;
 using RevitGeoSuite.FloorPlanExport.Core.StarterKit;
+using RevitGeoSuite.SharedUI.Shell;
 using RevitGeoSuite.Shell.Bootstrap;
 
 namespace RevitGeoSuite.Shell.Commands;
@@ -68,6 +69,7 @@ public sealed class KanizuBootstrapHeadlessConfig
 [Regeneration(RegenerationOption.Manual)]
 public sealed class SyncFromKanizuBootstrapCommand : IExternalCommand
 {
+    public const string Route = "/sync/bundle";
     private const string DialogTitle = "Sync Station from Kanizu";
 
     public Result Execute(ExternalCommandData commandData, ref string message, ElementSet elements)
@@ -86,6 +88,12 @@ public sealed class SyncFromKanizuBootstrapCommand : IExternalCommand
         if (!string.IsNullOrWhiteSpace(headlessConfigPath))
         {
             return ExecuteHeadless(uiApp, app, headlessConfigPath!, ref message);
+        }
+
+        if (WebShellEnvironment.IsRuntimeAvailable())
+        {
+            WebShellWorkspace.Open(uiApp.MainWindowHandle, Route, "Nav.Sync");
+            return Result.Succeeded;
         }
 
         return ExecuteInteractive(uiApp, app, ref message);

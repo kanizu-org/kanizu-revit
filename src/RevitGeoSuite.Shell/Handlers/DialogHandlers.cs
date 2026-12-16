@@ -436,7 +436,14 @@ public sealed class DialogOpenFileHandler : IRpcHandler
         {
             bool isJson = string.Equals(filter, "json", StringComparison.OrdinalIgnoreCase);
             bool isRte = string.Equals(filter, "rte", StringComparison.OrdinalIgnoreCase);
-            FileDialogFilterSpec[] filters = isJson || isRte
+            bool isBootstrap = string.Equals(filter, "bootstrap", StringComparison.OrdinalIgnoreCase);
+            FileDialogFilterSpec[] filters = isBootstrap
+                ? new[]
+                {
+                    new FileDialogFilterSpec("Kanizu Bootstrap Manifest (kanizu-bootstrap.json)", "kanizu-bootstrap.json"),
+                    new FileDialogFilterSpec("JSON Files (*.json)", "*.json"),
+                }
+                : isJson || isRte
                 ? new[]
                 {
                     isRte ? new FileDialogFilterSpec("Revit Project Template (*.rte)", "*.rte")
@@ -460,7 +467,7 @@ public sealed class DialogOpenFileHandler : IRpcHandler
 
             dialog.SetFileTypes((uint)filters.Length, filtersPtr);
             dialog.SetFileTypeIndex(1);
-            dialog.SetDefaultExtension(isRte ? "rte" : isJson ? "json" : "gpkg");
+            dialog.SetDefaultExtension(isRte ? "rte" : isJson || isBootstrap ? "json" : "gpkg");
         }
 
         private static void DestroyFilters(IntPtr filtersPtr, int filterCount)

@@ -131,7 +131,7 @@
   footer={footer ?? undefined}
 >
   {#if !active}
-    <NoProject loading={!loaded} hint={$t('Sync.None.Hint', 'Kanizu Sync works on an open Revit project. Open one, or use New project or Native Sync from Kanizu on the Revit ribbon to start a station project.')} />
+    <NoProject loading={!loaded} hint={$t('Sync.None.Hint', 'Kanizu Sync works on an open Revit project. Open one, or use New project or Sync from Kanizu on the Revit ribbon to start a station project.')} />
   {/if}
   {#if started}
    <div hidden={!active}>

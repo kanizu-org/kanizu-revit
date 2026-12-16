@@ -17,6 +17,7 @@
   import { applyBootstrapSync, isReviewCurrent, reviewBootstrapSync, sameOptions, type BootstrapReview } from '$lib/project/bootstrapSync'
   import { ALL_PARTS, GATES, PARTS, gateFromRefusal, gatesInScope, receiveOptions, withGate, type Gate, type GateScope, type ReceiveParts } from '$lib/project/receive'
   import { projectSnapshot, type ProjectSnapshot } from '$lib/project/snapshot'
+  import { takeBundleManifest } from '$lib/project/bundleSyncJob'
   import ReceiveReview from './ReceiveReview.svelte'
   import ReceiveResult from './ReceiveResult.svelte'
 
@@ -24,7 +25,7 @@
 
   type Notice = { tone: Tone; title: string; text: string }
 
-  let manifestPath = $state('')
+  let manifestPath = $state(takeBundleManifest())
   let parts = $state<ReceiveParts>({ ...ALL_PARTS })
   /** The authorizations Revit asked for, as stored. Read `gates`, which holds them only while they are in scope. */
   let askedGates = $state<Gate[]>([])
@@ -275,6 +276,7 @@
       <p class="mt-2 text-small text-muted-foreground">
         {format($t('Sync.Receive.Into', 'It will be received into the open project: {0}'), title)}
       </p>
+      <a href="#/sync/bundle" class="text-small text-foreground underline">{$t('Sync.Receive.CreateNewLink', 'Create new project (.rvt) from bundle')}</a>
     </Card>
 
     <Card title={$t('Sync.Receive.Parts', 'What to receive')}>

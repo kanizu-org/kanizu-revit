@@ -45,7 +45,7 @@ public sealed class DialogOpenFileRequest
 
     public string? Title { get; set; }
 
-    /// <summary>Optional file filter preset: <c>gis</c> (default: .shp/.gpkg), <c>json</c> (.json) or <c>rte</c> (.rte).</summary>
+    /// <summary>Optional file filter preset: <c>gis</c> (default: .shp/.gpkg), <c>json</c> (.json), <c>bootstrap</c> (kanizu-bootstrap.json) or <c>rte</c> (.rte).</summary>
     public string? Filter { get; set; }
 
     /// <summary>Whether multiple files may be selected. Defaults to true when omitted.</summary>

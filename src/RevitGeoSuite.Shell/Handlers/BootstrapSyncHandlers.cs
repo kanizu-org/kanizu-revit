@@ -4,6 +4,7 @@ using System.Threading.Tasks;
 using Autodesk.Revit.DB;
 using Newtonsoft.Json.Linq;
 using RevitGeoSuite.FloorPlanExport.Core.Bootstrap;
+using RevitGeoSuite.FloorPlanExport.Core.StarterKit;
 using RevitGeoSuite.SharedUI.Localization;
 using RevitGeoSuite.SharedUI.Shell;
 using RevitGeoSuite.SharedUI.Web.Contracts;
@@ -36,66 +37,13 @@ public sealed class BootstrapSyncInspectHandler : IRpcHandler
 
         BootstrapReviewIssued issued = await BootstrapReview.Refusing(() => BootstrapReview.Flow().InspectAsync(manifestPath, options, binding))
             .ConfigureAwait(false);
-        KanizuBootstrapSyncPlan plan = issued.Plan;
-        return new
+        return BootstrapSyncHandlers.Summary(issued.Plan, new BootstrapSyncInspectResponse
         {
-            planId = issued.Reviewed.PlanId,
-            documentId = issued.Reviewed.Binding.DocumentId,
-            revision = issued.Reviewed.Binding.Revision,
-            stationId = plan.Manifest.StationId,
-            stationUuid = plan.Manifest.StationUuid,
-            stationName = plan.Manifest.StationName,
-            stationNameJa = plan.Manifest.StationNameJa,
-            modelId = plan.Manifest.ModelId,
-            anchorRevision = plan.Manifest.AnchorRevision,
-            dxfOutputDirectory = plan.DxfOutputDirectory,
-            coordinateAction = plan.CoordinatePlan.Action.ToString(),
-            projectEpsg = plan.CoordinatePlan.ProjectEpsg,
-            verticalDatumEpsg = plan.CoordinatePlan.VerticalDatumEpsg,
-            northReference = plan.Manifest.Crs?.NorthReference,
-            orderedSteps = plan.OrderedStepIds,
-            levels = plan.Levels.Select(l => new
-            {
-                id = l.LevelId,
-                name = l.Name,
-                ordinal = l.Ordinal,
-                elevationTpM = l.ElevationTpMeters,
-                internalElevationM = l.InternalElevationMeters,
-                action = l.Action.ToString(),
-                matchMethod = l.MatchMethod,
-                needsFloorPlanView = l.NeedsFloorPlanView,
-            }).ToArray(),
-            siteMapDxf = new
-            {
-                action = plan.SiteMapDxfPlan.Action.ToString(),
-                fileName = plan.SiteMapDxfPlan.OutputDxfFileName,
-                outputPath = plan.SiteMapDxfPlan.OutputDxfPath,
-                thisViewOnly = plan.SiteMapDxfPlan.ThisViewOnly,
-                isMigrationFromLegacyBundleDir = plan.SiteMapDxfPlan.IsMigrationFromLegacyBundleDir,
-                legacySourcePath = plan.SiteMapDxfPlan.LegacySourcePath,
-            },
-            floorGdbDxfs = plan.FloorGdbDxfPlans.Select(f => new
-            {
-                levelName = f.TargetLevelName,
-                action = f.Action.ToString(),
-                fileName = f.OutputDxfFileName,
-                outputPath = f.OutputDxfPath,
-                thisViewOnly = f.ThisViewOnly,
-                isMigrationFromLegacyBundleDir = f.IsMigrationFromLegacyBundleDir,
-                legacySourcePath = f.LegacySourcePath,
-            }).ToArray(),
-            legacyFilesForCleanup = plan.LegacyFilesForCleanup,
-            contextBuildings3D = new
-            {
-                elementName = plan.ContextBuildingsPlan.ElementName,
-                action = plan.ContextBuildingsPlan.Action.ToString(),
-                buildingCount = plan.ContextBuildingsPlan.Buildings.Count,
-                skippedByCap = plan.ContextBuildingsPlan.SkippedByCapCount,
-            },
-            shellImportAction = plan.ShellImportPlan.Action.ToString(),
-            verticalImportAction = plan.VerticalImportPlan.Action.ToString(),
-            warnings = plan.Warnings,
-        };
+            PlanId = issued.Reviewed.PlanId,
+            DocumentId = issued.Reviewed.Binding.DocumentId,
+            Revision = issued.Reviewed.Binding.Revision,
+            LegacyFilesForCleanup = issued.Plan.LegacyFilesForCleanup.ToArray(),
+        });
     }
 
     internal static readonly string[] OptionKeys =
@@ -106,22 +54,30 @@ public sealed class BootstrapSyncInspectHandler : IRpcHandler
         "contextBuildingsMinAreaSqMeters", "contextBuildingsMaxCount",
     };
 
-    internal static KanizuBootstrapSyncOptions ParseOptions(JObject? request)
+    internal static KanizuBootstrapSyncOptions ParseOptions(JObject? request, bool create = false)
     {
         KanizuBootstrapSyncOptions options = new()
         {
-            Mode = KanizuBootstrapSyncMode.SyncIntoOpenDocument,
+            Mode = create ? KanizuBootstrapSyncMode.CreateNewProject : KanizuBootstrapSyncMode.SyncIntoOpenDocument,
             DxfOutputDirectory = request?.Value<string>("dxfOutputDirectory"),
             IncludeSiteMapDxf = request?.Value<bool?>("includeSiteMapDxf") ?? true,
             IncludeFloorGdbDxfs = request?.Value<bool?>("includeFloorGdbDxfs") ?? true,
             IncludeContextBuildings3D = request?.Value<bool?>("includeContextBuildings3D") ?? true,
             IncludeShellImport = request?.Value<bool?>("includeShellImport") ?? true,
             IncludeVerticalImport = request?.Value<bool?>("includeVerticalImport") ?? true,
-            AllowProjectAdoption = request?.Value<bool?>("allowProjectAdoption") ?? false,
-            AllowCrsChange = request?.Value<bool?>("allowCrsChange") ?? false,
-            AllowLevelMetadataOverwrite = request?.Value<bool?>("allowLevelMetadataOverwrite") ?? false,
-            AllowReanchor = request?.Value<bool?>("allowReanchor") ?? false,
         };
+        if (create)
+        {
+            options.ExplicitTemplatePath = request?.Value<string>("explicitTemplatePath");
+            options.SaveAsRvtPath = request?.Value<string>("saveAsRvtPath");
+        }
+        else
+        {
+            options.AllowProjectAdoption = request?.Value<bool?>("allowProjectAdoption") ?? false;
+            options.AllowCrsChange = request?.Value<bool?>("allowCrsChange") ?? false;
+            options.AllowLevelMetadataOverwrite = request?.Value<bool?>("allowLevelMetadataOverwrite") ?? false;
+            options.AllowReanchor = request?.Value<bool?>("allowReanchor") ?? false;
+        }
 
         double? maxRadius = request?.Value<double?>("contextBuildingsMaxRadiusMeters");
         if (maxRadius.HasValue && maxRadius.Value > 0.0d)
@@ -165,13 +121,167 @@ public sealed class BootstrapSyncRunHandler : IRpcHandler
         bool echoesOptions = request is not null && BootstrapSyncInspectHandler.OptionKeys.Any(key => request[key] is not null);
         KanizuBootstrapSyncOptions? echoedOptions = echoesOptions ? BootstrapSyncInspectHandler.ParseOptions(request) : null;
 
-        KanizuBootstrapSyncResult result = await BootstrapReview.Refusing(
-            () => BootstrapReview.Flow().RunAsync(planId, echoedManifest, echoedOptions)).ConfigureAwait(false);
-        if (!result.Succeeded)
-        {
-            throw new InvalidOperationException(result.FailureReason ?? "Kanizu bootstrap sync failed.");
-        }
+        return await RunExclusive(() => BootstrapReview.Flow().RunAsync(planId, echoedManifest, echoedOptions)).ConfigureAwait(false);
+    }
 
+    internal static async Task<KanizuBootstrapSyncResult> RunExclusive(Func<Task<KanizuBootstrapSyncResult>> run)
+    {
+        var lease = BootstrapSyncHandlers.Slot.TryAcquire() ?? throw BootstrapSyncHandlers.Busy();
+        try
+        {
+            var result = await BootstrapReview.Refusing(run).ConfigureAwait(false);
+            if (!result.Succeeded) throw new InvalidOperationException(result.FailureReason ?? "Kanizu bootstrap sync failed.");
+            return result;
+        }
+        finally
+        {
+            lease.Release();
+        }
+    }
+}
+
+internal static class BootstrapSyncHandlers
+{
+    internal static readonly ExclusiveJobSlot Slot = new();
+    internal static RpcFailureException Busy() => new("BOOTSTRAP_SYNC_BUSY", UiLocalizer.Instance.Get("Sync.Bundle.Busy"));
+
+    internal static T Summary<T>(KanizuBootstrapSyncPlan plan, T summary) where T : BootstrapPlanSummary
+    {
+        summary.StationId = plan.Manifest.StationId;
+        summary.StationUuid = plan.Manifest.StationUuid;
+        summary.StationName = plan.Manifest.StationName;
+        summary.StationNameJa = plan.Manifest.StationNameJa;
+        summary.ModelId = plan.Manifest.ModelId;
+        summary.AnchorRevision = plan.Manifest.AnchorRevision;
+        summary.DxfOutputDirectory = plan.DxfOutputDirectory;
+        summary.CoordinateAction = plan.CoordinatePlan.Action.ToString();
+        summary.ProjectEpsg = plan.CoordinatePlan.ProjectEpsg;
+        summary.VerticalDatumEpsg = plan.CoordinatePlan.VerticalDatumEpsg;
+        summary.NorthReference = plan.Manifest.Crs?.NorthReference;
+        summary.OrderedSteps = plan.OrderedStepIds.ToArray();
+        summary.Levels = plan.Levels.Select(l => new BootstrapSyncLevelPlanItem
+        {
+            Id = l.LevelId, Name = l.Name, Ordinal = l.Ordinal, ElevationTpM = l.ElevationTpMeters,
+            InternalElevationM = l.InternalElevationMeters, Action = l.Action.ToString(),
+            MatchMethod = l.MatchMethod, NeedsFloorPlanView = l.NeedsFloorPlanView,
+        }).ToArray();
+        var site = plan.SiteMapDxfPlan;
+        summary.SiteMapDxf = new BootstrapSyncSiteMapDxfPlan
+        {
+            Action = site.Action.ToString(), FileName = site.OutputDxfFileName, OutputPath = site.OutputDxfPath,
+            ThisViewOnly = site.ThisViewOnly, IsMigrationFromLegacyBundleDir = site.IsMigrationFromLegacyBundleDir,
+            LegacySourcePath = site.LegacySourcePath,
+        };
+        summary.FloorGdbDxfs = plan.FloorGdbDxfPlans.Select(f => new BootstrapSyncFloorGdbDxfPlan
+        {
+            LevelName = f.TargetLevelName, Action = f.Action.ToString(), FileName = f.OutputDxfFileName,
+            OutputPath = f.OutputDxfPath, ThisViewOnly = f.ThisViewOnly,
+            IsMigrationFromLegacyBundleDir = f.IsMigrationFromLegacyBundleDir, LegacySourcePath = f.LegacySourcePath,
+        }).ToArray();
+        summary.ContextBuildings3D = new BootstrapSyncContextBuildingsPlan
+        {
+            ElementName = plan.ContextBuildingsPlan.ElementName, Action = plan.ContextBuildingsPlan.Action.ToString(),
+            BuildingCount = plan.ContextBuildingsPlan.Buildings.Count, SkippedByCap = plan.ContextBuildingsPlan.SkippedByCapCount,
+        };
+        summary.ShellImportAction = plan.ShellImportPlan.Action.ToString();
+        summary.VerticalImportAction = plan.VerticalImportPlan.Action.ToString();
+        summary.Warnings = plan.Warnings.ToArray();
+        return summary;
+    }
+}
+
+public sealed class BootstrapCreateInspectHandler : IRpcHandler
+{
+    public string Method => "bootstrapSync.create.inspect";
+
+    public async Task<object?> HandleAsync(object? payload)
+    {
+        var request = payload as JObject;
+        var options = BootstrapSyncInspectHandler.ParseOptions(request, create: true);
+        var flow = new BootstrapCreateHost().Flow();
+        var preview = await BootstrapReview.Refusing(() => flow.InspectAsync(request?.Value<string>("manifestPath") ?? "", options))
+            .ConfigureAwait(false);
+        var seed = preview.Seed;
+        return BootstrapSyncHandlers.Summary(preview.Plan, new BootstrapCreateInspectResponse
+        {
+            PlanId = preview.PlanId,
+            SaveAsRvtPath = preview.SaveAsRvtPath,
+            DefaultRvtFileName = KanizuBootstrapSyncPlanner.SanitizeFileNameStem(preview.Plan.Manifest.StationId, "station") + ".rvt",
+            TemplateSeed = new BootstrapTemplateSeedPreview
+            {
+                Path = seed?.Path, FileName = seed?.FileName, Kind = seed?.KindToken ?? "unknown",
+                Source = seed?.SourceToken ?? "none", IsStarterKit = seed?.IsStarterKit ?? false,
+                IsFallbackGeneric = seed?.IsFallbackGeneric ?? false, IsProvisional = true,
+                Description = ResolvedTemplateSeed.DescribePendingInspection(seed?.Path), ResolutionError = preview.ResolutionError,
+            },
+        });
+    }
+}
+
+internal sealed class BootstrapCreateHost : IBootstrapCreateReviewHost<KanizuBootstrapSyncResult>
+{
+    private readonly Autodesk.Revit.ApplicationServices.Application? application;
+    internal BootstrapCreateHost(Autodesk.Revit.ApplicationServices.Application? application = null) => this.application = application;
+    internal BootstrapCreateReviewFlow<KanizuBootstrapSyncResult> Flow() => new(ProjectObserver.Instance.CreateLedger, this);
+
+    public Task<ResolvedTemplateSeed> ResolveTemplateSeedAsync(KanizuBootstrapSyncOptions options) =>
+        RevitContext.Instance.InvokeAsync(app => KanizuBootstrapSyncCoordinator.ResolveRuntimeTemplateSeed(app.Application, options));
+
+    public KanizuBootstrapSyncResult Execute(LoadedKanizuBootstrap loaded, KanizuBootstrapSyncOptions options) =>
+        KanizuBootstrapSyncCoordinator.Execute(application!, loaded, options, closeCreatedDocumentAfterSave: true).Result;
+}
+
+public sealed class BootstrapCreateRunHandler : IRpcHandler
+{
+    private readonly JobManager jobs;
+    public BootstrapCreateRunHandler(JobManager jobs) => this.jobs = jobs;
+    public string Method => "bootstrapSync.create.run";
+
+    public Task<object?> HandleAsync(object? payload)
+    {
+        var request = payload as JObject;
+        string id = request?.Value<string>("planId")?.Trim() ?? "";
+        string destination = request?.Value<string>("saveAsRvtPath")?.Trim() ?? "";
+        if (id.Length == 0) throw new RpcFailureException(BootstrapReviewCodes.PlanExpired, UiLocalizer.Instance.Get("BootstrapReview.PlanExpired"));
+        if (!destination.EndsWith(".rvt", StringComparison.OrdinalIgnoreCase))
+            throw new RpcFailureException(BootstrapReviewCodes.StaleReview, UiLocalizer.Instance.Get("BootstrapReview.StaleReview"));
+
+        var options = new JobStartOptions { JobType = "bootstrapSync.create", DocumentId = string.Empty };
+        string jobId = jobs.StartExclusive(BootstrapSyncHandlers.Slot, options, job => RunAsync(job, id, destination))
+            ?? throw BootstrapSyncHandlers.Busy();
+        return Task.FromResult<object?>(new JobStarted { JobId = jobId });
+    }
+
+    // Queue the API turn from the job, never from the start RPC. ExecuteReviewed commits only after re-pinning.
+    private static async Task<object?> RunAsync(JobExecutionContext job, string planId, string destination)
+    {
+        var ct = job.CancellationToken;
+        try
+        {
+            job.Progress.Report(new JobProgress { Phase = "bootstrapSync.create", Message = UiLocalizer.Instance.Get("Project.New.Waiting") });
+            return await BootstrapReview.Refusing(() => RevitContext.Instance.InvokeAsync(uiApp =>
+            {
+                var flow = new BootstrapCreateHost(uiApp.Application).Flow();
+                var result = flow.ExecuteReviewed(planId, destination, job.TryCommit, ct);
+                return OpenSaved(result, path => uiApp.OpenAndActivateDocument(path));
+            }, ct)).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (RpcFailureException) { throw; }
+        catch (Exception ex)
+        {
+            throw new RpcFailureException("BOOTSTRAP_CREATE_FAILED", UiLocalizer.Instance.Get("Sync.Bundle.Failed") + ": " + ex.Message, ex);
+        }
+    }
+
+    internal static KanizuBootstrapSyncResult OpenSaved(KanizuBootstrapSyncResult result, Action<string> activate)
+    {
+        if (!result.Succeeded) throw new RpcFailureException("BOOTSTRAP_CREATE_FAILED", result.FailureReason ?? UiLocalizer.Instance.Get("Sync.Bundle.Failed"));
+        try { activate(result.SavedRvtPath!); }
+        catch (Exception ex)
+        {
+            result.Warnings.Add(string.Format(UiLocalizer.Instance.Get("Project.New.ActivationWarning"), result.SavedRvtPath, ex.Message));
+        }
         return result;
     }
 }

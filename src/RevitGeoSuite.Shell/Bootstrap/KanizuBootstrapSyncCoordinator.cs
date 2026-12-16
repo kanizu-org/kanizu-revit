@@ -539,6 +539,12 @@ public static class KanizuBootstrapSyncCoordinator
                         OverwriteExistingFile = true,
                         Compact = true,
                     };
+                    if (BootstrapInputSnapshot.IsActiveFor(loaded.Paths.ManifestPath))
+                    {
+                        KanizuBootstrapDxfPathResolver.ValidateOutputFilePath(loaded.Paths.BootstrapDirectory, fullSavePath);
+                        var current = BootstrapInputFingerprint.Stamp(BootstrapInputFingerprint.RoleOutput, fullSavePath);
+                        BootstrapInputSnapshot.EnsureOutputAsReviewed(fullSavePath, current.Exists ? current.Sha256 : null);
+                    }
                     docToSave.SaveAs(fullSavePath, saveOptions);
                     syncRes.SavedRvtPath = fullSavePath;
                     syncRes.DocumentTitle = docToSave.Title ?? Path.GetFileNameWithoutExtension(fullSavePath);
@@ -971,6 +977,13 @@ public static class KanizuBootstrapSyncCoordinator
 
     internal static ResolvedTemplateSeed ResolveRuntimeTemplateSeed(Application app, KanizuBootstrapSyncOptions options)
     {
+        // A reviewed seed is already bound. Do not consult mutable settings or Revit defaults again.
+        if (!string.IsNullOrWhiteSpace(options.ExplicitTemplatePath))
+        {
+            return TemplateSeedResolver.ResolveForBootstrap(options.ExplicitTemplatePath, null, null, null, null, null,
+                options.PreferJapaneseTemplates);
+        }
+
         string revitYear = ResolveRevitYear(app);
         (string kitVersion, string templateFileName) = ResolveEmbeddedStarterKitMetadata();
         StarterKitSettingsStore settingsStore = new();

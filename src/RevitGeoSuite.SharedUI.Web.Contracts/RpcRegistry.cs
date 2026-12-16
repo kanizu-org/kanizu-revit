@@ -44,6 +44,8 @@ using RevitGeoSuite.SharedUI.Web.Contracts;
 [assembly: RpcMethod("shellImport.apply", typeof(ShellImportPlanRequest), typeof(ShellImportApplyResponse))]
 [assembly: RpcMethod("bootstrapSync.inspect", typeof(BootstrapSyncRequest), typeof(BootstrapSyncInspectResponse))]
 [assembly: RpcMethod("bootstrapSync.run", typeof(BootstrapSyncRequest), typeof(BootstrapSyncRunResponse))]
+[assembly: RpcMethod("bootstrapSync.create.inspect", typeof(BootstrapCreateInspectRequest), typeof(BootstrapCreateInspectResponse))]
+[assembly: RpcMethod("bootstrapSync.create.run", typeof(BootstrapCreateRunRequest), typeof(JobStarted))]
 [assembly: RpcMethod("project.getSnapshot", typeof(ProjectSnapshotRequest), typeof(ProjectSnapshotResponse))]
 [assembly: RpcMethod("project.confirmHeightDatum", typeof(ProjectConfirmHeightDatumRequest), typeof(ProjectSnapshotResponse))]
 [assembly: RpcMethod("plateau.areaLocation", typeof(PlateauAreaLocationRequest), typeof(PlateauAreaLocationResponse))]
