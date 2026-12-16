@@ -338,6 +338,22 @@ public sealed class RpcRegistryDriftTests
     }
 
     [Fact]
+    public void RevitTheme_IsOneMethodAndOneEventWithTheWireShapeThePageReads()
+    {
+        Assembly contracts = typeof(RpcMethodAttribute).Assembly;
+        Assert.Contains(contracts.GetCustomAttributes<RpcMethodAttribute>(), m => m.Method == "revitTheme.get" && m.ResponseType == typeof(RevitTheme));
+        Assert.Contains(contracts.GetCustomAttributes<RpcEventAttribute>(), e => e.Method == "revitTheme.changed" && e.PayloadType == typeof(RevitTheme));
+
+        JsonSerializerSettings wireSettings = new()
+        {
+            ContractResolver = new DefaultContractResolver { NamingStrategy = new CamelCaseNamingStrategy() },
+        };
+        // The page shows light for anything but "dark", so a theme Revit cannot report defaults to unknown.
+        Assert.Equal("{\"theme\":\"unknown\"}", JsonConvert.SerializeObject(new RevitTheme(), wireSettings));
+        Assert.Equal("{\"theme\":\"dark\"}", JsonConvert.SerializeObject(new RevitTheme { Theme = RevitTheme.Dark }, wireSettings));
+    }
+
+    [Fact]
     public void NewlyRegisteredContracts_MatchHostWireFieldNamesAndDomainShapes()
     {
         JsonSerializerSettings wireSettings = new()

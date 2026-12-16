@@ -12,6 +12,9 @@ public sealed class WebShellOptions
     public IReadOnlyList<IRpcHandler> Handlers { get; init; } = Array.Empty<IRpcHandler>();
     public HostJobSummaryStore? JobSummaryStore { get; init; }
 
+    /// <summary>Paint the dark frame until the page loads: Revit's UI theme is dark, which Match Revit follows.</summary>
+    public bool DarkFrame { get; init; }
+
     public Action<WebRpcBridge, JobManager>? RegisterHandlers { get; init; }
 }
 

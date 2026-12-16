@@ -2,7 +2,7 @@
   import { on, request } from '$lib/bridge/rpc'
   import { startJob } from '$lib/bridge/jobs'
   import type {
-    CesiumExportRunResponse,
+    CesiumExportRunRequest,
     CesiumExportStateResponse,
     CesiumPushResponse,
     PlateauContextExportPreviewResponse,
@@ -29,7 +29,8 @@
   import Tiles3dOptions from './steps/Tiles3dOptions.svelte'
   import CityGmlOptions from './steps/CityGmlOptions.svelte'
   import ReviewStep from './steps/ReviewStep.svelte'
-  import CesiumModal from './steps/CesiumModal.svelte'
+  import CesiumPanel from './steps/CesiumPanel.svelte'
+  import { cesiumJob, clearCesiumOutcome, runCesiumJob, setCesiumError } from './steps/cesiumJob'
 
   // Fills {0}/{1} placeholders in a localized template so count/number strings can keep
   // language-specific word order (e.g. Japanese "{1} 件中 {0} 件").
@@ -97,8 +98,8 @@
   let selectedTiles3dViewUniqueId = $state<string>('')
   let tiles3dLinksLoading = $state(false)
 
-  // Combined "Export to Cesium" panel (3D Tiles + floor-plan GeoPackage in one package).
-  let cesiumOpen = $state(false)
+  // Combined "Export to Cesium" panel (3D Tiles + floor-plan GeoPackage in one package), a step of its own on the sheet.
+  const cesiumOpen = $derived(step === 'cesium')
   let cesiumState = $state<CesiumExportStateResponse | null>(null)
   let cesiumProfile = $state('')
   let cesiumOutputFolder = $state('')
@@ -107,10 +108,11 @@
   let cesiumLod = $state('fine')
   let cesiumPreciseCrs = $state(true)
   let cesiumKeepVersions = $state(false)
-  let cesiumRunning = $state(false)
-  let cesiumProgress = $state<any>(null)
-  let cesiumResult = $state<CesiumExportRunResponse | null>(null)
-  let cesiumError = $state<string | null>(null)
+  // The run itself outlives this page; see cesiumJob.
+  const cesiumRunning = $derived($cesiumJob.running)
+  const cesiumProgress = $derived($cesiumJob.progress)
+  const cesiumResult = $derived($cesiumJob.result)
+  const cesiumError = $derived($cesiumJob.error)
   let cesiumDocumentChanged = $state(false)
   let cesiumStateToken = 0
   let cesiumDocumentKey = ''
@@ -141,22 +143,42 @@
       cesiumKeepVersions = state.lastKeepVersions
     } catch (err: any) {
       if (token !== cesiumStateToken || !cesiumOpen) return
-      cesiumError ??= err?.message ?? 'Failed to load Cesium export state'
+      if (!get(cesiumJob).error) setCesiumError(err?.message ?? 'Failed to load Cesium export state')
     }
   }
 
   async function openCesiumExport() {
-    cesiumOpen = true
-    cesiumError = null
-    cesiumResult = null
+    step = 'cesium'
+    clearCesiumOutcome()
     cesiumDocumentChanged = false
     await loadCesiumState()
+  }
+
+  // Back on Export while a run started earlier is still going: show that run's panel and what it sent, and read
+  // the export state again once it ends, as after a document change during a run.
+  async function reopenRunningCesiumExport(request: CesiumExportRunRequest) {
+    step = 'cesium'
+    showCesiumRequest(request)
+    await loadCesiumState()
+    if (!get(cesiumJob).running) return
+    showCesiumRequest(request)
+    cesiumDocumentChanged = true
+  }
+
+  function showCesiumRequest(request: CesiumExportRunRequest) {
+    cesiumDocumentKey = request.documentKey
+    cesiumProfile = request.floorPlanProfileName
+    cesiumOutputFolder = request.outputFolder
+    cesiumLod = request.lod
+    cesiumPreciseCrs = request.preciseCrs
+    cesiumPush = request.push
+    cesiumKeepVersions = request.keepVersions
   }
 
   function closeCesiumExport() {
     if (cesiumRunning) return
     cesiumStateToken++
-    cesiumOpen = false
+    step = 'format'
     cesiumDocumentChanged = false
   }
 
@@ -179,28 +201,22 @@
       })
       cesiumViewerUrl = saved.viewerUrl
     } catch (err: any) {
-      cesiumError = err?.message ?? 'Failed to save viewer settings'
+      setCesiumError(err?.message ?? 'Failed to save viewer settings')
     }
   }
 
   async function runCesiumExport(heightDatum: 'TP' | 'unknown') {
     if (!cesiumOutputFolder.trim()) {
-      cesiumError = $t('Export.Cesium.FolderRequired', 'Choose an output folder for the package')
+      setCesiumError($t('Export.Cesium.FolderRequired', 'Choose an output folder for the package'))
       return
     }
     if (!cesiumProfile) {
-      cesiumError = $t('Export.Cesium.ProfileRequired', 'Choose a floor-plan export profile')
+      setCesiumError($t('Export.Cesium.ProfileRequired', 'Choose a floor-plan export profile'))
       return
     }
     if (!cesiumState) return
 
-    cesiumRunning = true
-    cesiumError = null
-    cesiumResult = null
-    cesiumProgress = null
-    await saveCesiumViewerUrl()
-
-    const job = startJob<CesiumExportRunResponse>('cesium.export.run', {
+    await runCesiumJob({
       outputFolder: cesiumOutputFolder.trim(),
       floorPlanProfileName: cesiumProfile,
       documentKey: cesiumState.documentKey,
@@ -211,17 +227,7 @@
       heightDatum,
       keepVersions: cesiumKeepVersions,
       selectedLinkUniqueIds: []
-    }, {
-      onProgress: (p) => { cesiumProgress = p }
-    })
-
-    try {
-      cesiumResult = await job.result
-    } catch (err: any) {
-      cesiumError = err?.message ?? 'Export to Cesium failed'
-    } finally {
-      cesiumRunning = false
-    }
+    }, saveCesiumViewerUrl)
   }
 
   let citygmlOptions = $state({
@@ -239,7 +245,9 @@
     if (format === 'tiles3d') {
       void loadTiles3dExportOptions()
     }
-    // The Cesium dialog's document key belongs to the active model.
+    const running = get(cesiumJob)
+    if (running.running && running.request) void reopenRunningCesiumExport(running.request)
+    // The Cesium panel's document key belongs to the active model.
     return on('document.changed', () => {
       if (!cesiumOpen) {
         cesiumState = null
@@ -656,6 +664,8 @@
       step = 'options'
     } else if (step === 'export') {
       step = 'review'
+    } else if (step === 'cesium') {
+      closeCesiumExport()
     }
   }
 
@@ -725,7 +735,7 @@
 
   $effect(() => {
     workflow.set(
-      step === 'format' || !format
+      step === 'format' || step === 'cesium' || !format
         ? null
         : { route: '/export', steps: flowSteps, current: flowCurrent, completed: flowCompleted, onStep: openStep }
     )
@@ -862,6 +872,24 @@
       <FormatChooser {openCesiumExport} {openFloorPlanExport} {selectFormat} />
     </div>
   </section>
+{:else if step === 'cesium'}
+  <CesiumPanel
+    {cesiumError}
+    bind:cesiumKeepVersions
+    bind:cesiumLod
+    bind:cesiumOutputFolder
+    bind:cesiumPreciseCrs
+    bind:cesiumProfile
+    {cesiumProgress}
+    bind:cesiumPush
+    {cesiumResult}
+    {cesiumRunning}
+    {cesiumState}
+    bind:cesiumViewerUrl
+    {closeCesiumExport}
+    {pickCesiumOutputFolder}
+    {runCesiumExport}
+  />
 {:else if showMap}
   <section class="flex h-full min-h-0 flex-col">
     <div class="relative flex min-h-0 flex-1">
@@ -913,22 +941,3 @@
     {@render backBar()}
   </section>
 {/if}
-
-<CesiumModal
-  bind:open={cesiumOpen}
-  {cesiumError}
-  bind:cesiumKeepVersions
-  bind:cesiumLod
-  bind:cesiumOutputFolder
-  bind:cesiumPreciseCrs
-  bind:cesiumProfile
-  {cesiumProgress}
-  bind:cesiumPush
-  {cesiumResult}
-  {cesiumRunning}
-  {cesiumState}
-  bind:cesiumViewerUrl
-  {closeCesiumExport}
-  {pickCesiumOutputFolder}
-  {runCesiumExport}
-/>

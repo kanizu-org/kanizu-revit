@@ -17,6 +17,15 @@ public sealed class UpdatesCheckHandler : IRpcHandler
         await SelfUpdater.Instance.CheckFromSettingsAsync().ConfigureAwait(false);
 }
 
+/// <summary><c>revitTheme.get</c>: Revit's light or dark UI theme, for Settings' Match Revit.</summary>
+public sealed class RevitThemeGetHandler : IRpcHandler
+{
+    public string Method => "revitTheme.get";
+
+    public async Task<object?> HandleAsync(object? payload) =>
+        new RevitTheme { Theme = await RevitContext.Instance.InvokeAsync(_ => RevitUiTheme.Current()).ConfigureAwait(false) };
+}
+
 /// <summary>The Cesium ion token the online imports use: the one saved in Settings, else an environment variable for headless runs.</summary>
 internal static class CesiumIonToken
 {

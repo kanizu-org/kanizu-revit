@@ -27,7 +27,7 @@ public partial class WebShellWindow : Window
         InitializeComponent();
 
         // Paint the frame colour the page will use, so opening the window does not flash.
-        var (r, g, b) = WindowsAppTheme.FrameColor();
+        var (r, g, b) = WindowsAppTheme.FrameColor(options.DarkFrame);
         var frame = new SolidColorBrush(Color.FromRgb(r, g, b));
         frame.Freeze();
         Background = frame;

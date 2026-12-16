@@ -9,6 +9,7 @@
   import { Banner, Button, Dialog, Field, Segmented } from '$lib/kit'
   import IonTokenField from '$lib/settings/IonTokenField.svelte'
   import { updateMessage } from '$lib/settings/updateCheck'
+  import { textScale, TEXT_SCALES, type TextScale } from '$lib/ui/textScale'
   import { theme, type Theme } from '$lib/ui/theme'
 
   let { open = $bindable(false) }: { open?: boolean } = $props()
@@ -34,16 +35,24 @@
   <div class="grid gap-3 pb-2 sm:grid-cols-2">
     <section class="flex flex-col gap-4 rounded-card border border-border bg-card p-3" aria-labelledby="settings-appearance">
       <h3 id="settings-appearance" class="text-body font-semibold text-foreground">{$t('Settings.Appearance', 'Appearance')}</h3>
-      <Field label={$t('Settings.Theme', 'Theme')} hint={$t('Settings.Theme.Hint', 'System follows the Windows light or dark app setting.')}>
+      <Field label={$t('Settings.Theme', 'Theme')} hint={$t('Settings.Theme.Hint', 'Match Revit follows Revit\'s light or dark theme.')}>
         <Segmented
           label={$t('Settings.Theme', 'Theme')}
           value={$theme}
           options={[
-            { value: 'system', label: $t('Theme.System', 'System') },
+            { value: 'revit', label: $t('Theme.MatchRevit', 'Match Revit') },
             { value: 'light', label: $t('Theme.Light', 'Light'), icon: 'sun' },
             { value: 'dark', label: $t('Theme.Dark', 'Dark'), icon: 'moon' }
           ]}
           onchange={(value: Theme) => theme.set(value)}
+        />
+      </Field>
+      <Field label={$t('Settings.TextSize', 'Text size')}>
+        <Segmented
+          label={$t('Settings.TextSize', 'Text size')}
+          value={$textScale}
+          options={TEXT_SCALES.map((scale) => ({ value: scale, label: `${scale}%` }))}
+          onchange={(value: TextScale) => textScale.set(value)}
         />
       </Field>
       <Field label={$t('Settings.Language', 'Language')}>

@@ -10,6 +10,7 @@ import newProjectDialog from '../../../../RevitGeoSuite.FloorPlanExport/StarterK
 import newProjectResult from '../../../../RevitGeoSuite.FloorPlanExport/StarterKit/NewKanizuProjectResultDialog.cs?raw'
 import { adaptTokens, opaqueHex } from '../../../tools/tokens-adapter.mjs'
 import { resolveMapPalette } from '../ui/mapTokens'
+import { TEXT_SCALES } from '../ui/textScale'
 
 // docs/design/tokens.css from kanizu-org/kanizu at 441f7658, copied unchanged. This hash pins the copy,
 // so an edit here fails: change the colours in Kanizu, copy the file again and run `npm run tokens`.
@@ -50,6 +51,20 @@ describe('Kanizu tokens', () => {
     const annotated = [...lightRule.matchAll(/--([\w-]+):\s*(hsl\([^)]*\));\s*\/\*\s*(#[0-9A-F]{6})/g)]
     expect(annotated.length).toBeGreaterThan(40)
     for (const [, name, value, hex] of annotated) expect(`${name} ${opaqueHex(value)}`).toBe(`${name} ${hex}`)
+  })
+
+  it('size text from the tokens.css type scale, with a data-scale preset for every Settings text size', () => {
+    const css = lf(generatedCss)
+    expect(css).toContain('--ui-scale: 1;')
+    expect(css).toContain('--text-body-size: calc(13px * var(--ui-scale));')
+    for (const scale of TEXT_SCALES) {
+      expect(css).toMatch(new RegExp(`^:root\\[data-scale="${scale}"\\] \\{ --ui-scale: ${Number(scale) / 100}; \\}$`, 'm'))
+    }
+    // The text utilities the kit uses read the scaled sizes, never fixed pixels.
+    const app = lf(appCss)
+    for (const [utility, size] of [['caption', 'caption'], ['small', 'caption'], ['body', 'body'], ['title', 'emphasis'], ['heading', 'title']]) {
+      expect(app).toContain(`--text-${utility}: var(--text-${size}-size);`)
+    }
   })
 
   it('define light and dark values for every token the app reads', () => {

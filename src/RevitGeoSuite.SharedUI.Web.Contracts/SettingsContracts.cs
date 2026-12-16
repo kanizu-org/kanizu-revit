@@ -63,3 +63,22 @@ public sealed class CesiumIonTokenStatus
 
     public bool HasToken { get; set; }
 }
+
+/// <summary>Payload of <c>revitTheme.get</c>.</summary>
+[TsExport]
+public sealed class RevitThemeRequest { }
+
+/// <summary>
+/// Revit's own light or dark UI theme, which Settings' Match Revit follows. Answer of <c>revitTheme.get</c> and
+/// payload of the <c>revitTheme.changed</c> event.
+/// </summary>
+[TsExport]
+public sealed class RevitTheme
+{
+    public const string Light = "light";
+    public const string Dark = "dark";
+    public const string Unknown = "unknown";
+
+    /// <summary>"light", "dark", or "unknown" when this Revit cannot report its theme. The page shows light for unknown.</summary>
+    public string Theme { get; set; } = Unknown;
+}

@@ -32,6 +32,7 @@ public sealed class App : IExternalApplication
 
         EnsureRibbonTab(application);
         KanizuRibbon.Instance.Attach(application);
+        application.ThemeChanged += OnThemeChanged;
         GisStandardNotifier.Instance.Attach(application, KanizuRibbon.Instance.CheckButton, KanizuRibbon.Instance.SyncButton);
 
         string? starterKitConfigPath = StarterKitBuildStartupSupport.ResolveAutoRunConfigPath(
@@ -52,6 +53,7 @@ public sealed class App : IExternalApplication
     {
         application.ControlledApplication.ApplicationInitialized -= OnStarterKitBuildApplicationInitialized;
         application.Idling -= OnPendingStarterKitExitIdling;
+        application.ThemeChanged -= OnThemeChanged;
         GisStandardNotifier.Instance.Detach(application);
         KanizuRibbon.Instance.Detach(application);
         ProjectObserver.Instance.Detach();
@@ -60,6 +62,10 @@ public sealed class App : IExternalApplication
         HostJobLifetime.Instance.Shutdown(application);
         return Result.Succeeded;
     }
+
+    // Match Revit: the open shell follows Revit's light or dark UI theme as the user changes it.
+    private static void OnThemeChanged(object? sender, ThemeChangedEventArgs e) =>
+        WebShellWindowManager.Instance.NotifyRevitTheme(RevitUiTheme.Current());
 
     private void OnStarterKitBuildApplicationInitialized(object? sender, ApplicationInitializedEventArgs e)
     {

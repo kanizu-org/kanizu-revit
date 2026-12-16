@@ -1,85 +1,75 @@
 import { writable } from 'svelte/store'
+import { on, request } from '$lib/bridge/rpc'
+import type { RevitTheme } from '$lib/bridge/contracts.generated'
 
-export type Theme = 'light' | 'dark' | 'system'
+/** Settings › Appearance: follow Revit's own light or dark UI theme, or pin one. */
+export type Theme = 'revit' | 'light' | 'dark'
+type Resolved = 'light' | 'dark'
 
-function readStoredTheme(): Theme | null {
+const STORAGE_KEY = 'theme'
+const THEMES: readonly Theme[] = ['revit', 'light', 'dark']
+
+/** The stored choice. Older builds stored 'system' (the Windows app theme); that becomes Match Revit. */
+function readStoredTheme(): Theme {
   try {
-    if (typeof localStorage !== 'undefined' && typeof localStorage?.getItem === 'function') {
-      return localStorage.getItem('theme') as Theme | null
-    }
+    const stored = localStorage.getItem(STORAGE_KEY)
+    return THEMES.includes(stored as Theme) ? (stored as Theme) : 'revit'
   } catch {
-    // Storage may be unavailable in headless or restricted environments.
+    return 'revit'
   }
-  return null
 }
 
 function writeStoredTheme(theme: Theme): void {
   try {
-    if (typeof localStorage !== 'undefined' && typeof localStorage?.setItem === 'function') {
-      localStorage.setItem('theme', theme)
-    }
+    localStorage.setItem(STORAGE_KEY, theme)
   } catch {
-    // Ignore storage errors in restricted environments.
+    // Storage may be unavailable in restricted environments; the choice then lasts for this window.
   }
 }
 
-function getSystemTheme(): 'light' | 'dark' {
-  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return 'light'
-  return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+// Light until Revit answers, and whenever it cannot say (Revit before 2024, or no host).
+let revitTheme: Resolved = 'light'
+let current: Theme = readStoredTheme()
+
+function applyTheme(): void {
+  if (typeof document === 'undefined') return
+  const resolved = current === 'revit' ? revitTheme : current
+  document.documentElement.classList.toggle('dark', resolved === 'dark')
+}
+
+function takeRevitTheme(answer: RevitTheme | null | undefined): void {
+  revitTheme = answer?.theme === 'dark' ? 'dark' : 'light'
+  applyTheme()
+}
+
+/** Asks Revit for its UI theme again. A failed or missing answer counts as light. */
+export async function refreshRevitTheme(): Promise<void> {
+  try {
+    takeRevitTheme(await request('revitTheme.get', {}))
+  } catch {
+    takeRevitTheme(null)
+  }
 }
 
 function createThemeStore() {
-  const stored = readStoredTheme()
-  // Follow the Windows app theme until the user pins light or dark in Settings.
-  const initial: Theme = stored || 'system'
-
-  const { subscribe, set, update } = writable<Theme>(initial)
-
+  const { subscribe, set } = writable<Theme>(current)
   return {
     subscribe,
     set: (theme: Theme) => {
+      current = theme
       writeStoredTheme(theme)
       set(theme)
-      applyTheme(theme)
-    },
-    toggle: () => {
-      update(current => {
-        const resolved = current === 'system' ? getSystemTheme() : current
-        const next = resolved === 'dark' ? 'light' : 'dark'
-        writeStoredTheme(next)
-        applyTheme(next)
-        return next
-      })
-    },
-    /** Returns the currently active resolved theme (light or dark), useful for icon state. */
-    resolved: (current: Theme): 'light' | 'dark' =>
-      current === 'system' ? getSystemTheme() : current
-  }
-}
-
-function applyTheme(theme: Theme) {
-  if (typeof document === 'undefined') return
-
-  const resolved = theme === 'system' ? getSystemTheme() : theme
-  const root = document.documentElement
-
-  if (resolved === 'dark') {
-    root.classList.add('dark')
-  } else {
-    root.classList.remove('dark')
+      applyTheme()
+    }
   }
 }
 
 export const theme = createThemeStore()
 
 if (typeof window !== 'undefined') {
-  const stored = readStoredTheme() || 'system'
-  applyTheme(stored)
-
-  window.matchMedia?.('(prefers-color-scheme: dark)')?.addEventListener?.('change', () => {
-    const current = readStoredTheme() || 'system'
-    if (current === 'system') {
-      applyTheme('system')
-    }
-  })
+  applyTheme()
+  void refreshRevitTheme()
+  // Revit tells the shell when its theme changes; Revit set to follow Windows changes with Windows too.
+  on('revitTheme.changed', takeRevitTheme)
+  window.matchMedia?.('(prefers-color-scheme: dark)')?.addEventListener?.('change', () => void refreshRevitTheme())
 }

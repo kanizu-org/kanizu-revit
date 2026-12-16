@@ -751,6 +751,8 @@ function settingsCard() {
   let hasToken = false
   return {
     'updates.check': { status: 'upToDate', currentVersion: '0.1.60', latestVersion: '0.1.60', revitYear: '2024', releasesUrl: 'https://github.com/kanizu-org/kanizu-revit/releases/latest' },
+    // The browser stands in for Revit's theme, so Match Revit can be tried under `vite dev`.
+    'revitTheme.get': () => ({ theme: window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light' }),
     'cesiumIon.token.get': () => ({ hasToken }),
     'cesiumIon.token.set': () => ({ hasToken: (hasToken = true) }),
     'cesiumIon.token.clear': () => ({ hasToken: (hasToken = false) })

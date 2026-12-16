@@ -77,12 +77,13 @@
   --font-sans: "Yu Gothic UI", "Segoe UI", "Hiragino Sans", "Noto Sans JP", system-ui, sans-serif;
   --font-mono: "Geist Mono", "Cascadia Mono", Consolas, "Yu Gothic UI", monospace;
 
-  /* Kanizu type scale (ui/tokens.rs): caption 12, small 12, body 13, title 15, heading 20. */
-  --text-caption: 12px;
-  --text-small: 12px;
-  --text-body: 13px;
-  --text-title: 15px;
-  --text-heading: 20px;
+  /* Kanizu type scale at 100 %: caption 12, small 12, body 13, title 15, heading 20. The sizes come
+     from tokens.css and follow the Settings text size (data-scale on the root sets --ui-scale). */
+  --text-caption: var(--text-caption-size);
+  --text-small: var(--text-caption-size);
+  --text-body: var(--text-body-size);
+  --text-title: var(--text-emphasis-size);
+  --text-heading: var(--text-title-size);
 
   --radius-chip: 4px;
   --radius-control: 6px;
