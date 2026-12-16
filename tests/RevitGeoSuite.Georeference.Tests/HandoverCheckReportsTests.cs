@@ -131,8 +131,8 @@ public sealed class HandoverCheckReportsTests
     public async Task A_cancel_accepted_after_the_check_writes_no_receipt_and_keeps_nothing()
     {
         var queue = new ManualWorkQueue();
-        var events = new List<string>();
-        var manager = new JobManager((name, _) => events.Add(name), null, queue.Schedule);
+        var events = new JobEvents();
+        var manager = new JobManager(events.Record, null, queue.Schedule);
         var checkEnded = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         int written = 0;
 
@@ -162,15 +162,15 @@ public sealed class HandoverCheckReportsTests
 
         Assert.Equal(0, written);
         Assert.Null(HandoverCheckReports.Latest("doc-cancel"));
-        Assert.Equal(new[] { "job.failed" }, events);
+        Assert.Equal(new[] { "job.failed" }, await events.EndedAsync());
     }
 
     [Fact]
     public async Task A_cancel_that_arrives_once_the_receipt_is_being_written_is_refused()
     {
         var queue = new ManualWorkQueue();
-        var events = new List<string>();
-        var manager = new JobManager((name, _) => events.Add(name), null, queue.Schedule);
+        var events = new JobEvents();
+        var manager = new JobManager(events.Record, null, queue.Schedule);
         string? jobId = null;
         bool lateCancelAccepted = true;
 
@@ -192,7 +192,39 @@ public sealed class HandoverCheckReportsTests
 
         Assert.False(lateCancelAccepted);
         Assert.Equal("w.html", HandoverCheckReports.Latest("doc-commit")!.ReceiptHtmlPath);
-        Assert.Equal(new[] { "job.completed" }, events);
+        Assert.Equal(new[] { "job.completed" }, await events.EndedAsync());
+    }
+
+    /// <summary>
+    /// Job events as the web page receives them. JobManager posts each one through the SynchronizationContext that
+    /// started the job, and xUnit's runs it later on its own threads, so read them once the job has ended.
+    /// </summary>
+    private sealed class JobEvents
+    {
+        private readonly List<string> names = new();
+        private readonly TaskCompletionSource<bool> ended = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public void Record(string name, object? payload)
+        {
+            lock (names)
+            {
+                names.Add(name);
+            }
+
+            if (name is "job.completed" or "job.failed")
+            {
+                ended.TrySetResult(true);
+            }
+        }
+
+        public async Task<string[]> EndedAsync()
+        {
+            Assert.Same(ended.Task, await Task.WhenAny(ended.Task, Task.Delay(TimeSpan.FromSeconds(10))));
+            lock (names)
+            {
+                return names.ToArray();
+            }
+        }
     }
 
     /// <summary>Stand-in for the thread pool: queued job bodies start only when the test says so.</summary>
