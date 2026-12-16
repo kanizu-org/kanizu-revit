@@ -5,6 +5,7 @@ using System.Threading;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.UI;
 using RevitGeoSuite.FloorPlanExport.Core;
+using RevitGeoSuite.FloorPlanExport.Core.GisTools;
 using RevitGeoSuite.FloorPlanExport.Core.Models;
 using RevitGeoSuite.FloorPlanExport.Core.Schema;
 using RevitGeoSuite.FloorPlanExport.Core.Standards;
@@ -46,7 +47,8 @@ public sealed class FloorPlanHeadlessExporter
         CancellationToken cancellationToken = default,
         string? baselineKeyOverride = null,
         bool persistBaseline = true,
-        bool stageVerticalCirculationForPackage = false)
+        bool stageVerticalCirculationForPackage = false,
+        FloorPartHistory? floorPartHistory = null)
     {
         if (profile is null)
         {
@@ -126,6 +128,7 @@ public sealed class FloorPlanHeadlessExporter
             OutputFormat = outputFormatOverride ?? settings.OutputFormat,
             OutputNamePrefix = settings.OutputNamePrefix,
             StageVerticalCirculationForPackage = stageVerticalCirculationForPackage,
+            FloorPartHistory = floorPartHistory ?? FloorPartHistory.None,
         };
 
         string projectKey = DocumentProjectKeyBuilder.Create(_document);

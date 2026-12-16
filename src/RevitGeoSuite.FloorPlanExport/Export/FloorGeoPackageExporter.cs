@@ -144,7 +144,8 @@ public sealed class FloorGeoPackageExporter
         bool requireCompleteLinkCoverage = false,
         bool emitVerticalCirculationSidecar = true,
         CancellationToken cancellationToken = default,
-        bool requirePersistedLevelIds = false)
+        bool requirePersistedLevelIds = false,
+        FloorPartHistory? floorPartHistory = null)
     {
         if (string.IsNullOrWhiteSpace(outputDirectory))
         {
@@ -298,6 +299,12 @@ public sealed class FloorGeoPackageExporter
                 EmitVerticalCirculationSidecar = emitVerticalCirculationSidecar,
                 UnitCategories = unitCategories,
                 ViewContexts = contexts,
+                // The extractor draws floors in shared coordinates, so the history applies only when
+                // this export writes them unprojected, in the CRS the previous export was written in.
+                FloorPartHistory = (floorPartHistory ?? FloorPartHistory.None).ForOutput(
+                    ExportSourceCrs.OutputEpsg(coordinateMode, sourceEpsg, targetEpsg),
+                    reprojected: coordinateMode == CoordinateExportMode.ConvertToTargetCrs && sourceEpsg.GetValueOrDefault() != targetEpsg,
+                    setupWarnings),
             },
             cancellationToken);
 
