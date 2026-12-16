@@ -542,6 +542,43 @@ describe('GisStandardRoute readiness checklist & Prepare Template', () => {
       expect(sent('gisStandard.inspect')).toEqual([])
     })
 
+    it('follows a later address while it stays open, and keeps a tab picked on the page', async () => {
+      const checkedTab = (target: HTMLElement) =>
+        Array.from(target.querySelectorAll('[role="radio"]')).find((radio) => radio.getAttribute('aria-checked') === 'true')?.textContent?.trim()
+      const navigate = async (hash: string, flush: () => Promise<void>) => {
+        const changed = new Promise((resolve) => window.addEventListener('hashchange', resolve, { once: true }))
+        window.location.hash = hash
+        await changed
+        await flush()
+      }
+      const { target, flush } = await openRoute()
+      expect(checkedTab(target)).toBe('Standard')
+
+      // The earlier export link opens GDB edits on the page already open.
+      await navigate('#/gis-standard/drift', flush)
+      expect(checkedTab(target)).toBe('GDB edits')
+      expect(sent('gisDrift.inspect')).toHaveLength(1)
+
+      // A tab picked on the page stays until the address changes again.
+      Array.from(target.querySelectorAll<HTMLButtonElement>('[role="radio"]')).find((radio) => radio.textContent?.trim() === 'Parameters')!.click()
+      await flush()
+      expect(checkedTab(target)).toBe('Parameters')
+
+      await navigate('#/check/drift', flush)
+      expect(checkedTab(target)).toBe('GDB edits')
+
+      // The status bar's Check segment goes back to Standard.
+      await navigate('#/check', flush)
+      expect(checkedTab(target)).toBe('Standard')
+
+      // The Settings address opens a dialog over the page: the tab stays.
+      Array.from(target.querySelectorAll<HTMLButtonElement>('[role="radio"]')).find((radio) => radio.textContent?.trim() === 'Network')!.click()
+      await flush()
+      await navigate('#/settings', flush)
+      expect(checkedTab(target)).toBe('Network')
+      expect(sent('gisStandard.inspect')).toEqual([])
+    })
+
     it('reads the model once per press, shows it is reading, and then offers Check again', async () => {
       const { target, flush } = await openRoute()
 

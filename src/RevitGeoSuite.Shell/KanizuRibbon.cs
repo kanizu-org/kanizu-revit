@@ -26,8 +26,8 @@ internal sealed class KanizuRibbon
 
     public PushButton? CheckButton { get; private set; }
 
-    /// <summary>The Kanizu Sync split button: its face shows the station's round-trip word.</summary>
-    public SplitButton? SyncButton { get; private set; }
+    /// <summary>The Kanizu Sync face: the split's first item, which shows the station's round-trip word.</summary>
+    public PushButton? SyncButton { get; private set; }
 
     public void Attach(UIControlledApplication application)
     {
@@ -108,7 +108,8 @@ internal sealed class KanizuRibbon
         }
     }
 
-    // The face keeps the job's name, icon and tooltip whichever item ran last, and opens the job itself.
+    // Revit draws a split's face from its first item, not from the split's own text and tooltip. With
+    // IsSynchronizedWithCurrentItem off, the face stays on that item whichever item ran last, and opens the job itself.
     private void AddSplit(RibbonPanel panel, RibbonJobSpec job, UiLanguage language)
     {
         var data = new SplitButtonData(job.SplitId, job.Primary.Label.In(language))
@@ -119,16 +120,21 @@ internal sealed class KanizuRibbon
         };
         var split = (SplitButton)panel.AddItem(data);
         split.IsSynchronizedWithCurrentItem = false;
-        foreach (RibbonButtonSpec item in new[] { job.Primary }.Concat(job.Menu))
+        PushButton face = split.AddPushButton(Data(job.Primary, language));
+        if (job.Primary.Id == KanizuRibbonLayout.SyncButtonId)
+        {
+            SyncButton = face;
+        }
+        else
+        {
+            _items.Add((face, job.Primary, false));
+        }
+
+        foreach (RibbonButtonSpec item in job.Menu)
         {
             PushButtonData itemData = Data(item, language);
             itemData.Text = MenuText(item, language);
             _items.Add((split.AddPushButton(itemData), item, true));
-        }
-
-        if (job.Primary.Id == KanizuRibbonLayout.SyncButtonId)
-        {
-            SyncButton = split;
         }
     }
 

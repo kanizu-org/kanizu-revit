@@ -38,7 +38,7 @@ internal sealed class GisStandardNotifier
     private static readonly TimeSpan DriftPollInterval = TimeSpan.FromSeconds(5);
 
     private PushButton? _button;
-    private RibbonItem? _sync;
+    private PushButton? _sync;
     private string? _buttonDocumentKey;
     private Document? _activeDocument;
     private string _driftPath = string.Empty;
@@ -51,7 +51,7 @@ internal sealed class GisStandardNotifier
 
     public static GisStandardNotifier Instance { get; } = new();
 
-    public void Attach(UIControlledApplication application, PushButton? button, RibbonItem? sync)
+    public void Attach(UIControlledApplication application, PushButton? button, PushButton? sync)
     {
         _button = button;
         _sync = sync;

@@ -39,8 +39,23 @@
   type Tab = 'standard' | 'parameters' | 'drift' | 'network'
   const REVIEW_STALE = 'GIS_STANDARD_REVIEW_STALE'
   // #/check/drift, and the earlier #/gis-standard/drift, open on the GDB edits tab: the export page links there.
-  let tab = $state<Tab>(canonicalRoute(window.location.hash.replace(/^#/, '')) === '/check/drift' ? 'drift' : 'standard')
+  // #/check opens on Standard. Any other address, such as #/settings, leaves the tab as it is.
+  const addressTab = (hash: string): Tab | null => {
+    const route = canonicalRoute(hash.replace(/^#/, ''))
+    return route === '/check/drift' ? 'drift' : route === '/check' ? 'standard' : null
+  }
+  let tab = $state<Tab>(addressTab(window.location.hash) ?? 'standard')
   let tabFooter = $state<Snippet | null>(null)
+
+  // The page stays mounted between #/check and #/check/drift, so a later address picks the tab too.
+  onMount(() => {
+    const onHashChange = (event: HashChangeEvent) => {
+      const next = addressTab(new URL(event.newURL).hash)
+      if (next) tab = next
+    }
+    window.addEventListener('hashchange', onHashChange)
+    return () => window.removeEventListener('hashchange', onHashChange)
+  })
 
   let model = $state<GisStandardInspectResponse | null>(null)
   let selectedMode = $state<'template' | 'project' | null>(null)

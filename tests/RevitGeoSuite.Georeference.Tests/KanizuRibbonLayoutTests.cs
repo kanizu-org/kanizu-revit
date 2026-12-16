@@ -2,6 +2,8 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Reflection.Metadata;
+using System.Reflection.PortableExecutable;
 using System.Runtime.InteropServices;
 using RevitGeoSuite.FloorPlanExport.Core.Standards;
 using RevitGeoSuite.SharedUI.Localization;
@@ -91,6 +93,37 @@ public sealed class KanizuRibbonLayoutTests : IDisposable
 
         // Neither item does anything on its own: both open a review in the shared window.
         Assert.All(sync.Menu, button => Assert.Contains("nothing", button.ToolTip.English));
+    }
+
+    // Revit draws a split button's face from its first item and ignores the split's own text and tooltip,
+    // so the round-trip word goes to that PushButton. RevitAPIUI loads only inside Revit: read the
+    // declared types from the built Shell's metadata.
+    [Fact]
+    public void TheNotifierLabelsTheKanizuSyncFaceButtonNotItsSplit()
+    {
+        using var pe = new PEReader(File.OpenRead(Path.Combine(AppContext.BaseDirectory, "RevitGeoSuite.Shell.dll")));
+        MetadataReader reader = pe.GetMetadataReader();
+        TypeDefinition Type(string name) => reader.TypeDefinitions.Select(reader.GetTypeDefinition).Single(type => reader.GetString(type.Name) == name);
+        string ClassName(ref BlobReader blob)
+        {
+            Assert.Equal(SignatureTypeCode.TypeHandle, blob.ReadSignatureTypeCode());
+            return reader.GetString(reader.GetTypeReference((TypeReferenceHandle)blob.ReadTypeHandle()).Name);
+        }
+
+        PropertyDefinition face = Type("KanizuRibbon").GetProperties().Select(reader.GetPropertyDefinition).Single(property => reader.GetString(property.Name) == "SyncButton");
+        BlobReader faceType = reader.GetBlobReader(face.Signature);
+        faceType.ReadSignatureHeader();
+        Assert.Equal(0, faceType.ReadCompressedInteger());
+        Assert.Equal("PushButton", ClassName(ref faceType));
+
+        MethodDefinition attach = Type("GisStandardNotifier").GetMethods().Select(reader.GetMethodDefinition).Single(method => reader.GetString(method.Name) == "Attach");
+        BlobReader parameters = reader.GetBlobReader(attach.Signature);
+        parameters.ReadSignatureHeader();
+        Assert.Equal(3, parameters.ReadCompressedInteger());
+        Assert.Equal(SignatureTypeCode.Void, parameters.ReadSignatureTypeCode());
+        Assert.Equal("UIControlledApplication", ClassName(ref parameters));
+        Assert.Equal("PushButton", ClassName(ref parameters));
+        Assert.Equal("PushButton", ClassName(ref parameters));
     }
 
     [Fact]
