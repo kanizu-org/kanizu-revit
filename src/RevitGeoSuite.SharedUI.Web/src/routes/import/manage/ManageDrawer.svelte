@@ -1,29 +1,19 @@
-<!--
-  Manage PLATEAU context: a side drawer of ImportRoute.svelte that lists the context already in the
-  open project, by source and layer, and can select one entry's elements in Revit. It reads only:
-  nothing here downloads data, writes files or changes the model.
-
-  Each opening reads the project snapshot for its document and revision, then the inventory, once.
-  Every reply is checked against a ticket that close, a new inspection, a model change and unmount
-  all advance, so a late reply never lands. A list read for an earlier revision or project is cleared.
--->
 <script lang="ts">
-  import { onDestroy, onMount, tick, untrack } from 'svelte'
-  import { on, request } from '$lib/bridge/rpc'
+  import { onDestroy, tick, untrack } from 'svelte'
+  import { request } from '$lib/bridge/rpc'
+  import { activeDocument, cancelManage, completion, inspect, invalidate, manageInventory, manageJob, refuseInventory, runManage } from './manageJob'
   import { t } from '$lib/i18n'
-  import { Banner, Button, Chip, Progress, type Tone } from '$lib/kit'
+  import { hasProject, projectSnapshot } from '$lib/project/snapshot'
+  import { Banner, Button, Chip, Dialog, Progress, type Tone } from '$lib/kit'
   import {
     addedThemeOfLayer,
-    groupEntries,
     knownStatus,
-    readInventory,
     readSelection,
     refusalOf,
     type AddedTheme,
     type ContextEntry,
     type ContextGroup,
     type ContextIdentity,
-    type ContextInventory,
     type KnownStatus,
     type Refusal
   } from './inventory'
@@ -35,28 +25,16 @@
 
   let { open = $bindable(), fmt }: Props = $props()
 
-  type View =
-    | { kind: 'closed' }
-    | { kind: 'loading' }
-    | { kind: 'none' }
-    /** The list was read for an earlier revision, or for the project that was active before. */
-    | { kind: 'stale'; reason: 'revision' | 'project' }
-    | { kind: 'error'; reason: 'unavailable' | 'unreadable' }
-    | { kind: 'ready'; inventory: ContextInventory; groups: ContextGroup[]; title: string }
-
-  let view = $state<View>({ kind: 'closed' })
-  /** The one request that is out. Nothing else starts while it is. */
-  let working = $state<'inspect' | 'select' | null>(null)
+  const view = $derived($manageInventory)
+  const job = $derived($manageJob?.documentId === $activeDocument ? $manageJob : null)
+  let removing = $state.raw<ContextEntry | null>(null)
   let selecting = $state<string | null>(null)
+  const working = $derived(view.kind === 'loading' || selecting !== null || !!$manageJob?.running)
   /** What Revit answered to the last Select in Revit. Only a confirmed, non-zero count is a success. */
   let outcome = $state<{ entryId: string; ok: boolean; message: string } | null>(null)
 
   // Advanced by close, a new inspection, a model change and unmount. A reply holding an older one is dropped.
   let ticket = 0
-  // The project this opening last asked about (undefined until a snapshot or an event says), and the
-  // revision its inventory was asked for.
-  let subject: string | null | undefined
-  let revision: number | null = null
 
   let dialog: HTMLDialogElement | undefined = $state()
   let opener: HTMLElement | null = null
@@ -89,7 +67,16 @@
   }
   const elements = (count: number) => (count === 1 ? $t('Import.Manage.Count.One', '1 element') : fmt($t('Import.Manage.Count.Many', '{0} elements'), count))
   const entriesLabel = (count: number) => (count === 1 ? $t('Import.Manage.Entries.One', '1 entry') : fmt($t('Import.Manage.Entries.Many', '{0} entries'), count))
-  const sourceName = (group: ContextGroup) => group.contextId || $t('Import.Manage.Unknown.Source', 'Unknown source')
+  const sources = $derived(new Map([
+    ['local', $t('Import.Manage.Local', 'Local')], ['online', $t('Import.Manage.Online', 'Online')], ['terrain', $t('Import.Manage.Terrain', 'Terrain')]
+  ]))
+  const layers = $derived(new Map([
+    ['building', $t('Import.Selection.Feature.Building', 'Buildings')], ['road', $t('Import.Selection.Feature.Road', 'Roads')],
+    ['sidewalk', $t('Import.Selection.Feature.Sidewalk', 'Sidewalks')], ['bridge', $t('Import.Selection.Feature.Bridge', 'Bridges')],
+    ['vegetation', $t('Import.Selection.Feature.Vegetation', 'Vegetation')], ['landUse', $t('Import.Selection.Feature.LandUse', 'Land use')],
+    ['ground', $t('Import.Manage.Ground', 'Ground')], ['relief', $t('Import.Manage.Terrain', 'Terrain')], ['dxf', $t('Import.Manage.Dxf', 'Linked DXF')]
+  ]))
+  const sourceName = (group: ContextGroup) => sources.get(group.contextId) ?? (group.contextId || $t('Import.Manage.Unknown.Source', 'Unknown source'))
   // The added local themes carry the names the Select step gives their categories.
   const themeNames = $derived<Record<AddedTheme, string>>({
     Railway: $t('Import.Selection.Feature.Railway', 'Railways'),
@@ -99,26 +86,56 @@
   })
   const layerName = (group: ContextGroup) => {
     const theme = addedThemeOfLayer(group.layer)
-    return theme ? themeNames[theme] : group.layer || $t('Import.Manage.Unknown.Layer', 'Unknown layer')
+    return theme ? themeNames[theme] : layers.get(group.layer) ?? (group.layer || $t('Import.Manage.Unknown.Layer', 'Unknown layer'))
   }
 
-  onMount(() => {
-    const offDocument = on('document.changed', (evt) => projectIs(evt?.documentId || null))
-    const offProject = on('project.changed', (evt) => {
-      // Before the snapshot answered there is no revision to compare; Revit refuses a stale request itself.
-      if ((view.kind !== 'loading' && view.kind !== 'ready') || typeof subject !== 'string' || revision === null) return
-      const documentId = evt?.documentId || null
-      if (documentId !== subject) projectIs(documentId)
-      else if (evt.revision > revision) invalidate({ kind: 'stale', reason: 'revision' })
-    })
-    return () => {
-      offDocument()
-      offProject()
+  const representations = $derived(new Map([
+    ['embedded', $t('Import.Manage.Embedded', 'Embedded')], ['ground', $t('Import.Manage.Toposolid', 'Toposolid')],
+    ['linked-dxf', $t('Import.Manage.Dxf', 'Linked DXF')]
+  ]))
+  const linkLabels = $derived(new Map([
+    ['loaded', $t('Import.Manage.Loaded', 'Loaded')], ['unloaded', $t('Import.Manage.Unloaded', 'Unloaded')],
+    ['not-found', $t('Import.Manage.Missing', 'File missing')]
+  ]))
+  const reasons = $derived(new Map([
+    ['pinned', $t('Import.Manage.Pinned', 'Pinned')], ['in-group', $t('Import.Manage.Group', 'In a group')],
+    ['shared-link', $t('Import.Manage.Shared', 'Shared link type')], ['edited', $t('Import.Manage.Edited', 'Edited')],
+    ['painted', $t('Import.Manage.Painted', 'Painted faces')], ['has-dependents', $t('Import.Manage.Dependents', 'Dependent elements')],
+    ['has-subdivisions', $t('Import.Manage.Subdivisions', 'Subdivisions')], ['has-inserts', $t('Import.Manage.Inserts', 'Inserts')],
+    ['has-excavations', $t('Import.Manage.Excavations', 'Excavations')], ['moved-or-reanchored', $t('Import.Manage.Moved', 'Placement changed')],
+    ['unmanaged-file', $t('Import.Manage.Unmanaged', 'Not the managed file')]
+  ]))
+  const explain = (codes: string[]) => codes.map(code => reasons.get(code)).filter(Boolean).join(' · ')
+  const missing = $derived($t('Import.Manage.Restore', 'The linked DXF file is missing from the project\'s _PLATEAU folder. Restore the file and reload it, or remove this link and re-import the area.'))
+  const errors = $derived<Record<Refusal, string>>({
+    'no-project': $t('Import.Manage.NoProject.Title', 'No project is open'),
+    stale: $t('Import.Manage.Stale.Revision.Title', 'The project changed'),
+    unavailable: $t('Import.Manage.Failed', 'Revit could not complete the operation. Check the model before retrying.'),
+    busy: $t('Import.Manage.Busy', 'Wait for the current PLATEAU operation to finish.'),
+    'read-only': $t('Import.Manage.ReadOnly', 'This project is read-only.'),
+    family: $t('Import.Manage.Family', 'Open a project instead of a family.'),
+    'not-owned': $t('Import.Manage.NotOwned', 'Only a verified original can be changed.'),
+    protected: $t('Import.Manage.Protected', 'Protected'),
+    unsupported: $t('Import.Manage.Unsupported', 'This action is not available for this entry.'),
+    missing,
+    cascade: $t('Import.Manage.Cascade', 'Revit tried to remove a different set of elements. Check the model before retrying.')
+  })
+
+  $effect(() => {
+    if (!open || view.kind !== 'ready') {
+      ticket++
+      selecting = null
+      removing = null
+      outcome = null
+      if (open) void tick().then(() => {
+        if (dialog && !dialog.contains(document.activeElement)) dialog.querySelector<HTMLElement>('[data-manage-recheck]')?.focus()
+      })
     }
   })
 
   onDestroy(() => {
     ticket++
+    invalidate()
   })
 
   $effect(() => {
@@ -133,14 +150,14 @@
     // jsdom and old engines have no showModal; the attribute keeps them working.
     if (typeof dialog.showModal === 'function') dialog.showModal()
     else dialog.setAttribute('open', '')
-    subject = undefined
-    void inspect()
+    if (view.kind !== 'ready' && view.kind !== 'loading') void inspect()
     void tick().then(() => dialog?.querySelector<HTMLElement>('[data-manage-close]')?.focus())
   }
 
   function hide() {
     if (!dialog || !dialog.open) return
-    forget({ kind: 'closed' })
+    // A pending frame inspection still belongs to the badge when the drawer closes.
+    if (view.kind === 'loading' && !hasProject($projectSnapshot)) invalidate()
     if (typeof dialog.close === 'function') dialog.close()
     else dialog.removeAttribute('open')
     // Back to the control that opened Manage, when it is still on the page.
@@ -152,78 +169,16 @@
     open = false
   }
 
-  /** Drops what was read and whatever is still out. */
-  function forget(next: View) {
-    ticket++
-    working = null
-    selecting = null
-    outcome = null
-    revision = null
-    view = next
-  }
-
-  /** The model moved on while Manage is open: the list is cleared and a fresh inspection is offered. */
-  function invalidate(next: View) {
-    forget(next)
-    // The control that had focus may have left with the list.
-    void tick().then(() => {
-      if (open && dialog && !dialog.contains(document.activeElement)) dialog.querySelector<HTMLElement>('[data-manage-recheck]')?.focus()
-    })
-  }
-
-  /** Revit announced which project is active. Another one, or none, clears the list. */
-  function projectIs(documentId: string | null) {
-    if (view.kind === 'closed' || (subject !== undefined && documentId === subject)) return
-    subject = documentId
-    invalidate(documentId ? { kind: 'stale', reason: 'project' } : { kind: 'none' })
-  }
-
-  function refused(refusal: Refusal | null): View {
-    if (refusal === 'no-project') {
-      subject = null
-      return { kind: 'none' }
-    }
-    if (refusal === 'stale') return { kind: 'stale', reason: 'revision' }
-    return { kind: 'error', reason: refusal === 'unavailable' ? 'unavailable' : 'unreadable' }
-  }
-
-  async function inspect() {
-    if (working !== null || !open) return
-    const mine = ++ticket
-    working = 'inspect'
-    outcome = null
-    revision = null
-    view = { kind: 'loading' }
-    try {
-      const snapshot = await request('project.getSnapshot', {})
-      if (mine !== ticket) return
-      if (snapshot?.state !== 'active' || !snapshot.documentId || typeof snapshot.revision !== 'number') {
-        subject = null
-        view = { kind: 'none' }
-        return
-      }
-      const asked: ContextIdentity = { documentId: snapshot.documentId, revision: snapshot.revision }
-      subject = asked.documentId
-      revision = asked.revision
-      const reply = await request('plateau.context.inspect', asked)
-      if (mine !== ticket) return
-      const inventory = readInventory(reply, asked)
-      if (inventory === 'stale') view = { kind: 'stale', reason: 'revision' }
-      else if (!inventory) view = { kind: 'error', reason: 'unreadable' }
-      else view = { kind: 'ready', inventory, groups: groupEntries(inventory.entries), title: snapshot.title ?? '' }
-    } catch (err) {
-      if (mine !== ticket) return
-      view = refused(refusalOf(err))
-    } finally {
-      if (mine === ticket) working = null
-    }
+  async function confirmRemoval(entry: ContextEntry) {
+    removing = entry
+    await tick()
+    dialog?.querySelector<HTMLElement>('[data-cancel-remove]')?.focus()
   }
 
   async function select(entry: ContextEntry) {
-    if (working !== null || view.kind !== 'ready') return
+    if (working || view.kind !== 'ready') return
     const mine = ticket
     const asked: ContextIdentity = { documentId: view.inventory.documentId, revision: view.inventory.revision }
-    working = 'select'
     selecting = entry.entryId
     outcome = null
     try {
@@ -247,7 +202,7 @@
       if (mine !== ticket) return
       const refusal = refusalOf(err)
       if (refusal === 'stale' || refusal === 'no-project') {
-        invalidate(refused(refusal))
+        refuseInventory(refusal)
       } else {
         outcome = {
           entryId: entry.entryId,
@@ -260,7 +215,6 @@
       }
     } finally {
       if (mine === ticket) {
-        working = null
         selecting = null
       }
     }
@@ -281,7 +235,7 @@
   bind:this={dialog}
   data-manage
   aria-labelledby={titleId}
-  class="manage-drawer fixed inset-y-0 left-auto right-0 m-0 h-full max-h-none w-[min(420px,100vw)] max-w-none overflow-hidden border-l border-border bg-card p-0 text-foreground shadow-[0_24px_64px_rgb(0_0_0/0.24)]"
+  class="manage-drawer fixed inset-y-0 left-auto right-0 m-0 h-full max-h-none w-[min(480px,100vw)] max-w-none overflow-hidden rounded-l-2xl border-l border-border bg-card p-0 text-foreground shadow-[var(--shadow-card)]"
   {oncancel}
   {onclick}
 >
@@ -298,11 +252,26 @@
           <p class="mt-0.5 truncate text-small text-foreground" title={view.title}>{view.title}</p>
         {/if}
         <p class="mt-1 text-small text-muted-foreground">
-          {$t('Import.Manage.Intro', 'The PLATEAU context already in the open project. Nothing here downloads data, writes files or changes the model.')}
+          {$t('Import.Manage.Intro', 'Review imported context. Revit checks for edits and dependencies before making changes.')}
         </p>
       </header>
 
       <div class="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-5 py-4">
+        {#if job}
+          <section aria-live="polite" class="flex flex-col gap-1.5 text-small">
+            <span class="break-all font-mono">{job.partitionLabel}</span>
+            {#if job.running}
+              <Progress label={job.action === 'remove' ? $t('Import.Manage.Removing', 'Removing context…') : $t('Import.Manage.Reloading', 'Reloading linked DXF…')} value={job.progress?.percent == null ? null : job.progress.percent / 100} />
+              <Button disabled={job.cancelling} onclick={cancelManage}>{$t('Common.Cancel', 'Cancel')}</Button>
+            {:else if job.result}
+              <p class="text-success-text">{completion(job.action)}</p>
+            {:else if job.error}
+              <p role="alert" class="text-destructive-text">{errors[job.error]} {explain(job.protectionReasons)}</p>
+            {:else if job.cancelled}
+              {$t('Import.Manage.Cancelled', 'Operation cancelled.')}
+            {/if}
+          </section>
+        {/if}
         {#if view.kind === 'loading'}
           <Progress label={$t('Import.Manage.Loading', 'Reading the PLATEAU context in this project…')} />
         {:else if view.kind === 'none'}
@@ -361,6 +330,10 @@
                           <span class="break-all font-mono text-small text-foreground">{entry.partition || $t('Import.Manage.Unknown.Partition', 'Unnamed partition')}</span>
                           <span class="flex flex-wrap items-center gap-1.5">
                             <Chip tone={statusTone(entry.status)}>{statusLabel(entry.status)}</Chip>
+                            {#if representations.has(entry.representation)}<Chip>{representations.get(entry.representation)}</Chip>{/if}
+                            {#if entry.linkStatus && linkLabels.has(entry.linkStatus)}<Chip tone={entry.linkStatus === 'not-found' ? 'warning' : 'neutral'}>{linkLabels.get(entry.linkStatus)}</Chip>{/if}
+                            {#if entry.lod}<Chip>{entry.lod}</Chip>{/if}
+                            {#if entry.isProtected}<Chip tone="warning">{errors.protected}</Chip>{explain(entry.protectionReasons)}{/if}
                             <span class="font-mono text-caption tabular-nums text-muted-foreground">{elements(entry.count)}</span>
                           </span>
                         </div>
@@ -369,12 +342,19 @@
                           icon="crosshair"
                           aria-describedby="{rowId} manage-select-note-{uid}"
                           busy={selecting === entry.entryId}
-                          disabled={working !== null}
+                          disabled={working || !entry.supportedActions.includes('select')}
                           onclick={() => select(entry)}
                         >
                           {$t('Import.Manage.Select', 'Select in Revit')}
                         </Button>
+                        {#if entry.supportedActions.includes('reload') && entry.linkStatus !== 'not-found'}
+                          <Button size="sm" icon="refresh-cw" disabled={working} onclick={() => runManage(entry, 'reload')}>{$t('Import.Manage.Reload', 'Reload')}</Button>
+                        {/if}
+                        {#if entry.supportedActions.includes('remove')}
+                          <Button size="sm" icon="trash-2" disabled={working} onclick={() => confirmRemoval(entry)}>{$t('Import.Manage.Remove', 'Remove')}</Button>
+                        {/if}
                       </div>
+                      {#if entry.linkStatus === 'not-found'}<p class="text-small text-muted-foreground">{missing}</p>{/if}
                       {#if outcome?.entryId === entry.entryId}
                         <p role={outcome.ok ? 'status' : 'alert'} class="text-small font-medium {outcome.ok ? 'text-success-text' : 'text-destructive-text'}">{outcome.message}</p>
                       {/if}
@@ -414,19 +394,32 @@
           data-manage-recheck
           variant={view.kind === 'ready' || view.kind === 'loading' ? 'secondary' : 'primary'}
           icon="refresh-cw"
-          disabled={working !== null}
-          onclick={inspect}
+          disabled={working}
+          onclick={() => inspect()}
         >
           {$t('Import.Manage.Recheck', 'Inspect again')}
         </Button>
         <Button data-manage-close onclick={close}>{$t('Common.Close', 'Close')}</Button>
+        <p class="text-caption text-muted-foreground">{$t('Import.Manage.Links', 'The Revit API cannot unload CAD links. Use Manage Links in Revit.')}</p>
       </footer>
+      {#if removing}
+        {@const entry = removing}
+        <Dialog open size="sm" title={$t('Import.Manage.Confirm', 'Remove this context from Revit?')} closeLabel={$t('Common.Close', 'Close')} onclose={() => (removing = null)}>
+          <p class="break-all font-mono">{entry.partition} · {elements(entry.count)}</p>
+          <p>{$t('Import.Manage.Undo', 'You can undo this change in Revit with Ctrl+Z.')}</p>
+          {#if entry.representation === 'linked-dxf'}<p>{$t('Import.Manage.Keep', 'The .dxf file stays on disk.')}</p>{/if}
+          {#snippet footer()}
+            <Button data-cancel-remove onclick={() => (removing = null)}>{$t('Common.Cancel', 'Cancel')}</Button>
+            <Button variant="danger" disabled={working} onclick={() => { void runManage(entry, 'remove'); removing = null }}>{$t('Import.Manage.Remove', 'Remove')}</Button>
+          {/snippet}
+        </Dialog>
+      {/if}
     </div>
   {/if}
 </dialog>
 
 <style>
   .manage-drawer::backdrop {
-    background: hsl(160 7% 8% / 0.42);
+    background: var(--scrim-flow);
   }
 </style>

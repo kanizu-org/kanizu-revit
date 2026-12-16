@@ -121,8 +121,10 @@ public sealed class PlateauImportTilesHandler : IRpcHandler
         // Refuse unknown or empty choices before any job starts or the model is touched.
         PlateauLocalImportChoices choices = PlateauLocalImportChoices.Parse(jobj);
 
-        string jobId = jobs.Start(async (ct, progress) =>
+        string jobId = PlateauContextJobs.Start(jobs, Method, requestedDocumentId, async ctx =>
         {
+            var ct = ctx.CancellationToken;
+            var progress = ctx.Progress;
             var transformer = new CoordinateTransformer(new CrsRegistry());
 
             // 1) Resolve the georeference anchor + existing import state on the Revit API thread
@@ -130,6 +132,7 @@ public sealed class PlateauImportTilesHandler : IRpcHandler
             progress.Report(new JobProgress { Phase = "preparing", Percent = 0, Message = "Resolving georeference…" });
             ImportPrep prep = await RevitContext.Instance.InvokeWithExpectedDocumentAsync(requestedDocumentId, "PLATEAU import", doc =>
             {
+                ct.ThrowIfCancellationRequested();
                 var moduleStateStore = new ModuleStateStorage();
                 var referenceContext = ResolveReference(doc, transformer, moduleStateStore);
                 var existingState = new PlateauImportStateService(moduleStateStore).Load(new RevitDocumentHandle(doc));
@@ -187,6 +190,7 @@ public sealed class PlateauImportTilesHandler : IRpcHandler
                 "PLATEAU import",
                 doc =>
                 {
+                    ct.ThrowIfCancellationRequested();
                     var handle = new RevitDocumentHandle(doc);
                     var coordinator = new PlateauImportCoordinator(
                         new PlateauContextImporter(),
@@ -282,7 +286,11 @@ public sealed class PlateauImportTilesHandler : IRpcHandler
         PlateauLinkedDxfSummary summary = await RevitContext.Instance.InvokeWithExpectedDocumentAsync(
             expectedDocumentId,
             "PLATEAU 2D linework",
-            doc => new PlateauLinkedDxfImporter().Refresh(doc, target, PlateauLinkedDxfSource.Local, grids, files, ct),
+            doc =>
+            {
+                ct.ThrowIfCancellationRequested();
+                return new PlateauLinkedDxfImporter().Refresh(doc, target, PlateauLinkedDxfSource.Local, grids, files, ct);
+            },
             expectedDocument).ConfigureAwait(false);
 
         warnings.AddRange(summary.Warnings);

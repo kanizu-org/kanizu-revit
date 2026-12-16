@@ -25,11 +25,18 @@ public sealed class PlateauLinkedDxfFiles : IDisposable
     private readonly bool createdDirectory;
     private bool finished;
 
-    internal PlateauLinkedDxfFiles(string directory)
+    internal PlateauLinkedDxfFiles(string directory, bool readOnly = false)
     {
         if (string.IsNullOrWhiteSpace(directory)) throw new ArgumentException("A folder is required.", nameof(directory));
         Directory = Path.GetFullPath(directory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         StagingDirectory = Path.Combine(Directory, StagingFolderName);
+        if (readOnly)
+        {
+            // Manage must not create staging folders, or clean up files needed by Undo.
+            finished = true;
+            if (IsLink(Directory)) throw new PlateauLinkedDxfRefusedException("The managed folder is a link.");
+            return;
+        }
         try
         {
             createdDirectory = !System.IO.Directory.Exists(Directory);

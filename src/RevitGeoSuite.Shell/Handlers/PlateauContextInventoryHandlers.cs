@@ -15,9 +15,9 @@ namespace RevitGeoSuite.Shell.Handlers;
 /// <summary>Stable refusal codes shared with the Manage PLATEAU context web drawer.</summary>
 internal static class PlateauContextInventoryCodes
 {
-    public const string NoProject = "PLATEAU_CONTEXT_NO_PROJECT";
-    public const string Stale = "PLATEAU_CONTEXT_STALE";
-    public const string Unavailable = "PLATEAU_CONTEXT_UNAVAILABLE";
+    public const string NoProject = PlateauContextCodes.NoProject;
+    public const string Stale = PlateauContextCodes.Stale;
+    public const string Unavailable = PlateauContextCodes.Unavailable;
 }
 
 /// <summary>
@@ -83,6 +83,79 @@ public sealed class PlateauContextSelectHandler : IRpcHandler
                 entryId,
                 new RevitPlateauContextInventoryHost());
         }).ConfigureAwait(false);
+}
+
+public sealed class PlateauContextRemoveHandler(JobManager jobs) : IRpcHandler
+{
+    public string Method => "plateau.context.remove";
+    public Task<object?> HandleAsync(object? payload) => Task.FromResult<object?>(new JobStarted
+    {
+        JobId = PlateauContextAction.Start(jobs, payload, "remove"),
+    });
+}
+
+public sealed class PlateauContextReloadHandler(JobManager jobs) : IRpcHandler
+{
+    public string Method => "plateau.context.reload";
+    public Task<object?> HandleAsync(object? payload) => Task.FromResult<object?>(new JobStarted
+    {
+        JobId = PlateauContextAction.Start(jobs, payload, "reload"),
+    });
+}
+
+internal static class PlateauContextAction
+{
+    internal static string Start(JobManager jobs, object? payload, string action)
+    {
+        var (documentId, revision, entryId) = PlateauContextInventorySelectionService.ParseSelectRequest(payload as JObject);
+        return PlateauContextJobs.Start(jobs, "plateau.context." + action, documentId, async ctx =>
+        {
+            // Never cancel the dispatch task: the exclusive lease must outlive the Revit callback.
+            try
+            {
+                return await RevitContext.Instance.InvokeAsync(app =>
+                {
+                    ctx.CancellationToken.ThrowIfCancellationRequested();
+                    var ui = app.ActiveUIDocument;
+                    Document? doc = ui?.Document;
+                    if (doc is null || !doc.IsValidObject || doc.IsLinked)
+                    {
+                        ProjectObserver.Instance.Ledger.Observe(null);
+                        throw new RpcFailureException(PlateauContextCodes.NoProject, "Open a Revit project first.");
+                    }
+                    if (doc.IsFamilyDocument) ProjectObserver.Instance.Ledger.Observe(null);
+                    RequireWritable(doc.IsFamilyDocument, doc.IsReadOnly, doc.IsModifiable);
+                    var host = new RevitPlateauContextInventoryHost();
+                    PlateauContextInventorySelectionService.VerifyContext(ui, documentId, revision, host);
+                    ctx.BindDocument(documentId);
+                    var entry = PlateauContextInventorySelectionService.Resolve(ui!, documentId, revision, entryId, host);
+                    RevitPlateauContextMutationAdapter.Apply(doc, entry, action, ctx.CancellationToken, ctx.TryCommit);
+                    var observer = ProjectObserver.Instance;
+                    if (observer.Ledger.Revision == revision) observer.NoteModelChanged();
+                    return Result(documentId, revision, observer.Ledger.Revision, entry, action);
+                }).ConfigureAwait(false);
+            }
+            catch (PlateauContextRefusal ex) { throw new RpcFailureException(ex.Code, ex.Message); }
+            catch (RpcFailureException) { throw; }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception) { throw new RpcFailureException(PlateauContextCodes.Unavailable, "Revit could not complete the PLATEAU operation. Check the model."); }
+        });
+    }
+
+    internal static void RequireWritable(bool family, bool readOnly, bool modifiable)
+    {
+        if (family) throw new RpcFailureException(PlateauContextCodes.FamilyDocument, "Open a project, not a family.");
+        if (readOnly) throw new RpcFailureException(PlateauContextCodes.ReadOnly, "The project is read-only.");
+        if (modifiable) throw new RpcFailureException(PlateauContextCodes.Unavailable, "Finish the open transaction first.");
+    }
+
+    internal static PlateauContextMutationResponse Result(string documentId, long previous, long current,
+        PlateauContextInventoryEntry entry, string action) => new()
+    {
+        DocumentId = documentId, PreviousRevision = previous, NewRevision = current, EntryId = entry.EntryId,
+        Action = action, AffectedCount = entry.Count, Undoable = true, LinkStatus = action == "reload" ? "loaded" : null,
+        Summary = action == "reload" ? "Reloaded PLATEAU linked DXF." : "Removed PLATEAU context. Use Ctrl+Z to undo.",
+    };
 }
 
 internal interface IPlateauContextInventoryHost<in TContext>
@@ -155,16 +228,7 @@ internal static class PlateauContextInventorySelectionService
         long revision = RequireRevision(requestedRevision);
         string entryId = RequireEntryId(requestedEntryId);
         TContext context = VerifyContext(activeContext, documentId, revision, host);
-        PlateauContextInventoryResult inventory = ReadLiveInventory(context, documentId, revision, host, maxElements, maxEntries);
-
-        PlateauContextInventoryEntry? match = inventory.Entries
-            .FirstOrDefault(entry => string.Equals(entry.EntryId, entryId, StringComparison.Ordinal));
-        if (match is null || match.ElementIds.Count == 0)
-        {
-            throw new RpcFailureException(
-                PlateauContextInventoryCodes.Stale,
-                "The requested PLATEAU context entry is no longer current. Inspect the project again.");
-        }
+        var match = Resolve(context, documentId, revision, entryId, host, maxElements, maxEntries);
 
         int selectedCount;
         try
@@ -197,7 +261,17 @@ internal static class PlateauContextInventorySelectionService
         };
     }
 
-    private static TContext VerifyContext<TContext>(
+    internal static PlateauContextInventoryEntry Resolve<TContext>(TContext context, string documentId, long revision,
+        string entryId, IPlateauContextInventoryHost<TContext> host,
+        int maxElements = PlateauContextInventoryReader.DefaultMaxElements, int maxEntries = PlateauContextInventoryReader.DefaultMaxEntries)
+        where TContext : class
+    {
+        var inventory = ReadLiveInventory(context, documentId, revision, host, maxElements, maxEntries);
+        return inventory.Entries.FirstOrDefault(e => e.EntryId == entryId && e.Count != 0)
+            ?? throw new RpcFailureException(PlateauContextCodes.Stale, "The requested PLATEAU context entry is no longer current. Inspect the project again.");
+    }
+
+    internal static TContext VerifyContext<TContext>(
         TContext? activeContext,
         string documentId,
         long revision,
@@ -290,6 +364,12 @@ internal static class PlateauContextInventorySelectionService
         Partition = entry.Partition,
         Count = entry.Count,
         Status = entry.Status,
+        Representation = entry.Representation,
+        LinkStatus = entry.LinkStatus,
+        Lod = entry.Lod,
+        IsProtected = entry.IsProtected,
+        ProtectionReasons = entry.ProtectionReasons,
+        SupportedActions = entry.SupportedActions,
     };
 
     private static string RequireDocumentId(string? requestedDocumentId)

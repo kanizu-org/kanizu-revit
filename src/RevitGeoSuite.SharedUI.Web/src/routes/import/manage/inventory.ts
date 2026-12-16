@@ -21,6 +21,12 @@ export interface ContextEntry {
   count: number
   /** One of KnownStatus, or whatever else Revit sent, shown as it is. */
   status: string
+  representation: string
+  linkStatus: string | null
+  lod: string | null
+  isProtected: boolean
+  protectionReasons: string[]
+  supportedActions: string[]
 }
 
 export interface ContextInventory extends ContextIdentity {
@@ -56,7 +62,17 @@ function readEntry(value: unknown): ContextEntry | null {
   if (typeof entryId !== 'string' || entryId === '') return null
   if (typeof contextId !== 'string' || typeof layer !== 'string' || typeof partition !== 'string' || typeof status !== 'string') return null
   if (!isCount(count)) return null
-  return { entryId, contextId, layer, partition, count, status }
+  const { representation, linkStatus, lod, isProtected, protectionReasons, supportedActions } = value
+  const strings = (v: unknown): v is string[] => Array.isArray(v) && v.every(item => typeof item === 'string')
+  // Older hosts are selection-only. A partial capability record must never enable a write.
+  if (representation === undefined && supportedActions === undefined) {
+    return { entryId, contextId, layer, partition, count, status, representation: 'unknown', linkStatus: null, lod: null,
+      isProtected: false, protectionReasons: [], supportedActions: ['select'] }
+  }
+  if (typeof representation !== 'string' || typeof isProtected !== 'boolean' || !strings(protectionReasons) || !strings(supportedActions)
+    || (linkStatus != null && typeof linkStatus !== 'string') || (lod != null && typeof lod !== 'string')) return null
+  return { entryId, contextId, layer, partition, count, status, representation, linkStatus: linkStatus ?? null, lod: lod ?? null,
+    isProtected, protectionReasons, supportedActions }
 }
 
 /** The inventory in a reply, `stale` when it answers for another project or revision, null when unusable. */
@@ -114,7 +130,7 @@ export function addedThemeOfLayer(layer: string): AddedTheme | null {
   return ADDED_THEMES.get(layer.toLowerCase()) ?? null
 }
 
-export type Refusal = 'no-project' | 'stale' | 'unavailable'
+export type Refusal = 'no-project' | 'stale' | 'unavailable' | 'busy' | 'read-only' | 'family' | 'not-owned' | 'protected' | 'unsupported' | 'missing' | 'cascade'
 
 /** The refusal Revit gave, or null for any other failure. */
 export function refusalOf(err: unknown): Refusal | null {
@@ -124,6 +140,14 @@ export function refusalOf(err: unknown): Refusal | null {
       return 'no-project'
     case 'PLATEAU_CONTEXT_STALE':
       return 'stale'
+    case 'PLATEAU_CONTEXT_BUSY': return 'busy'
+    case 'PLATEAU_CONTEXT_READ_ONLY': return 'read-only'
+    case 'PLATEAU_CONTEXT_FAMILY_DOCUMENT': return 'family'
+    case 'PLATEAU_CONTEXT_NOT_OWNED': return 'not-owned'
+    case 'PLATEAU_CONTEXT_PROTECTED': return 'protected'
+    case 'PLATEAU_CONTEXT_UNSUPPORTED_ACTION': return 'unsupported'
+    case 'PLATEAU_CONTEXT_FILE_MISSING': return 'missing'
+    case 'PLATEAU_CONTEXT_UNEXPECTED_DELETION': return 'cascade'
     case 'PLATEAU_CONTEXT_UNAVAILABLE':
       return 'unavailable'
     default:

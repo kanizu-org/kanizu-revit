@@ -769,6 +769,14 @@ export function responses(scenario: MockScenario): Record<string, unknown | ((pa
     ...settingsCard(),
     'georeference.getCurrentState': currentState(scenario),
     'project.getSnapshot': project,
+    'plateau.context.inspect': (p: { documentId: string; revision: number }) => ({
+      ...p, legacyCount: 0, entries: [{
+        entryId: 'mock-link', contextId: 'local', layer: 'dxf', partition: 'grid:53394611|shared', count: 1,
+        status: 'original', representation: 'linked-dxf', linkStatus: 'loaded', lod: null, isProtected: false,
+        protectionReasons: [], supportedActions: ['select', 'reload', 'remove']
+      }]
+    }),
+    'plateau.context.select': (p: { documentId: string; revision: number }) => ({ ...p, selectedCount: 1 }),
     'newProject.getState': {
       hasEditableActiveDocument: !!project.documentId, documentId: project.documentId, revision: project.revision,
       documentTitle: project.title, isWorkshared: false, revitYear: '2027', kitVersion: '1.0.0',
@@ -1046,7 +1054,10 @@ export function responses(scenario: MockScenario): Record<string, unknown | ((pa
 }
 
 /** Long-running jobs: the method replies `{ jobId }`, then progress and the result arrive as events. */
+const mockMutation = { documentId: 'mock-doc-tokyo-station', previousRevision: 1, newRevision: 2, entryId: 'mock-link', affectedCount: 1, undoable: true }
 export const jobResults: Record<string, unknown> = {
+  'plateau.context.reload': { ...mockMutation, action: 'reload', linkStatus: 'loaded', summary: 'Reloaded linked DXF.' },
+  'plateau.context.remove': { ...mockMutation, action: 'remove', summary: 'Removed linked DXF.' },
   'newProject.generateStarterKit': { templatePath: 'C:/Demo/New.rte', templateFileName: 'New.rte', outputDirectory: 'C:/Demo', familyCount: 12 },
   'bootstrapSync.create.run': {
     succeeded: true, stationId: 'demo', stationName: 'Demo Station', documentTitle: 'Demo', savedRvtPath: 'C:/Demo/demo.rvt',

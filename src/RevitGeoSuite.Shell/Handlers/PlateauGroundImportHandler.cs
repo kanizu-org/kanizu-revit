@@ -88,15 +88,20 @@ public sealed class PlateauGroundImportHandler : IRpcHandler
             throw new InvalidOperationException("At least one tile ID is required.");
         }
 
-        string jobId = jobs.Start(async (ct, progress) =>
+        string jobId = PlateauContextJobs.Start(jobs, Method, requestedDocumentId, async ctx =>
         {
+            var ct = ctx.CancellationToken;
+            var progress = ctx.Progress;
             var transformer = new CoordinateTransformer(new CrsRegistry());
 
             // 1) Resolve the georeference anchor on the Revit API thread and bind the job to this document.
             progress.Report(new JobProgress { Phase = "preparing", Percent = 0, Message = "Resolving georeference…" });
             (PlateauImportReferenceContext? referenceContext, string capturedDocumentId, Document capturedDocument) =
                 await RevitContext.Instance.InvokeWithExpectedDocumentAsync(requestedDocumentId, "PLATEAU ground import", doc =>
-                    (ResolveReference(doc, transformer), DocumentIdentity.Create(doc), doc)).ConfigureAwait(false);
+                {
+                    ct.ThrowIfCancellationRequested();
+                    return (ResolveReference(doc, transformer), DocumentIdentity.Create(doc), doc);
+                }).ConfigureAwait(false);
 
             if (referenceContext is null)
             {
@@ -214,6 +219,7 @@ public sealed class PlateauGroundImportHandler : IRpcHandler
                 "PLATEAU ground import",
                 doc => RunStage("topography", () =>
                 {
+                    ct.ThrowIfCancellationRequested();
                     if (isGsi)
                     {
                         EnsureSamePlacement(referenceContext, ResolveReference(doc, transformer));

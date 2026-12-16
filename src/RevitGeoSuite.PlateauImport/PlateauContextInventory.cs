@@ -44,6 +44,13 @@ public sealed class PlateauContextInventoryElementFacts
 
     /// <summary>True only for identifiable older PLATEAU elements that carry no current context stamp.</summary>
     public bool IsLegacyPlateauElement { get; }
+
+    internal string Kind { get; set; } = "unknown";
+    internal bool Pinned { get; set; }
+    internal bool InGroup { get; set; }
+    internal long? CadTypeId { get; set; }
+    internal bool SharedLink { get; set; }
+    internal string? LinkStatus { get; set; }
 }
 
 /// <summary>One grouped PLATEAU context inventory entry with its opaque ID and resolved live element IDs.</summary>
@@ -78,6 +85,19 @@ public sealed class PlateauContextInventoryEntry
     public int Count => ElementIds.Count;
 
     public IReadOnlyList<long> ElementIds { get; }
+
+    // View-specific partitions are redacted for display. Only the in-process verifier sees the raw identity.
+    internal PlateauContextIdentity Identity { get; set; }
+    public string Representation { get; internal set; } = "unknown";
+    public string? LinkStatus { get; internal set; }
+    public string? Lod => null;
+    public string[] ProtectionReasons { get; internal set; } = Array.Empty<string>();
+    public bool IsProtected => ProtectionReasons.Length != 0;
+    public string[] SupportedActions => Status != "original" || IsProtected || Representation == "unknown"
+        ? new[] { "select" }
+        : Representation == "linked-dxf" && LinkStatus is "loaded" or "unloaded"
+            ? new[] { "select", "reload", "remove" }
+            : new[] { "select", "remove" };
 }
 
 /// <summary>Complete read-only PLATEAU context inventory for one verified project revision.</summary>
@@ -359,13 +379,23 @@ public static class PlateauContextInventoryReader
 
         string entryId = ComputeEntryId(documentId, revision, rawContextId, rawLayer, rawPartition, status, sorted);
         long[] elementIds = sorted.Select(m => m.ElementId).ToArray();
-        entries.Add(new PlateauContextInventoryEntry(
-            entryId,
-            displayContextId,
-            displayLayer,
-            displayPartition,
-            status,
-            elementIds));
+        var identity = new PlateauContextIdentity(rawContextId, rawLayer, rawPartition);
+        string kind = status != StatusUnreadable && sorted.All(m => m.Kind == sorted[0].Kind)
+            ? PlateauContextMutation.Representation(identity, sorted[0].Kind) : "unknown";
+        string? linkStatus = null;
+        var reasons = new List<string>();
+        if (sorted.Any(m => m.Pinned)) reasons.Add("pinned");
+        if (sorted.Any(m => m.InGroup)) reasons.Add("in-group");
+        if (kind == "linked-dxf")
+        {
+            if (sorted.Any(m => m.SharedLink)) reasons.Add("shared-link");
+            linkStatus = sorted.All(m => m.LinkStatus == sorted[0].LinkStatus)
+                && sorted[0].LinkStatus is "loaded" or "unloaded" or "not-found" ? sorted[0].LinkStatus : "unknown";
+        }
+        entries.Add(new PlateauContextInventoryEntry(entryId, displayContextId, displayLayer, displayPartition, status, elementIds)
+        {
+            Identity = identity, Representation = kind, LinkStatus = linkStatus, ProtectionReasons = reasons.ToArray(),
+        });
     }
 
     private static string ComputeEntryId(
@@ -646,7 +676,28 @@ public static class RevitPlateauContextInventoryAdapter
                 long id = element.Id.Value;
                 if (currentContextIds.Add(id))
                 {
-                    facts.Add(new PlateauContextInventoryElementFacts(id, element.UniqueId, owner, key, isLegacyPlateauElement: false));
+                    CADLinkType? type = element is ImportInstance { IsLinked: true }
+                        ? document.GetElement(element.GetTypeId()) as CADLinkType : null;
+                    facts.Add(new PlateauContextInventoryElementFacts(id, element.UniqueId, owner, key)
+                    {
+                        Kind = element switch
+                        {
+                            DirectShape => "embedded",
+                            Toposolid => "ground",
+                            ImportInstance when type is not null => "linked-dxf",
+                            _ => "unknown",
+                        },
+                        Pinned = element.Pinned,
+                        InGroup = element.GroupId != ElementId.InvalidElementId,
+                        CadTypeId = type?.Id.Value,
+                        LinkStatus = type is null ? null : PlateauLinkedDxfImporter.RevitLinkedDxfHost.LinkStatus(type) switch
+                        {
+                            LinkedFileStatus.Loaded => "loaded",
+                            LinkedFileStatus.Unloaded => "unloaded",
+                            LinkedFileStatus.NotFound => "not-found",
+                            _ => "unknown",
+                        },
+                    });
                 }
             }
         }
@@ -719,11 +770,15 @@ public static class RevitPlateauContextInventoryAdapter
             }
         }
 
-        // 4. Identifiable legacy PLATEAU embedded DXF basemaps (never reads or hashes linked DXFs).
+        // Count all instances, including unstamped copies, in the existing legacy scan.
+        var seenTypes = new HashSet<long>();
+        var sharedTypes = new HashSet<long>();
         foreach (ImportInstance instance in new FilteredElementCollector(document).OfClass(typeof(ImportInstance)).Cast<ImportInstance>())
         {
             CountScan();
             long id = instance.Id.Value;
+            long typeId = instance.GetTypeId().Value;
+            if (!seenTypes.Add(typeId)) sharedTypes.Add(typeId);
             if (currentContextIds.Contains(id) || instance.IsLinked)
             {
                 continue;
@@ -742,6 +797,10 @@ public static class RevitPlateauContextInventoryAdapter
             }
         }
 
+        foreach (var fact in facts)
+        {
+            fact.SharedLink = fact.CadTypeId is long typeId && sharedTypes.Contains(typeId);
+        }
         return facts;
     }
 

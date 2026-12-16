@@ -536,6 +536,35 @@ public sealed class PlateauContextEntry
 
     /// <summary>One of <c>original</c>, <c>copy</c>, <c>ambiguous</c> or <c>unreadable</c>.</summary>
     public string Status { get; set; } = string.Empty;
+
+    public string Representation { get; set; } = "unknown";
+    public string? LinkStatus { get; set; }
+    public string? Lod { get; set; }
+    public bool IsProtected { get; set; }
+    public string[] ProtectionReasons { get; set; } = Array.Empty<string>();
+    public string[] SupportedActions { get; set; } = Array.Empty<string>();
+}
+
+[TsExport]
+public sealed class PlateauContextEntryActionRequest
+{
+    public string DocumentId { get; set; } = string.Empty;
+    public long Revision { get; set; }
+    public string EntryId { get; set; } = string.Empty;
+}
+
+[TsExport]
+public sealed class PlateauContextMutationResponse
+{
+    public string DocumentId { get; set; } = string.Empty;
+    public long PreviousRevision { get; set; }
+    public long NewRevision { get; set; }
+    public string EntryId { get; set; } = string.Empty;
+    public string Action { get; set; } = string.Empty;
+    public int AffectedCount { get; set; }
+    public bool Undoable { get; set; }
+    public string? LinkStatus { get; set; }
+    public string Summary { get; set; } = string.Empty;
 }
 
 /// <summary>Response of the <c>plateau.context.inspect</c> request.</summary>

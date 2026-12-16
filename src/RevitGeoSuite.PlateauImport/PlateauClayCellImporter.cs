@@ -54,12 +54,10 @@ internal sealed class PlateauClayCellImporter : IPlateauClayCellHost
     public IReadOnlyList<PlateauContextElementFacts> ReadStampedShapes() => ReadStampedShapes(document);
 
     public PlateauClayShapeFacts? ReadShape(long elementId)
-    {
-        if (document.GetElement(new ElementId(elementId)) is not DirectShape shape)
-        {
-            return null;
-        }
+        => document.GetElement(new ElementId(elementId)) is DirectShape shape ? ReadShape(shape) : null;
 
+    internal static PlateauClayShapeFacts? ReadShape(DirectShape shape)
+    {
         List<Solid> solids = SolidsOf(shape).ToList();
         List<XYZ> points = solids
             .SelectMany(solid => solid.Edges.Cast<Edge>())
@@ -340,25 +338,25 @@ internal sealed class PlateauClayCellImporter : IPlateauClayCellHost
         }
     }
 
-    private static IReadOnlyList<string> ReadProtections(DirectShape shape)
+    internal static IReadOnlyList<string> ReadProtections(DirectShape shape, bool codes = false)
     {
         List<string> reasons = new List<string>();
-        if (shape.Pinned) reasons.Add("it is pinned");
-        if (shape.GroupId != ElementId.InvalidElementId) reasons.Add("it is in a group");
+        if (shape.Pinned) reasons.Add(codes ? "pinned" : "it is pinned");
+        if (shape.GroupId != ElementId.InvalidElementId) reasons.Add(codes ? "in-group" : "it is in a group");
 
         try
         {
             int painted = SolidsOf(shape, computeReferences: true).SelectMany(solid => solid.Faces.Cast<Face>()).Count(face => shape.Document.IsPainted(shape.Id, face));
-            if (painted > 0) reasons.Add($"{painted} of its faces are painted");
+            if (painted > 0) reasons.Add(codes ? "painted" : $"{painted} of its faces are painted");
         }
         catch (Autodesk.Revit.Exceptions.ApplicationException)
         {
             // Paint is user work; when Revit can't say, assume there is some.
-            reasons.Add("Revit can't tell whether its faces are painted");
+            reasons.Add(codes ? "painted" : "Revit can't tell whether its faces are painted");
         }
 
         int dependents = shape.GetDependentElements(null).Count(id => id != shape.Id);
-        if (dependents > 0) reasons.Add($"{dependents} other element(s) depend on it");
+        if (dependents > 0) reasons.Add(codes ? "has-dependents" : $"{dependents} other element(s) depend on it");
 
         return reasons;
     }

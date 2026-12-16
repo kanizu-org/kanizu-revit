@@ -122,7 +122,7 @@ describe('Manage PLATEAU context', () => {
     await flush()
   }
   async function openManage() {
-    await click(button('Manage'))
+    await click(button(/^Manage(?: \(\d+\))?$/))
   }
   /** Manage opened and its inventory answered: the list is on screen. */
   async function openInventory(reply: unknown = inventory(), snapshot: unknown = activeProject()) {
@@ -295,6 +295,8 @@ describe('Manage PLATEAU context', () => {
       await click(inDrawer('Close'))
       expect(isOpen()).toBe(false)
 
+      web.event('project.changed', { documentId: 'doc-a', revision: 9 })
+      await flush()
       await openManage()
       // Nothing from the first opening is shown while the second one loads.
       expect(rows()).toEqual([])
@@ -305,6 +307,8 @@ describe('Manage PLATEAU context', () => {
       expect(shown()).toContain('2 entries')
 
       await click(inDrawer('Close'))
+      web.event('document.changed', { documentId: 'doc-b' })
+      await flush()
       await openManage()
       await answerSnapshot(activeProject('doc-b', 2, { title: 'Station B.rvt' }))
       expect(sent('plateau.context.inspect').at(-1)).toEqual({ documentId: 'doc-b', revision: 2 })
@@ -321,13 +325,13 @@ describe('Manage PLATEAU context', () => {
       await answerInspect()
       await click(inDrawer('Close'))
       expect(isOpen()).toBe(false)
-      expect(document.activeElement).toBe(button('Manage'))
+      expect(document.activeElement).toBe(button('Manage (5)'))
 
       await openManage()
       expect(drawer()!.contains(document.activeElement)).toBe(true)
       await pressEscape()
       expect(isOpen()).toBe(false)
-      expect(document.activeElement).toBe(button('Manage'))
+      expect(document.activeElement).toBe(button('Manage (5)'))
     })
 
     it('keeps the grid selection and the import controls in place when it closes', async () => {
@@ -895,8 +899,7 @@ describe('Manage PLATEAU context', () => {
       const select = web.next('plateau.context.select')
       await click(inDrawer('Close'))
       await openManage()
-      await answerSnapshot(activeProject('doc-a', 7))
-      await answerInspect(inventory('doc-a', 7))
+      expect(sent('plateau.context.inspect')).toHaveLength(1)
 
       web.reply(select, { documentId: 'doc-a', revision: 7, selectedCount: 128 })
       await flush()
@@ -941,6 +944,103 @@ describe('Manage PLATEAU context', () => {
     })
   })
 
+  describe('mutation jobs', () => {
+    const link = { ...entry('link', 'local', 'dxf', 'grid:53394611|shared', 1, 'original'),
+      representation: 'linked-dxf', isProtected: false, protectionReasons: [], linkStatus: 'unloaded', supportedActions: ['select', 'reload', 'remove'] }
+    const payload = { documentId: 'doc-a', revision: 7, entryId: 'link' }
+    const result = { ...payload, previousRevision: 7, newRevision: 10, affectedCount: 1, undoable: true }
+
+    it('shares the frame inventory with the badge and drops it on a new revision', async () => {
+      await openLocalOptions()
+      const { projectSnapshot } = await import('$lib/project/snapshot')
+      projectSnapshot.set(activeProject())
+      await flush()
+      await answerInspect(inventory('doc-a', 7, [link]))
+      await click(button('Manage (1)'))
+      expect(sent('plateau.context.inspect')).toHaveLength(1)
+      expect(shown()).toContain('Unloaded')
+      web.event('project.changed', { documentId: 'doc-a', revision: 8 })
+      await flush()
+      expect(hasButton('Manage')).toBe(true)
+      expect(rows()).toHaveLength(0)
+    })
+
+    it('offers removal but no reload, refresh or unload for a missing link and focuses Cancel', async () => {
+      await openLocalOptions()
+      await openInventory(inventory('doc-a', 7, [{ ...link, linkStatus: 'not-found', supportedActions: ['select', 'remove'] }]))
+      expect(shown()).toContain('_PLATEAU')
+      expect(shown()).toContain('re-import the area')
+      for (const label of ['Reload', 'Refresh', 'Unload']) expect(hasButton(label, drawer()!)).toBe(false)
+      await click(inDrawer('Remove'))
+      const confirm = drawer()!.querySelector('dialog[open]')!
+      expect(confirm.textContent).toContain('grid:53394611|shared')
+      expect(confirm.textContent).toContain('1 element')
+      expect(confirm.textContent).toContain('Ctrl+Z')
+      expect(confirm.textContent).toContain('.dxf file stays on disk')
+      expect(document.activeElement).toBe(button('Cancel', confirm))
+      await click(button('Cancel', confirm))
+      expect(sent('plateau.context.remove')).toEqual([])
+    })
+
+    it('retains the actual terminal result when the commit invalidates the rows', async () => {
+      await openLocalOptions()
+      await openInventory(inventory('doc-a', 7, [link]))
+      await click(inDrawer('Remove'))
+      await click(button('Remove', drawer()!.querySelector('dialog[open]')!))
+      expect(sent('plateau.context.remove')).toEqual([payload])
+      web.event('project.changed', { documentId: 'doc-a', revision: 10 })
+      await flush()
+      expect(rows()).toHaveLength(0)
+      await finishJob('plateau.context.remove', { ...result, action: 'remove' })
+      expect(shown()).toContain('Removed from Revit. Press Ctrl+Z to undo.')
+    })
+
+    it('reattaches on reopen and translates only closed protection codes', async () => {
+      await openLocalOptions()
+      await openInventory(inventory('doc-a', 7, [link]))
+      await click(inDrawer('Reload'))
+      web.reply(web.next('plateau.context.reload'), { jobId: 'running' })
+      await click(inDrawer('Close'))
+      await openManage()
+      expect(shown()).toContain('Reloading linked DXF')
+      web.event('job.failed', { jobId: 'running', code: 'PLATEAU_CONTEXT_PROTECTED', error: 'moved-or-reanchored,secret.dxf' })
+      await flush()
+      expect(shown()).toContain('Placement changed')
+      expect(shown()).not.toContain('secret.dxf')
+    })
+
+    it('requests cancellation once and waits for the real terminal result', async () => {
+      await openLocalOptions()
+      await openInventory(inventory('doc-a', 7, [link]))
+      await click(inDrawer('Reload'))
+      web.reply(web.next('plateau.context.reload'), { jobId: 'committed' })
+      await flush()
+      await click(inDrawer('Cancel'))
+      expect(sent('job.cancel')).toEqual([{ jobId: 'committed' }])
+      expect(inDrawer('Cancel').disabled).toBe(true)
+      web.reply(web.next('job.cancel'), {})
+      web.event('job.completed', { jobId: 'committed', result: { ...result, action: 'reload' } })
+      await flush()
+      expect(shown()).toContain('Linked DXF reloaded.')
+      expect(shown()).not.toContain('Operation cancelled.')
+    })
+
+    it('keeps a result tagged to its own project without a success toast after navigation and project switch', async () => {
+      await openLocalOptions()
+      await openInventory(inventory('doc-a', 7, [link]))
+      await click(inDrawer('Reload'))
+      cleanup?.()
+      cleanup = undefined
+      web.event('document.changed', { documentId: 'doc-b' })
+      await finishJob('plateau.context.reload', { ...result, action: 'reload' })
+      const { get } = await import('svelte/store')
+      const { manageJob } = await import('../manage/manageJob')
+      const { toasts } = await import('$lib/kit/toast')
+      expect(get(manageJob)).toMatchObject({ running: false, documentId: 'doc-a', result: { newRevision: 10 } })
+      expect(get(toasts)).toHaveLength(0)
+    })
+  })
+
   // ─── The four added local themes ──────────────────────────────────────────
   describe('added local themes', () => {
     const ADDED = [
@@ -982,10 +1082,10 @@ describe('Manage PLATEAU context', () => {
       expect(rows().map((item) => item.dataset.entry)).toEqual(['t-7', 't-8'])
     })
 
-    it('shows every other layer exactly as Revit sent it', async () => {
+    it('localizes known layers and preserves unknown layer names', async () => {
       await openLocalOptions()
       await openInventory(inventory('doc-a', 7, [...ENTRIES, entry('t-9', SOURCE_B, 'building', '53394621', 5, 'original'), entry('t-10', SOURCE_B, 'Railway station', '53394621', 1, 'original'), entry('t-11', SOURCE_B, 'squares', '53394621', 1, 'original')]))
-      expect(groups()).toEqual([`${SOURCE_A} · Buildings`, `${SOURCE_A} · Terrain`, `${SOURCE_B} · Roads`, `${SOURCE_B} · building`, `${SOURCE_B} · Railway station`, `${SOURCE_B} · squares`])
+      expect(groups()).toEqual([`${SOURCE_A} · Buildings`, `${SOURCE_A} · Terrain`, `${SOURCE_B} · Roads`, `${SOURCE_B} · Buildings`, `${SOURCE_B} · Railway station`, `${SOURCE_B} · squares`])
     })
 
     it('selects an added theme entry in Revit like any other, and changes nothing else', async () => {
