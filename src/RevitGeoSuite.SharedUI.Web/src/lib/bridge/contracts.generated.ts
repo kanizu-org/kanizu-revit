@@ -267,6 +267,18 @@ export interface DialogOpenFolderResponse {
   path?: string | null
 }
 
+export interface DialogSaveFileRequest {
+  fileName?: string | null
+  filter?: string | null
+  initialPath?: string | null
+  title?: string | null
+}
+
+export interface DialogSaveFileResponse {
+  error?: string | null
+  path?: string | null
+}
+
 export interface DocumentChangedEvent {
   documentId: string
   documentTitle: string
@@ -1018,6 +1030,7 @@ export interface JobCompleted {
 
 export interface JobFailed {
   cancelled: boolean
+  code?: string | null
   error: string
   jobId: string
 }
@@ -1073,6 +1086,139 @@ export interface NavigateEvent {
 
 export interface NavigateRequest {
   route: string
+}
+
+export interface NewProjectGenerateStarterKitRequest {
+  outputDirectory: string
+}
+
+export interface NewProjectGenerateStarterKitResponse {
+  familyCount: number
+  outputDirectory: string
+  templateFileName: string
+  templatePath: string
+}
+
+export interface NewProjectGetStateRequest {
+}
+
+export interface NewProjectInitializedLevel {
+  elevationMeters: number
+  levelId: string
+  levelName: string
+  ordinal: number
+  shortName: string
+  wasCreated: boolean
+}
+
+export interface NewProjectLevelItem {
+  elevationMeters: number
+  name: string
+  ordinal: number
+  shortName?: string | null
+}
+
+export interface NewProjectRunRequest {
+  buildingSlug?: string | null
+  clearStaleIdentity: boolean
+  createAreaPlanViews: boolean
+  createExportPlanViews: boolean
+  createWorkingPlanViews: boolean
+  documentId?: string | null
+  enableWorksharing: boolean
+  federationMode: string
+  hubModelId?: string | null
+  initializationMode: string
+  levels: NewProjectLevelItem[]
+  revision?: number | null
+  saveAsRvtPath?: string | null
+  stationCode?: string | null
+  stationName: string
+  templatePath?: string | null
+}
+
+export interface NewProjectRunResponse {
+  createdFromTemplate: boolean
+  createdViews: string[]
+  createdWorksets: string[]
+  documentTitle: string
+  gisStandardVersion: number
+  kitVersion: string
+  levels: NewProjectInitializedLevel[]
+  modelId: string
+  modelRole: string
+  openedInRevit: boolean
+  postInitReadinessFailures: string[]
+  postInitReady: boolean
+  savedRvtPath?: string | null
+  staleIdentityCleared: boolean
+  templateSeedSummary?: string | null
+  warnings: string[]
+  worksharingEnabled: boolean
+}
+
+export interface NewProjectStaleFinding {
+  code: string
+  kind: string
+  message: string
+  severity: string
+}
+
+export interface NewProjectStaleIdentity {
+  findings: NewProjectStaleFinding[]
+  hasStaleIdentity: boolean
+  isShowcaseModel: boolean
+}
+
+export interface NewProjectStateResponse {
+  defaultLevels: NewProjectLevelItem[]
+  defaultMode: string
+  defaultStarterKitOutputDir: string
+  defaultTemplatePath?: string | null
+  documentId?: string | null
+  documentTitle?: string | null
+  hasEditableActiveDocument: boolean
+  initialEnableWorksharing: boolean
+  initialStationName: string
+  isWorkshared: boolean
+  kitVersion: string
+  revision: number
+  revitYear: string
+  staleIdentity: NewProjectStaleIdentity
+}
+
+export interface NewProjectValidateRequest {
+  buildingSlug?: string | null
+  clearStaleIdentity: boolean
+  createAreaPlanViews: boolean
+  createExportPlanViews: boolean
+  createWorkingPlanViews: boolean
+  enableWorksharing: boolean
+  federationMode: string
+  hubModelId?: string | null
+  initializationMode: string
+  levels: NewProjectLevelItem[]
+  stationCode?: string | null
+  stationName: string
+  templatePath?: string | null
+}
+
+export interface NewProjectValidateResponse {
+  errors: NewProjectValidationItem[]
+  isValid: boolean
+  plannedViewCount: number
+  plannedWorksetCount: number
+  projectKey: string
+  staleIdentity: NewProjectStaleIdentity
+  suggestedRvtFileName: string
+  warnings: NewProjectValidationItem[]
+}
+
+export interface NewProjectValidationItem {
+  code: string
+  field: string
+  message: string
+  severity: string
 }
 
 export interface OsmBuildingsImportRequest {
@@ -2175,6 +2321,7 @@ export interface RpcMethods {
   'citygml.export.prepare': { request: CityGmlExportPrepareRequest; response: CityGmlExportPrepareResponse }
   'dialog.openFile': { request: DialogOpenFileRequest; response: DialogOpenFileResponse }
   'dialog.openFolder': { request: DialogOpenFolderRequest; response: DialogOpenFolderResponse }
+  'dialog.saveFile': { request: DialogSaveFileRequest; response: DialogSaveFileResponse }
   'floorplan.cancel': { request: FloorPlanCancelRequest; response: void }
   'floorplan.deleteProfile': { request: ExporterDeleteProfileRequest; response: ExporterInitialStateResponse }
   'floorplan.execution.progress.getInitialState': { request: ExecutionProgressInitialStateRequest; response: ExecutionProgressInitialStateResponse }
@@ -2229,6 +2376,10 @@ export interface RpcMethods {
   'localization.getAll': { request: LocalizationGetAllRequest; response: LocalizationStrings }
   'localization.setLanguage': { request: LocalizationSetLanguageRequest; response: LocalizationSetLanguageResponse }
   'mesh.getOverlay': { request: MeshOverlayRequest; response: MeshOverlayResponse }
+  'newProject.generateStarterKit': { request: NewProjectGenerateStarterKitRequest; response: JobStarted }
+  'newProject.getState': { request: NewProjectGetStateRequest; response: NewProjectStateResponse }
+  'newProject.run': { request: NewProjectRunRequest; response: JobStarted }
+  'newProject.validate': { request: NewProjectValidateRequest; response: NewProjectValidateResponse }
   'osm.importBuildings': { request: OsmBuildingsImportRequest; response: JobStarted }
   'plateau.areaLocation': { request: PlateauAreaLocationRequest; response: PlateauAreaLocationResponse }
   'plateau.cachedPackages': { request: PlateauCachedPackagesRequest; response: PlateauCachedPackagesResponse }

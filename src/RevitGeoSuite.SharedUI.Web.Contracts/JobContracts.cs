@@ -32,6 +32,7 @@ public sealed class JobCompleted
 public sealed class JobFailed
 {
     public string JobId { get; set; } = string.Empty;
+    public string? Code { get; set; }
     public string Error { get; set; } = string.Empty;
     public bool Cancelled { get; set; }
 }

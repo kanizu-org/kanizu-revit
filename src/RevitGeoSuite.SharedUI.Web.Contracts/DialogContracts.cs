@@ -20,6 +20,23 @@ public sealed class DialogOpenFolderResponse
     public string? Error { get; set; }
 }
 
+[TsExport]
+public sealed class DialogSaveFileRequest
+{
+    public string? InitialPath { get; set; }
+    public string? FileName { get; set; }
+    public string? Title { get; set; }
+    /// <summary>Revit project (<c>rvt</c>) by default.</summary>
+    public string? Filter { get; set; }
+}
+
+[TsExport]
+public sealed class DialogSaveFileResponse
+{
+    public string? Path { get; set; }
+    public string? Error { get; set; }
+}
+
 /// <summary>Payload of the <c>dialog.openFile</c> request.</summary>
 [TsExport]
 public sealed class DialogOpenFileRequest
@@ -28,7 +45,7 @@ public sealed class DialogOpenFileRequest
 
     public string? Title { get; set; }
 
-    /// <summary>Optional file filter preset: <c>gis</c> (default: .shp/.gpkg) or <c>json</c> (.json).</summary>
+    /// <summary>Optional file filter preset: <c>gis</c> (default: .shp/.gpkg), <c>json</c> (.json) or <c>rte</c> (.rte).</summary>
     public string? Filter { get; set; }
 
     /// <summary>Whether multiple files may be selected. Defaults to true when omitted.</summary>

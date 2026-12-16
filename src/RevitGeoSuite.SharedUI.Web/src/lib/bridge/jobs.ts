@@ -1,4 +1,4 @@
-import { request, on } from './rpc'
+import { BridgeError, request, on } from './rpc'
 import type { JobProgress, JobStarted, RpcMethods } from './contracts.generated'
 
 export type { JobProgress }
@@ -81,6 +81,8 @@ export function startJob<TResult = unknown>(
       cleanup()
       if (p?.cancelled) {
         rejectResult(new JobCancelledError(p.error || 'Cancelled'))
+      } else if (typeof p?.code === 'string' && p.code.trim().length > 0) {
+        rejectResult(new BridgeError(p.code.trim(), p?.error || 'Job failed'))
       } else {
         rejectResult(new Error(p?.error || 'Job failed'))
       }

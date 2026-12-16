@@ -761,11 +761,22 @@ function settingsCard() {
 
 /** Request/response fixtures. A function gets the request payload. */
 export function responses(scenario: MockScenario): Record<string, unknown | ((payload: any) => unknown)> {
+  const project = projectSnapshot(scenario)
+  const staleIdentity = { hasStaleIdentity: false, isShowcaseModel: false, findings: [] }
   return {
     ...gisStandard(scenario),
     ...settingsCard(),
     'georeference.getCurrentState': currentState(scenario),
-    'project.getSnapshot': projectSnapshot(scenario),
+    'project.getSnapshot': project,
+    'newProject.getState': {
+      hasEditableActiveDocument: !!project.documentId, documentId: project.documentId, revision: project.revision,
+      documentTitle: project.title, isWorkshared: false, revitYear: '2027', kitVersion: '1.0.0',
+      defaultMode: 'createFromTemplate', initialStationName: '', initialEnableWorksharing: false, staleIdentity,
+      defaultStarterKitOutputDir: 'C:/Demo', defaultTemplatePath: 'C:/Demo/Station.rte',
+      defaultLevels: ['B1F', '1F', '2F'].map((name, i) => ({ name, shortName: name, ordinal: i - 1, elevationMeters: (i - 1) * 4.5 }))
+    },
+    'newProject.validate': { isValid: true, projectKey: 'demo', suggestedRvtFileName: 'demo.rvt', plannedViewCount: 9, plannedWorksetCount: 0, errors: [], warnings: [], staleIdentity },
+    'dialog.saveFile': { path: 'C:/Demo/demo.rvt' },
     'handover.check.getLatest': { report: null },
     'handover.check.openReceipt': { opened: true },
     'georeference.getAvailableCrs': {
@@ -833,7 +844,7 @@ export function responses(scenario: MockScenario): Record<string, unknown | ((pa
     'citygml.export.prepare': { crs: 'JGD2011 / Japan Plane Rectangular CS IX (EPSG:6677)', featureCount: 1_206, warnings: [] },
     'dialog.openFolder': { path: 'C:\\Data\\PLATEAU\\13100_tokyo23-ku_2023' },
     'dialog.openFile': (payload: { filter?: string; title?: string }) =>
-      payload?.filter === 'json'
+      payload?.filter === 'rte' ? { path: 'C:/Demo/Station.rte', paths: ['C:/Demo/Station.rte'] } : payload?.filter === 'json'
         ? payload?.title?.toLowerCase().includes('shell')
           ? { path: 'C:\\Data\\Kanizu\\station_shell.json', paths: ['C:\\Data\\Kanizu\\station_shell.json'] }
           : { path: 'C:\\Data\\Kanizu\\vertical_circulation.json', paths: ['C:\\Data\\Kanizu\\vertical_circulation.json'] }
@@ -1027,6 +1038,12 @@ export function responses(scenario: MockScenario): Record<string, unknown | ((pa
 
 /** Long-running jobs: the method replies `{ jobId }`, then progress and the result arrive as events. */
 export const jobResults: Record<string, unknown> = {
+  'newProject.generateStarterKit': { templatePath: 'C:/Demo/New.rte', templateFileName: 'New.rte', outputDirectory: 'C:/Demo', familyCount: 12 },
+  'newProject.run': {
+    documentTitle: 'Demo', createdFromTemplate: true, savedRvtPath: 'C:/Demo/demo.rvt', openedInRevit: true,
+    modelId: 'demo', modelRole: 'authoring', kitVersion: '1.0.0', gisStandardVersion: 3, postInitReady: true,
+    postInitReadinessFailures: [], staleIdentityCleared: false, worksharingEnabled: false, levels: [], createdWorksets: [], createdViews: [], warnings: []
+  },
   'plateau.onlineCatalog': {
     areaCount: 2,
     datasetCount: 2,

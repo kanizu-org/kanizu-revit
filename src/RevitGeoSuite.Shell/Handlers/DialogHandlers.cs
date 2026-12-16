@@ -251,6 +251,38 @@ public sealed class DialogOpenFolderHandler : IRpcHandler
     }
 }
 
+public sealed class DialogSaveFileHandler : IRpcHandler
+{
+    public string Method => "dialog.saveFile";
+
+    public Task<object?> HandleAsync(object? payload)
+    {
+        var response = new DialogSaveFileResponse();
+        try
+        {
+            var request = (payload as JObject)?.ToObject<DialogSaveFileRequest>();
+            var dialog = new Microsoft.Win32.SaveFileDialog
+            {
+                Title = request?.Title ?? string.Empty,
+                FileName = request?.FileName ?? string.Empty,
+                InitialDirectory = request?.InitialPath ?? string.Empty,
+                OverwritePrompt = true,
+                AddExtension = true,
+                Filter = "Revit Project (*.rvt)|*.rvt",
+                DefaultExt = ".rvt",
+            };
+            var owner = WebShellWindowManager.Instance.CurrentWindow;
+            if ((owner is null ? dialog.ShowDialog() : dialog.ShowDialog(owner)) == true)
+                response.Path = dialog.FileName;
+        }
+        catch (Exception ex)
+        {
+            response.Error = ex.Message;
+        }
+        return Task.FromResult<object?>(response);
+    }
+}
+
 public sealed class DialogOpenFileHandler : IRpcHandler
 {
     public string Method => "dialog.openFile";
@@ -403,10 +435,12 @@ public sealed class DialogOpenFileHandler : IRpcHandler
         private static void SetFilters(IFileOpenDialog dialog, string? filter, out IntPtr filtersPtr, out int filterCount)
         {
             bool isJson = string.Equals(filter, "json", StringComparison.OrdinalIgnoreCase);
-            FileDialogFilterSpec[] filters = isJson
+            bool isRte = string.Equals(filter, "rte", StringComparison.OrdinalIgnoreCase);
+            FileDialogFilterSpec[] filters = isJson || isRte
                 ? new[]
                 {
-                    new FileDialogFilterSpec("Kanizu vertical circulation (*.json)", "*.json"),
+                    isRte ? new FileDialogFilterSpec("Revit Project Template (*.rte)", "*.rte")
+                        : new FileDialogFilterSpec("Kanizu vertical circulation (*.json)", "*.json"),
                     new FileDialogFilterSpec("All files (*.*)", "*.*"),
                 }
                 : new[]
@@ -426,7 +460,7 @@ public sealed class DialogOpenFileHandler : IRpcHandler
 
             dialog.SetFileTypes((uint)filters.Length, filtersPtr);
             dialog.SetFileTypeIndex(1);
-            dialog.SetDefaultExtension(isJson ? "json" : "gpkg");
+            dialog.SetDefaultExtension(isRte ? "rte" : isJson ? "json" : "gpkg");
         }
 
         private static void DestroyFilters(IntPtr filtersPtr, int filterCount)

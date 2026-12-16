@@ -36,7 +36,7 @@ public class JobManagerTests
             return Task.FromResult<object?>(null);
         });
 
-        Assert.True(await WaitAsync(sink.Terminal, 5000));
+        Assert.True(await WaitAsync(Task.WhenAll(sink.Progress, sink.Terminal), 5000));
         JobProgress? progressEvent = FindPayload<JobProgress>(sink, "job.progress");
         Assert.NotNull(progressEvent);
         Assert.Equal(jobId, progressEvent!.JobId);
@@ -55,6 +55,21 @@ public class JobManagerTests
         var failed = Assert.IsType<JobFailed>(LastPayload(sink, "job.failed"));
         Assert.False(failed.Cancelled);
         Assert.Contains("boom", failed.Error);
+        Assert.Null(failed.Code);
+    }
+
+    [Fact]
+    public async Task Start_PreservesRpcFailureCode()
+    {
+        var sink = new RecordingSink();
+        var manager = new JobManager(sink.Send);
+        manager.Start((ct, progress) => throw new RpcFailureException("NEW_PROJECT_STALE", "Changed"));
+
+        Assert.True(await WaitAsync(sink.Terminal, 5000));
+        var failed = Assert.IsType<JobFailed>(LastPayload(sink, "job.failed"));
+        Assert.False(failed.Cancelled);
+        Assert.Equal("NEW_PROJECT_STALE", failed.Code);
+        Assert.Equal("Changed", failed.Error);
     }
 
     [Fact]
@@ -74,6 +89,7 @@ public class JobManagerTests
         Assert.True(await WaitAsync(sink.Terminal, 5000));
         var failed = Assert.IsType<JobFailed>(LastPayload(sink, "job.failed"));
         Assert.True(failed.Cancelled);
+        Assert.Null(failed.Code);
     }
 
     [Fact]
@@ -109,9 +125,11 @@ public class JobManagerTests
     [Fact]
     public async Task Cancel_DoesNotThrow_WhenRacingWithJobCompletion()
     {
-        var manager = new JobManager((_, __) => { });
+        const int count = 50;
+        var sink = new RecordingSink(count);
+        var manager = new JobManager(sink.Send);
 
-        for (int i = 0; i < 50; i++)
+        for (int i = 0; i < count; i++)
         {
             string id = manager.Start(async (ct, _) =>
             {
@@ -123,7 +141,7 @@ public class JobManagerTests
             _ = manager.Cancel(id);
         }
 
-        await Task.Delay(50).ConfigureAwait(false);
+        Assert.True(await WaitAsync(sink.Terminal, 5000));
     }
 
     private static async Task<bool> WaitAsync(Task task, int milliseconds)
@@ -150,20 +168,23 @@ public class JobManagerTests
         return null;
     }
 
-    private sealed class RecordingSink
+    private sealed class RecordingSink(int expectedTerminals = 1)
     {
         private readonly object gate = new();
         private readonly List<(string Method, object? Payload)> events = new();
         private readonly TaskCompletionSource<bool> terminal = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+        private readonly TaskCompletionSource<bool> progress = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public Task Terminal => terminal.Task;
+        public Task Progress => progress.Task;
 
         public void Send(string method, object? payload)
         {
-            lock (gate) { events.Add((method, payload)); }
-            if (method == "job.completed" || method == "job.failed")
+            lock (gate)
             {
-                terminal.TrySetResult(true);
+                events.Add((method, payload));
+                if (method == "job.progress") progress.TrySetResult(true);
+                if ((method is "job.completed" or "job.failed") && --expectedTerminals == 0) terminal.TrySetResult(true);
             }
         }
 

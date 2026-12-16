@@ -80,6 +80,11 @@
   promise={$t('Project.Promise', 'What this Revit project is set up for, and what is left to do. Each step opens the page where it is done.')}
   summary={active ? strip : undefined}
 >
+  {#snippet actions()}
+    {#if active}
+      <Button variant="secondary" onclick={() => (window.location.hash = '/project/new')}>{$t('Project.New.Action', 'New or initialize project')}</Button>
+    {/if}
+  {/snippet}
   {#if !active}
     <NoProject loading={!loaded} />
   {:else}

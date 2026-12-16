@@ -186,6 +186,7 @@ describe('App', () => {
       expect(label(current(target))).toBe('Project')
       expect(target.querySelector('[data-testid="no-project"]')?.textContent).toContain('No project is open')
       expect(target.querySelector('[data-testid="no-project"]')?.textContent).toContain('New project or Native Sync from Kanizu')
+      expect(target.querySelector('a[href="#/project/new"]')?.textContent?.trim()).toBe('New project')
       expect(writes()).toEqual([])
 
       // Settings stays reachable with no project.
@@ -195,6 +196,7 @@ describe('App', () => {
     })
 
     it.each([
+      { address: '/project/new', entry: 'Project' },
       { address: '/georeference', entry: 'Coordinates' },
       { address: '/export/geopackage', entry: 'GeoPackage' },
       { address: '/check/drift', entry: 'Check' },
@@ -208,6 +210,10 @@ describe('App', () => {
       const target = await open(`#${address}`)
       expect(label(current(target))).toBe(entry)
       expect(window.location.hash).toBe(`#${address}`)
+      if (address === '/project/new') {
+        expect(heading(target)).toBe('New project')
+        expect(web.sent('newProject.getState').length).toBeGreaterThan(0)
+      }
       expect(writes()).toEqual([])
       expect(audits()).toEqual([])
     })

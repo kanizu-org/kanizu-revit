@@ -337,6 +337,20 @@ public sealed class RpcRegistryDriftTests
             "Contract types reachable from RpcRegistry without [TsExport]: " + string.Join(", ", missingExport));
     }
 
+    [Theory]
+    [InlineData("dialog.saveFile", typeof(DialogSaveFileRequest), typeof(DialogSaveFileResponse))]
+    [InlineData("newProject.getState", typeof(NewProjectGetStateRequest), typeof(NewProjectStateResponse))]
+    [InlineData("newProject.validate", typeof(NewProjectValidateRequest), typeof(NewProjectValidateResponse))]
+    [InlineData("newProject.generateStarterKit", typeof(NewProjectGenerateStarterKitRequest), typeof(JobStarted))]
+    [InlineData("newProject.run", typeof(NewProjectRunRequest), typeof(JobStarted))]
+    public void NewProject_WireContracts(string method, Type request, Type response)
+    {
+        var entry = typeof(RpcMethodAttribute).Assembly.GetCustomAttributes<RpcMethodAttribute>().Single(m => m.Method == method);
+        Assert.Equal(request, entry.RequestType);
+        Assert.Equal(response, entry.ResponseType);
+        Assert.Null(request.GetProperty("ModelRole"));
+    }
+
     [Fact]
     public void RevitTheme_IsOneMethodAndOneEventWithTheWireShapeThePageReads()
     {

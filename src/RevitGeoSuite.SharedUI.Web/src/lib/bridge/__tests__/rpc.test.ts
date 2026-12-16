@@ -238,6 +238,7 @@ describe('rpc bridge', () => {
       const exemptMethods = [
         'dialog.openFolder',
         'dialog.openFile',
+        'dialog.saveFile',
         'gisParameters.write',
         'gisParameters.read',
         'gisDrift.inspect',

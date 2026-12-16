@@ -18,5 +18,8 @@
     <p class="max-w-md text-body text-muted-foreground">
       {hint ?? $t('Project.None.Hint', 'Open a Revit project to see what it is set up for. To start a new station project, use New project or Native Sync from Kanizu on the Revit ribbon.')}
     </p>
+    <a href="#/project/new" class="inline-flex h-7 items-center rounded-control bg-primary px-3 text-body font-medium text-primary-foreground hover:bg-primary/90">
+      {$t('Project.None.NewProject', 'New project')}
+    </a>
   </div>
 {/if}

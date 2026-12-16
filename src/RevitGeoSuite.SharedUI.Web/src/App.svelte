@@ -20,6 +20,7 @@
   import FloorPlanExportRoute from './routes/export/FloorPlanExportRoute.svelte'
   import GisStandardRoute from './routes/gis-standard/GisStandardRoute.svelte'
   import ProjectRoute from './routes/project/ProjectRoute.svelte'
+  import NewProjectRoute from './routes/project/NewProjectRoute.svelte'
   import SyncRoute from './routes/sync/SyncRoute.svelte'
 
   // The route is driven entirely by the URL hash (e.g. index.html#/context). The shell window sets
@@ -102,6 +103,8 @@
     }
 
     switch (route) {
+      case '/project/new':
+        return NewProjectRoute
       case '/project':
         return ProjectRoute
       case '/georeference':
