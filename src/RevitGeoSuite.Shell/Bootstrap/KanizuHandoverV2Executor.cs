@@ -53,7 +53,6 @@ internal static class KanizuHandoverV2Executor
     private const double DefaultLandingThicknessFeet = 0.20d * MetersToFeet;
     private const double MinVoidOverlapSqFeet = 0.01d;
     private const double MaxHostWallProjectionDistanceFeet = 0.50d;
-    private const double SlabThicknessToleranceFeet = 0.001d * MetersToFeet;
     private const double RailHeightFeet = 0.85d * MetersToFeet;
     private const double RailHeadWidthFeet = 0.075d * MetersToFeet;
     private const double RailHeadHeightFeet = 0.140d * MetersToFeet;
@@ -535,7 +534,7 @@ internal static class KanizuHandoverV2Executor
 
         try
         {
-            FloorType floorType = ResolveFloorTypeWithThickness(doc, baseType, thicknessFeet, floorTypes);
+            FloorType floorType = ResolveTypeWithThickness(baseType, thicknessFeet, floorTypes);
             Floor createdFloor;
             if ((maxH - minH) > 0.001d)
             {
@@ -582,7 +581,7 @@ internal static class KanizuHandoverV2Executor
             }
 
             double? builtThicknessFeet = createdFloor.get_Parameter(BuiltInParameter.FLOOR_ATTR_THICKNESS_PARAM)?.AsDouble();
-            if (!builtThicknessFeet.HasValue || Math.Abs(builtThicknessFeet.Value - thicknessFeet) > SlabThicknessToleranceFeet)
+            if (!builtThicknessFeet.HasValue || !ProjectedHandoverV2BuildRules.MatchesThickness(builtThicknessFeet.Value, thicknessFeet))
             {
                 sub.RollBack();
                 return (null, "Skipped", $"Slab '{slab.SyncKey}' was built {(builtThicknessFeet ?? 0.0d) * FeetToMeters:F4} m thick instead of thickness_m {slab.ThicknessMeters:F4} m.");
@@ -611,19 +610,16 @@ internal static class KanizuHandoverV2Executor
     /// Returns <paramref name="baseType"/> when it already has the requested total thickness, otherwise a
     /// duplicate named "<c>&lt;base&gt; &lt;mm&gt;mm</c>" whose compound layers sum to it (reused when present).
     /// </summary>
-    private static FloorType ResolveFloorTypeWithThickness(
-        Document doc,
-        FloorType baseType,
-        double thicknessFeet,
-        List<FloorType> floorTypes)
+    private static T ResolveTypeWithThickness<T>(T baseType, double thicknessFeet, List<T> types)
+        where T : HostObjAttributes
     {
         CompoundStructure? baseStructure = baseType.GetCompoundStructure();
         if (baseStructure is null)
         {
-            throw new InvalidOperationException($"FloorType '{baseType.Name}' has no compound structure to set thickness on.");
+            throw new InvalidOperationException($"{typeof(T).Name} '{baseType.Name}' has no compound structure to set thickness on.");
         }
 
-        if (Math.Abs(baseStructure.GetWidth() - thicknessFeet) <= SlabThicknessToleranceFeet)
+        if (ProjectedHandoverV2BuildRules.MatchesThickness(baseStructure.GetWidth(), thicknessFeet))
         {
             return baseType;
         }
@@ -633,19 +629,19 @@ internal static class KanizuHandoverV2Executor
             "{0} {1}mm",
             baseType.Name,
             Math.Round(thicknessFeet * FeetToMeters * 1000.0d));
-        FloorType? sized = floorTypes.FirstOrDefault(ft => ft.IsValidObject && string.Equals(ft.Name, name, StringComparison.Ordinal));
+        T? sized = types.FirstOrDefault(t => t.IsValidObject && string.Equals(t.Name, name, StringComparison.Ordinal));
         if (sized is not null)
         {
             CompoundStructure? existing = sized.GetCompoundStructure();
-            if (existing is null || Math.Abs(existing.GetWidth() - thicknessFeet) > SlabThicknessToleranceFeet)
+            if (existing is null || !ProjectedHandoverV2BuildRules.MatchesThickness(existing.GetWidth(), thicknessFeet))
             {
-                throw new InvalidOperationException($"FloorType '{name}' exists but is not {thicknessFeet * FeetToMeters:F4} m thick.");
+                throw new InvalidOperationException($"{typeof(T).Name} '{name}' exists but is not {thicknessFeet * FeetToMeters:F4} m thick.");
             }
 
             return sized;
         }
 
-        sized = (FloorType)baseType.Duplicate(name);
+        sized = (T)baseType.Duplicate(name);
         CompoundStructure structure = sized.GetCompoundStructure()!;
         IList<CompoundStructureLayer> layers = structure.GetLayers();
         int adjustable = structure.VariableLayerIndex >= 0 ? structure.VariableLayerIndex : structure.StructuralMaterialIndex;
@@ -660,7 +656,7 @@ internal static class KanizuHandoverV2Executor
         }
 
         sized.SetCompoundStructure(structure);
-        floorTypes.Add(sized);
+        types.Add(sized);
         return sized;
     }
 
@@ -672,12 +668,13 @@ internal static class KanizuHandoverV2Executor
         List<WallType> basicWallTypes,
         string ownerAppId)
     {
-        WallType? wallType = basicWallTypes.FirstOrDefault(wt =>
-                string.Equals(wt.Name, wall.WallType, StringComparison.OrdinalIgnoreCase))
-            ?? basicWallTypes
-                .OrderBy(wt => Math.Abs((wt.Width * FeetToMeters) - wall.ThicknessMeters))
+        double thicknessFeet = wall.ThicknessMeters * MetersToFeet;
+        WallType? baseType = basicWallTypes.FirstOrDefault(wt =>
+                wt.IsValidObject && string.Equals(wt.Name, wall.WallType, StringComparison.OrdinalIgnoreCase))
+            ?? basicWallTypes.Where(wt => wt.IsValidObject)
+                .OrderBy(wt => Math.Abs(wt.Width - thicknessFeet))
                 .FirstOrDefault();
-        if (wallType is null)
+        if (baseType is null)
         {
             return (null, "Skipped", $"No Basic WallType is available in the document for wall '{wall.SyncKey}'.");
         }
@@ -703,6 +700,7 @@ internal static class KanizuHandoverV2Executor
 
         try
         {
+            WallType wallType = ResolveTypeWithThickness(baseType, thicknessFeet, basicWallTypes);
             Line curve = Line.CreateBound(p0, p1);
             Wall createdWall = Wall.Create(
                 doc,
@@ -724,6 +722,13 @@ internal static class KanizuHandoverV2Executor
             if (userHeight is not null && !userHeight.IsReadOnly && userHeight.StorageType == StorageType.Double)
             {
                 userHeight.Set(heightFeet);
+            }
+
+            double builtThicknessFeet = createdWall.Width;
+            if (!ProjectedHandoverV2BuildRules.MatchesThickness(builtThicknessFeet, thicknessFeet))
+            {
+                sub.RollBack();
+                return (null, "Skipped", $"Wall '{wall.SyncKey}' was built {builtThicknessFeet * FeetToMeters:F4} m thick instead of thickness_m {wall.ThicknessMeters:F4} m.");
             }
 
             StampSyncMetadata(createdWall, ownerAppId, wall.SyncKey, wall.Id);
@@ -1988,32 +1993,33 @@ internal static class KanizuHandoverV2Executor
                 $"Refusing to delete v2 element '{syncKey}' (UniqueId '{uid}'): {reason}.");
         }
 
-        // Capture what Revit will delete with this element while the dependents still exist.
-        Dictionary<ElementId, (string UniqueId, bool Independent)> dependents = new();
+        // Revit invalidates the host and its deleted dependents as soon as Delete returns.
+        ElementId hostId = elem.Id;
+        Dictionary<ElementId, (string UniqueId, bool RequiresApproval)> dependents = new();
         foreach (ElementId depId in elem.GetDependentElements(null))
         {
-            if (depId != elem.Id && doc.GetElement(depId) is Element dep && dep.IsValidObject)
+            if (depId != hostId && doc.GetElement(depId) is Element dep && dep.IsValidObject)
             {
-                dependents[depId] = (dep.UniqueId, KanizuBootstrapSyncCoordinator.IsIndependentModelElement(dep));
+                dependents[depId] = (dep.UniqueId, KanizuBootstrapSyncCoordinator.RequiresDeletionApproval(dep));
             }
         }
 
-        ICollection<ElementId> deleted = doc.Delete(elem.Id);
+        ICollection<ElementId> deleted = doc.Delete(hostId);
         foreach (ElementId deletedId in deleted)
         {
-            if (deletedId == elem.Id)
+            if (deletedId == hostId)
             {
                 continue;
             }
 
-            if (!dependents.TryGetValue(deletedId, out (string UniqueId, bool Independent) info))
+            if (!dependents.TryGetValue(deletedId, out var info))
             {
                 throw new KanizuBootstrapPreflightException(
                     "BS-SYNC-CASCADE-UNEXPECTED",
                     $"Deleting v2 element '{syncKey}' (UniqueId '{uid}') also deleted element #{deletedId.Value}, which Revit did not report as a dependent.");
             }
 
-            if (info.Independent && !allowedDeletionUniqueIds.Contains(info.UniqueId))
+            if (info.RequiresApproval && !allowedDeletionUniqueIds.Contains(info.UniqueId))
             {
                 throw new KanizuBootstrapPreflightException(
                     "BS-SYNC-CASCADE-SCOPE",

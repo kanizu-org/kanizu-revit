@@ -2624,8 +2624,8 @@ public static class KanizuBootstrapSyncCoordinator
     internal static LiveRevitElementDescriptor DescribeLiveElement(Element elem) => DescribeLiveElement(elem, includeDependents: false);
 
     /// <param name="includeDependents">
-    /// When true, also records the independent model elements Revit would delete with <paramref name="elem"/>
-    /// (see <see cref="IsIndependentModelElement"/>), so v2 planning can check deletion cascades.
+    /// When true, also records protected dependents (see <see cref="RequiresDeletionApproval"/>)
+    /// so v2 planning can check deletion cascades.
     /// </param>
     internal static LiveRevitElementDescriptor DescribeLiveElement(Element elem, bool includeDependents)
     {
@@ -2669,7 +2669,7 @@ public static class KanizuBootstrapSyncCoordinator
                 }
 
                 Element? dep = elem.Document.GetElement(depId);
-                if (dep is not null && dep.IsValidObject && IsIndependentModelElement(dep))
+                if (dep is not null && dep.IsValidObject && RequiresDeletionApproval(dep))
                 {
                     dependents.Add(dep.UniqueId);
                 }
@@ -2690,12 +2690,16 @@ public static class KanizuBootstrapSyncCoordinator
     }
 
     /// <summary>
-    /// True for model content a user or Kanizu placed on its own: walls, floors, hosted family instances,
-    /// openings, railings, stairs, DirectShapes, and anything carrying a Kanizu ownership stamp. Sketches,
-    /// annotation, nested family sub-components, and stair or railing sub-parts are not independent.
+    /// Protect user annotations, independently placed model elements and stamped content in both
+    /// preflight and the deletion transaction. Internal parts such as sketches may follow their host.
     /// </summary>
-    internal static bool IsIndependentModelElement(Element elem)
+    internal static bool RequiresDeletionApproval(Element elem)
     {
+        if (elem is IndependentTag || elem.Category?.CategoryType == CategoryType.Annotation)
+        {
+            return true;
+        }
+
         if (KanizuElementOwnershipStorage.TryRead(elem, out string? ownerApp, out _) && !string.IsNullOrWhiteSpace(ownerApp))
         {
             return true;
