@@ -290,9 +290,18 @@ public static class BootstrapInputFingerprint
     {
         if (!string.IsNullOrWhiteSpace(path))
         {
-            files.Add(new KeyValuePair<string, string>(role, System.IO.Path.GetFullPath(path!.Trim())));
+            files.Add(new KeyValuePair<string, string>(role, FullPath(role, path!.Trim())));
         }
     }
+
+    /// <summary>
+    /// The full form of an input path. A listing ends in a wildcard pattern, which .NET Framework's
+    /// <c>GetFullPath</c> refuses as an illegal path, so only its folder is made full.
+    /// </summary>
+    internal static string FullPath(string role, string path) =>
+        role == RoleListing
+            ? System.IO.Path.Combine(System.IO.Path.GetFullPath(System.IO.Path.GetDirectoryName(path)!), System.IO.Path.GetFileName(path))
+            : System.IO.Path.GetFullPath(path);
 
     private static IReadOnlyList<KeyValuePair<string, string>> Distinct(List<KeyValuePair<string, string>> files)
     {
