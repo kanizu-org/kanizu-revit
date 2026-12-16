@@ -1,20 +1,21 @@
 <!-- Part of ImportRoute.svelte. -->
 <script lang="ts">
   import { t } from '$lib/i18n'
-  import { Button, Field, Input, ProgressCard, Result, Segmented } from '$lib/kit'
+  import { Button, Field, ProgressCard, Result, Segmented } from '$lib/kit'
+  import IonTokenField from '$lib/settings/IonTokenField.svelte'
+  import { ionToken } from '$lib/settings/ionToken'
 
   interface Props {
     fmt: (...args: any[]) => any
     osmImportCancel: (() => void) | null
     osmImportProgress: any
     osmImporting: boolean
-    osmIonToken: string
     osmMode: 'solids' | 'dxf'
     osmRadiusMeters: number
     startOsmImport: (...args: any[]) => any
   }
 
-  let { fmt, osmImportCancel, osmImportProgress, osmImporting, osmIonToken = $bindable(), osmMode = $bindable(), osmRadiusMeters = $bindable(), startOsmImport }: Props = $props()
+  let { fmt, osmImportCancel, osmImportProgress, osmImporting, osmMode = $bindable(), osmRadiusMeters = $bindable(), startOsmImport }: Props = $props()
 </script>
 
 <div class="flex flex-col gap-3">
@@ -22,9 +23,7 @@
     {$t('Import.Osm.Description', 'Import OpenStreetMap building footprints from anywhere in the world via Cesium Ion.')}
   </p>
 
-  <Field label={$t('Import.Osm.TokenLabel', 'Cesium Ion Access Token')} id="osm-ion-token" hint={$t('Import.Osm.TokenHelp', 'Get a free token at ion.cesium.com')}>
-    <Input id="osm-ion-token" type="password" mono bind:value={osmIonToken} placeholder={$t('Import.Osm.TokenPlaceholder', 'Paste your Cesium Ion token...')} />
-  </Field>
+  <IonTokenField id="osm-ion-token" />
 
   <Field label={$t('Import.Osm.RadiusLabel', 'Radius (m)')} id="osm-radius">
     <div class="flex items-center gap-3">
@@ -62,7 +61,7 @@
     </Result>
   {/if}
 
-  <Button variant="primary" size="lg" class="w-full" onclick={startOsmImport} disabled={!osmIonToken.trim() || osmImporting}>
+  <Button variant="primary" size="lg" class="w-full" onclick={startOsmImport} disabled={!$ionToken.hasToken || osmImporting}>
     {$t('Import.Osm.ImportButton', 'Import OSM Buildings')}
   </Button>
 </div>

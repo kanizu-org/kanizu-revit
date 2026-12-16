@@ -746,10 +746,22 @@ function gisNetwork() {
   }
 }
 
+/** Settings: the mock keeps only whether a Cesium ion token was saved, never the token. */
+function settingsCard() {
+  let hasToken = false
+  return {
+    'updates.check': { status: 'upToDate', currentVersion: '0.1.60', latestVersion: '0.1.60', revitYear: '2024', releasesUrl: 'https://github.com/kanizu-org/kanizu-revit/releases/latest' },
+    'cesiumIon.token.get': () => ({ hasToken }),
+    'cesiumIon.token.set': () => ({ hasToken: (hasToken = true) }),
+    'cesiumIon.token.clear': () => ({ hasToken: (hasToken = false) })
+  }
+}
+
 /** Request/response fixtures. A function gets the request payload. */
 export function responses(scenario: MockScenario): Record<string, unknown | ((payload: any) => unknown)> {
   return {
     ...gisStandard(scenario),
+    ...settingsCard(),
     'georeference.getCurrentState': currentState(scenario),
     'project.getSnapshot': projectSnapshot(scenario),
     'handover.check.getLatest': { report: null },

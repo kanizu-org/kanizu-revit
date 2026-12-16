@@ -10,6 +10,7 @@
   import '$lib/i18n'
   import { HOME_ROUTE, SETTINGS_ROUTE, Sidebar, StatusBar, TitleBar, canonicalRoute, entryFor, refreshReadiness, settingsOpen } from '$lib/shell'
   import { Toaster } from '$lib/kit'
+  import { loadIonToken } from '$lib/settings/ionToken'
   import { t } from '$lib/i18n'
   import WindowResizeGrips from '$lib/ui/WindowResizeGrips.svelte'
   import GeoreferenceRoute from './routes/georeference/GeoreferenceRoute.svelte'
@@ -64,6 +65,8 @@
     window.addEventListener('hashchange', onHashChange)
     window.addEventListener(PROJECT_CONTEXT_CHANGED_EVENT, onProjectContextChanged)
     refreshStatusBar()
+    // Moves a Cesium ion token an older build left in the page to the host, before any page can read it.
+    void loadIonToken()
     return () => {
       offSnapshot()
       offDocumentChanged()

@@ -3,6 +3,7 @@
   import type { OnlineBasemapCategory, RadiusOutcome, SelectionContextStatus, SourceType } from './types'
   import { t } from '$lib/i18n'
   import { Button, Checkbox, Field, Input, Segmented } from '$lib/kit'
+  import IonTokenField from '$lib/settings/IonTokenField.svelte'
   import { countBuildingTiles, noSelectedGridHasBuildingTiles } from '$lib/plateau/buildingTiles'
   import { themesRead } from '$lib/plateau/coverage'
   import type { RadiusMeters } from '$lib/plateau/radius'
@@ -26,7 +27,6 @@
     groundSpacingMeters: number
     /** Where online terrain comes from: PLATEAU terrain on Cesium ion, or the GSI elevation tiles. */
     groundTerrainSource: 'plateau' | 'gsi'
-    ionToken: string
     onlineBasemapCategories: Set<OnlineBasemapCategory>
     onlineBasemapCategoryOptions: { id: OnlineBasemapCategory; label: string; description: string }[]
     /** The project coordinate system's name: undefined while not read for this project, null when it has none. */
@@ -50,7 +50,7 @@
     uncheckedFeatureTypes: Set<FeatureType>
   }
 
-  let { activeOnlineAreas, context, contextStatus, fmt, folderPath, geometryMode = $bindable(), groundGeoidOffsetMeters = $bindable(), groundRadiusMeters = $bindable(), groundSpacingMeters = $bindable(), groundTerrainSource = $bindable(), ionToken = $bindable(), onlineBasemapCategories, onlineBasemapCategoryOptions, projectCrs, projectTitle, radiusMeters = $bindable(), radiusOutcome, removeOnlineArea, runImport, selectGeometry, selectWithinRadius, selectedTiles, solidGeometry, source, submitting, tiles, toggleFeatureType, toggleOnlineBasemapCategory, uncheckedFeatureTypes }: Props = $props()
+  let { activeOnlineAreas, context, contextStatus, fmt, folderPath, geometryMode = $bindable(), groundGeoidOffsetMeters = $bindable(), groundRadiusMeters = $bindable(), groundSpacingMeters = $bindable(), groundTerrainSource = $bindable(), onlineBasemapCategories, onlineBasemapCategoryOptions, projectCrs, projectTitle, radiusMeters = $bindable(), radiusOutcome, removeOnlineArea, runImport, selectGeometry, selectWithinRadius, selectedTiles, solidGeometry, source, submitting, tiles, toggleFeatureType, toggleOnlineBasemapCategory, uncheckedFeatureTypes }: Props = $props()
 
   const modes = $derived([
     {
@@ -201,9 +201,7 @@
       {#if source === 'online'}
         <!-- GSI needs no ion token, and its heights are elevations already: no geoid control. -->
         {#if !gsiGround}
-          <Field label={$t('Import.Osm.TokenLabel', 'Cesium Ion Access Token')} id="ground-ion-token" hint={$t('Import.Osm.TokenHelp', 'Get a free token at ion.cesium.com')}>
-            <Input id="ground-ion-token" type="password" mono bind:value={ionToken} placeholder={$t('Import.Osm.TokenPlaceholder', 'Paste your Cesium Ion token...')} />
-          </Field>
+          <IonTokenField id="ground-ion-token" />
         {/if}
         <Field label={$t('Import.Ground.Radius', 'Radius around project (m)')} id="ground-radius">
           <Input id="ground-radius" type="number" mono min="100" max="5000" step="50" bind:value={groundRadiusMeters} />

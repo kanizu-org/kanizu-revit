@@ -314,13 +314,13 @@ describe('Status bar and title bar', () => {
     setLanguage.mockRestore()
   })
 
-  it('lays Settings out as Appearance beside Updates and help', () => {
+  it('lays Settings out as Appearance beside Updates and help, with Cesium ion below', () => {
     const target = document.createElement('div')
     document.body.appendChild(target)
     instance = mount(SettingsDialog, { target, props: { open: true } })
     flushSync()
     const headings = [...document.querySelectorAll('section > h3')].map((h) => h.textContent?.trim())
-    expect(headings).toEqual(['Appearance', 'Updates and help'])
+    expect(headings).toEqual(['Appearance', 'Updates and help', 'Cesium ion'])
   })
 
   it('has no language switch: it lives in Settings only', () => {

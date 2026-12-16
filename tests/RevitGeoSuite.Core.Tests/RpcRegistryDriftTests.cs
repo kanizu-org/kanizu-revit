@@ -365,11 +365,10 @@ public sealed class RpcRegistryDriftTests
             GridSpacingMeters = 10d,
             RadiusMeters = 600d,
             GeoidOffsetMeters = 36.7d,
-            IonToken = "tok",
             DocumentId = "doc-1",
         }, wireSettings));
         Assert.Equal(
-            new[] { "documentId", "geoidOffsetMeters", "gridSpacingMeters", "ionToken", "path", "radiusMeters", "source", "tileIds" },
+            new[] { "documentId", "geoidOffsetMeters", "gridSpacingMeters", "path", "radiusMeters", "source", "tileIds" },
             groundReqJson.Properties().Select(p => p.Name).OrderBy(n => n, StringComparer.Ordinal).ToArray());
 
         JObject groundResJson = JObject.Parse(JsonConvert.SerializeObject(new PlateauGroundImportResponse

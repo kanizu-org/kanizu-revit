@@ -73,11 +73,11 @@ public sealed class PlateauGroundImportHandler : IRpcHandler
                 : Egm2008GeoidModel.Instance;
         string? requestedDocumentId = jobj?.Value<string>("documentId")?.Trim();
         // Only the PLATEAU terrain source reads a token; GSI needs none.
-        string ionToken = isOnline ? ResolveCesiumIonToken(jobj?.Value<string>("ionToken")) : string.Empty;
+        string ionToken = isOnline ? CesiumIonToken.Resolve() : string.Empty;
         if (isOnline && string.IsNullOrWhiteSpace(ionToken))
         {
             throw new InvalidOperationException(
-                "A Cesium Ion access token is required for online PLATEAU terrain import. Enter your token in the import options or set KANIZU_CESIUM_ION_TOKEN.");
+                "A Cesium ion access token is required for online PLATEAU terrain import. Save your token under Cesium ion in Settings, or set KANIZU_CESIUM_ION_TOKEN.");
         }
         if (!isOnline && !isGsi && string.IsNullOrWhiteSpace(path))
         {
@@ -326,23 +326,6 @@ public sealed class PlateauGroundImportHandler : IRpcHandler
             selectedTileIds: tileIds,
             selectedFeatureTypes: LocalGroundFeatureTypes,
             cancellationToken: cancellationToken);
-    }
-
-    private static string ResolveCesiumIonToken(string? payloadToken)
-    {
-        if (!string.IsNullOrWhiteSpace(payloadToken))
-        {
-            return payloadToken!.Trim();
-        }
-
-        string? envToken = Environment.GetEnvironmentVariable("KANIZU_CESIUM_ION_TOKEN");
-        if (!string.IsNullOrWhiteSpace(envToken))
-        {
-            return envToken!.Trim();
-        }
-
-        envToken = Environment.GetEnvironmentVariable("REVITGEOSUITE_CESIUM_ION_TOKEN");
-        return string.IsNullOrWhiteSpace(envToken) ? string.Empty : envToken!.Trim();
     }
 
     // Tags failures with the stage and the first RevitGeoSuite stack frame so a low-context CLR

@@ -260,31 +260,25 @@ describe('online ground terrain source', () => {
       expect(text()).toContain('Synthetic host summary: toposolid created from GSI elevation tiles (DEM5A, 5 m).')
     })
 
-    it('never sends a folder, grids, a stored ion token or a typed geoid offset for GSI', async () => {
-      localStorage.setItem(TOKEN_KEY, SYNTHETIC_TOKEN)
+    it('never sends a folder, grids, an ion token or a typed geoid offset for GSI', async () => {
       await openOnlineSelection()
       fireMapEvent('overlayClick', { featureId: 'c00' })
       await flush()
       await click(button(labels.english.ground))
-      expect(field('ground-ion-token')?.value).toBe(SYNTHETIC_TOKEN)
       await type('ground-geoid', '36.5')
       await type('ground-radius', '1000')
       await type('ground-spacing', '5')
       await click(button(labels.english.gsi))
-      localStorage.removeItem(TOKEN_KEY)
 
       await importGround('doc-a')
 
       const payload = sent('plateau.importGround')[0] as Record<string, unknown>
       expect(payload).toEqual({ source: 'gsi', radiusMeters: 1000, gridSpacingMeters: 5, documentId: 'doc-a' })
       expect(Object.keys(payload).sort()).toEqual(['documentId', 'gridSpacingMeters', 'radiusMeters', 'source'])
-      expect(JSON.stringify(web.sent('plateau.importGround'))).not.toContain(SYNTHETIC_TOKEN)
-      // A GSI import does not store the token either.
       expect(localStorage.getItem(TOKEN_KEY)).toBeNull()
     })
 
-    it('keeps the PLATEAU token and geoid offset for the same project while GSI is chosen, and sends them again for PLATEAU', async () => {
-      localStorage.setItem(TOKEN_KEY, SYNTHETIC_TOKEN)
+    it('keeps the geoid offset for the same project while GSI is chosen, and leaves the ion token to the host for PLATEAU', async () => {
       await openOnlineGround()
       await type('ground-geoid', '36.5')
 
@@ -292,9 +286,27 @@ describe('online ground terrain source', () => {
       await click(button(labels.english.plateau))
 
       expect(field('ground-geoid')?.value).toBe('36.5')
-      expect(field('ground-ion-token')?.value).toBe(SYNTHETIC_TOKEN)
       await importGround('doc-a')
-      expect(sent('plateau.importGround')).toEqual([{ source: 'online', radiusMeters: 600, gridSpacingMeters: 10, geoidOffsetMeters: 36.5, ionToken: SYNTHETIC_TOKEN, documentId: 'doc-a' }])
+      expect(sent('plateau.importGround')).toEqual([{ source: 'online', radiusMeters: 600, gridSpacingMeters: 10, geoidOffsetMeters: 36.5, documentId: 'doc-a' }])
+    })
+
+    it('saves a typed ion token to the host, never to the page, and keeps it out of the import request', async () => {
+      await openOnlineGround()
+      web.reply(web.next('cesiumIon.token.get'), { hasToken: false })
+      await flush()
+      expect(text()).toContain('No token is saved.')
+
+      await type('ground-ion-token', `  ${SYNTHETIC_TOKEN}  `)
+      await click(button('Save token'))
+      expect(sent('cesiumIon.token.set')).toEqual([{ token: SYNTHETIC_TOKEN, ifAbsent: false }])
+      web.reply(web.next('cesiumIon.token.set'), { hasToken: true })
+      await flush()
+
+      expect(text()).toContain('A token is saved.')
+      expect(field('ground-ion-token')).toBeNull()
+      expect(localStorage.getItem(TOKEN_KEY)).toBeNull()
+      await importGround('doc-a')
+      expect(JSON.stringify(web.sent('plateau.importGround'))).not.toContain(SYNTHETIC_TOKEN)
     })
 
     it('asks for another press when the source changes while the project is being confirmed', async () => {

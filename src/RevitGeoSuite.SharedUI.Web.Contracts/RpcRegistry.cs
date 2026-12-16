@@ -110,6 +110,10 @@ using RevitGeoSuite.SharedUI.Web.Contracts;
 [assembly: RpcMethod("handover.check.run", typeof(HandoverCheckRunRequest), typeof(JobStarted))]
 [assembly: RpcMethod("handover.check.getLatest", typeof(HandoverCheckLatestRequest), typeof(HandoverCheckLatestResponse))]
 [assembly: RpcMethod("handover.check.openReceipt", typeof(HandoverCheckLatestRequest), typeof(HandoverCheckOpenReceiptResponse))]
+[assembly: RpcMethod("updates.check", typeof(UpdatesCheckRequest), typeof(UpdatesCheckResponse))]
+[assembly: RpcMethod("cesiumIon.token.get", typeof(CesiumIonTokenRequest), typeof(CesiumIonTokenStatus))]
+[assembly: RpcMethod("cesiumIon.token.set", typeof(CesiumIonTokenSetRequest), typeof(CesiumIonTokenStatus))]
+[assembly: RpcMethod("cesiumIon.token.clear", typeof(CesiumIonTokenRequest), typeof(CesiumIonTokenStatus))]
 
 [assembly: RpcEvent("document.changed", typeof(DocumentChangedEvent))]
 [assembly: RpcEvent("project.changed", typeof(ProjectChangedEvent))]
