@@ -3,6 +3,8 @@ using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 using RevitGeoSuite.Core.Credentials;
 using Xunit;
 
@@ -61,6 +63,53 @@ public sealed class CesiumIonTokenStoreTests : IDisposable
         store.Clear();
         Assert.Null(store.Load());
         Assert.False(File.Exists(FilePath));
+    }
+
+    [Fact]
+    public void Moving_an_old_token_in_saves_it_only_when_none_is_saved()
+    {
+        var store = new CesiumIonTokenStore(FilePath, new ReversingProtector());
+
+        Assert.True(store.SaveIfAbsent("  " + Token + "\n"));
+        Assert.Equal(Token, store.Load());
+
+        Assert.False(store.SaveIfAbsent("synthetic-stale-page-token"));
+        Assert.Equal(Token, store.Load());
+        Assert.Throws<ArgumentException>(() => store.SaveIfAbsent("two words"));
+    }
+
+    [Fact]
+    public async Task Moves_racing_each_other_save_exactly_one_token()
+    {
+        string[] tokens = Enumerable.Range(0, 16).Select(i => "synthetic-racer-" + i).ToArray();
+        using var start = new ManualResetEventSlim();
+
+        Task<bool>[] racers = tokens
+            .Select(token => Task.Run(() =>
+            {
+                start.Wait();
+                return new CesiumIonTokenStore(FilePath, new ReversingProtector()).SaveIfAbsent(token);
+            }))
+            .ToArray();
+        start.Set();
+        bool[] saved = await Task.WhenAll(racers);
+
+        int winner = Assert.Single(Enumerable.Range(0, saved.Length), i => saved[i]);
+        Assert.Equal(tokens[winner], new CesiumIonTokenStore(FilePath, new ReversingProtector()).Load());
+    }
+
+    [Fact]
+    public void A_store_another_writer_holds_reports_an_IO_failure_and_keeps_the_saved_token()
+    {
+        var store = new CesiumIonTokenStore(FilePath, new ReversingProtector());
+        store.Save(Token);
+
+        using (new FileStream(FilePath + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+        {
+            Assert.ThrowsAny<IOException>(() => store.Save("synthetic-replacement"));
+        }
+
+        Assert.Equal(Token, store.Load());
     }
 
     [Theory]

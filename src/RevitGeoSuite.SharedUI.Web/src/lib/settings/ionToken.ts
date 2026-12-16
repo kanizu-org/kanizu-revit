@@ -7,9 +7,6 @@ import { BridgeError, request } from '$lib/bridge/rpc'
 export const LEGACY_TOKEN_KEY = 'import.osm.ionToken'
 export const INVALID_TOKEN_CODE = 'ION_TOKEN_INVALID'
 
-/** The host could not be reached, so a token left in the page stays for the next try. */
-const UNREACHED = new Set(['BRIDGE_UNAVAILABLE', 'RPC_TIMEOUT', 'POST_FAILED'])
-
 export const ionToken = writable<{ known: boolean; hasToken: boolean }>({ known: false, hasToken: false })
 
 let loading: Promise<void> | null = null
@@ -26,24 +23,33 @@ async function load() {
   const legacy = storage()?.getItem(LEGACY_TOKEN_KEY)?.trim()
   if (legacy) {
     try {
-      ionToken.set({ known: true, hasToken: (await request('cesiumIon.token.set', { token: legacy })).hasToken })
-      storage()?.removeItem(LEGACY_TOKEN_KEY)
+      // The host keeps a token the user saved since: the old one only fills an empty slot.
+      settle((await request('cesiumIon.token.set', { token: legacy, ifAbsent: true })).hasToken)
       return
     } catch (error) {
-      if (!(error instanceof BridgeError) || UNREACHED.has(error.code)) throw error
-      // The host refused it: it is no token worth keeping in the page.
+      // Only a token the host refuses as malformed is dropped unsaved. Any other failure keeps it for the next launch.
+      if (!(error instanceof BridgeError) || error.code !== INVALID_TOKEN_CODE) throw error
       storage()?.removeItem(LEGACY_TOKEN_KEY)
     }
   }
   ionToken.set({ known: true, hasToken: (await request('cesiumIon.token.get', {})).hasToken })
 }
 
+// Save and Remove wait for a move still under way, so it can never land after them.
 export async function saveIonToken(token: string) {
-  ionToken.set({ known: true, hasToken: (await request('cesiumIon.token.set', { token: token.trim() })).hasToken })
+  await loading
+  settle((await request('cesiumIon.token.set', { token: token.trim(), ifAbsent: false })).hasToken)
 }
 
 export async function clearIonToken() {
-  ionToken.set({ known: true, hasToken: (await request('cesiumIon.token.clear', {})).hasToken })
+  await loading
+  settle((await request('cesiumIon.token.clear', {})).hasToken)
+}
+
+/** The host answered for the token, so a token an older build left in the page can never come back on a reload. */
+function settle(hasToken: boolean) {
+  storage()?.removeItem(LEGACY_TOKEN_KEY)
+  ionToken.set({ known: true, hasToken })
 }
 
 function storage(): Storage | null {

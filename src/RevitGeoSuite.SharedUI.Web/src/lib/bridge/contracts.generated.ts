@@ -170,6 +170,7 @@ export interface CesiumIonTokenRequest {
 }
 
 export interface CesiumIonTokenSetRequest {
+  ifAbsent: boolean
   token: string
 }
 

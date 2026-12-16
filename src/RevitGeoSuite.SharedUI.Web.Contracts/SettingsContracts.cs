@@ -46,6 +46,12 @@ public sealed class CesiumIonTokenRequest { }
 public sealed class CesiumIonTokenSetRequest
 {
     public string Token { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Save only when no token is saved, as one step on the host. Moving a token an older build left in the page uses
+    /// it, so that token never replaces one the user saved since. The answer says a token is saved either way.
+    /// </summary>
+    public bool IfAbsent { get; set; }
 }
 
 /// <summary>Whether the host holds a Cesium ion token for this Windows user. Never the token itself.</summary>

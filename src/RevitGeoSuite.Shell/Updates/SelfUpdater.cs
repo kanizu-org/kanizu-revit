@@ -29,7 +29,7 @@ internal sealed class SelfUpdater
     private readonly UpdateFolder _folder = new();
     private readonly UpdateSettingsStore _settings = new();
     private readonly Lazy<HttpClient> _http = new(CreateHttpClient);
-    private int _busy;
+    private readonly UpdateGate _gate = new();
 
     /// <summary>The installer the user chose to install, once its signature checked. Read at shutdown.</summary>
     private volatile VerifiedInstaller? _installOnExit;
@@ -128,13 +128,13 @@ internal sealed class SelfUpdater
             return response;
         }
 
-        if (Interlocked.CompareExchange(ref _busy, 1, 0) != 0)
+        if (!_gate.TryStartCheck())
         {
             response.Status = UpdatesCheckResponse.Busy;
             return response;
         }
 
-        UpdateCheckOutcome outcome;
+        UpdateCheckOutcome? outcome = null;
         try
         {
             // Off Revit's thread: reading a downloaded installer checks its signature over the whole file.
@@ -142,10 +142,10 @@ internal sealed class SelfUpdater
         }
         finally
         {
-            Volatile.Write(ref _busy, 0);
+            _gate.FinishCheck(Offers(outcome));
         }
 
-        if (outcome.Kind is UpdateCheckKind.Available or UpdateCheckKind.Ready)
+        if (Offers(outcome))
         {
             EnqueueOffer(outcome);
         }
@@ -164,25 +164,32 @@ internal sealed class SelfUpdater
 
     private bool Start(bool manual)
     {
-        if (Interlocked.CompareExchange(ref _busy, 1, 0) != 0)
+        if (!_gate.TryStartCheck())
         {
             return false;
         }
 
         Task.Run(async () =>
         {
+            UpdateCheckOutcome? outcome = null;
+            string? failure = null;
             try
             {
-                (UpdateCheckOutcome outcome, string? failure) = await CheckAsync(manual).ConfigureAwait(false);
-                Report(outcome, failure, manual);
+                (outcome, failure) = await CheckAsync(manual).ConfigureAwait(false);
             }
             finally
             {
-                Volatile.Write(ref _busy, 0);
+                _gate.FinishCheck(Offers(outcome));
             }
+
+            Report(outcome, failure, manual);
         });
         return true;
     }
+
+    /// <summary>Whether the check queues an offer, which holds the update gate until the user answers it.</summary>
+    private static bool Offers(UpdateCheckOutcome? outcome) =>
+        outcome?.Kind is UpdateCheckKind.Available or UpdateCheckKind.Ready;
 
     private async Task<(UpdateCheckOutcome Outcome, string? Failure)> CheckAsync(bool manual)
     {
@@ -268,9 +275,26 @@ internal sealed class SelfUpdater
 
     private void Offer(ReleaseVersion version, ReleaseVersion current, UpdateOffer? offer, VerifiedInstaller? ready)
     {
+        bool downloading = false;
+        try
+        {
+            downloading = AskToInstall(version, current, offer, ready);
+        }
+        finally
+        {
+            if (!downloading)
+            {
+                _gate.CloseOffer();
+            }
+        }
+    }
+
+    /// <returns>True when the user chose Install and a download now holds the update gate.</returns>
+    private bool AskToInstall(ReleaseVersion version, ReleaseVersion current, UpdateOffer? offer, VerifiedInstaller? ready)
+    {
         if (_installOnExit is VerifiedInstaller armed && armed.Version >= version)
         {
-            return;
+            return false;
         }
 
         var dialog = new TaskDialog(Text("Update.Title"))
@@ -289,12 +313,13 @@ internal sealed class SelfUpdater
                 _installOnExit = ready;
                 break;
             case TaskDialogResult.CommandLink1 when offer is not null:
-                StartDownload(offer);
-                break;
+                return StartDownload(offer);
             case TaskDialogResult.CommandLink3:
                 Skip(version);
                 break;
         }
+
+        return false;
     }
 
     private void Skip(ReleaseVersion version)
@@ -310,12 +335,12 @@ internal sealed class SelfUpdater
         }
     }
 
-    private void StartDownload(UpdateOffer offer)
+    private bool StartDownload(UpdateOffer offer)
     {
-        if (Interlocked.CompareExchange(ref _busy, 1, 0) != 0)
+        if (!_gate.TryStartDownload())
         {
             Show(TaskDialogIcon.TaskDialogIconInformation, Text("Update.Busy"), null);
-            return;
+            return false;
         }
 
         Task.Run(async () =>
@@ -338,9 +363,10 @@ internal sealed class SelfUpdater
             }
             finally
             {
-                Volatile.Write(ref _busy, 0);
+                _gate.FinishDownload();
             }
         });
+        return true;
     }
 
     private async Task DownloadAsync(Uri url, Stream destination, CancellationToken cancellationToken)

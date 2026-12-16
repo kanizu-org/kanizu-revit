@@ -298,7 +298,7 @@ describe('online ground terrain source', () => {
 
       await type('ground-ion-token', `  ${SYNTHETIC_TOKEN}  `)
       await click(button('Save token'))
-      expect(sent('cesiumIon.token.set')).toEqual([{ token: SYNTHETIC_TOKEN }])
+      expect(sent('cesiumIon.token.set')).toEqual([{ token: SYNTHETIC_TOKEN, ifAbsent: false }])
       web.reply(web.next('cesiumIon.token.set'), { hasToken: true })
       await flush()
 

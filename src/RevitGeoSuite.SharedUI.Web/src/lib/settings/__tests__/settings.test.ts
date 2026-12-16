@@ -82,7 +82,8 @@ describe('Cesium ion token kept by the host', () => {
 
     const loading = loadIonToken()
     await Promise.resolve()
-    expect(web.sent('cesiumIon.token.set').map((m) => m.payload)).toEqual([{ token: TOKEN }])
+    // Only into an empty slot: the host keeps a token the user saved since.
+    expect(web.sent('cesiumIon.token.set').map((m) => m.payload)).toEqual([{ token: TOKEN, ifAbsent: true }])
     web.reply(web.next('cesiumIon.token.set'), { hasToken: true })
     await loading
 
@@ -111,6 +112,72 @@ describe('Cesium ion token kept by the host', () => {
     expect(localStorage.getItem(LEGACY)).toBeNull()
   })
 
+  it('keeps the old token in the page when the host cannot store it, and moves it on the next try', async () => {
+    localStorage.setItem(LEGACY, TOKEN)
+    const { ionToken, loadIonToken } = await import('../ionToken')
+    const { get } = await import('svelte/store')
+
+    const first = loadIonToken()
+    await Promise.resolve()
+    web.fail(web.next('cesiumIon.token.set'), 'ION_TOKEN_UNAVAILABLE', 'Synthetic DPAPI failure')
+    await first
+    expect(localStorage.getItem(LEGACY)).toBe(TOKEN)
+    expect(get(ionToken).known).toBe(false)
+
+    const second = loadIonToken()
+    await Promise.resolve()
+    expect(web.sent('cesiumIon.token.set').map((m) => m.payload)).toEqual([
+      { token: TOKEN, ifAbsent: true },
+      { token: TOKEN, ifAbsent: true }
+    ])
+    web.reply(web.next('cesiumIon.token.set'), { hasToken: true })
+    await second
+    expect(localStorage.getItem(LEGACY)).toBeNull()
+  })
+
+  it.each([
+    ['saving a new token', 'cesiumIon.token.set', true],
+    ['removing the token', 'cesiumIon.token.clear', false]
+  ])('retires an old token left in the page when %s, so a reload cannot bring it back', async (_, method, hasToken) => {
+    localStorage.setItem(LEGACY, TOKEN)
+    const { clearIonToken, saveIonToken } = await import('../ionToken')
+
+    const done = hasToken ? saveIonToken('synthetic-new-token') : clearIonToken()
+    await flush()
+    web.reply(web.next(method), { hasToken })
+    await done
+    expect(localStorage.getItem(LEGACY)).toBeNull()
+
+    // The next launch.
+    vi.resetModules()
+    const { ionToken, loadIonToken } = await import('../ionToken')
+    const { get } = await import('svelte/store')
+    const loading = loadIonToken()
+    await Promise.resolve()
+    web.reply(web.next('cesiumIon.token.get'), { hasToken })
+    await loading
+    expect(web.sent('cesiumIon.token.set').filter((m) => (m.payload as { ifAbsent: boolean }).ifAbsent)).toEqual([])
+    expect(get(ionToken)).toEqual({ known: true, hasToken })
+  })
+
+  it('lets Save and Remove wait for a move still under way, so the move cannot land after them', async () => {
+    localStorage.setItem(LEGACY, TOKEN)
+    const { clearIonToken, loadIonToken } = await import('../ionToken')
+
+    const loading = loadIonToken()
+    await Promise.resolve()
+    const clearing = clearIonToken()
+    await flush()
+    expect(web.sent('cesiumIon.token.clear')).toEqual([])
+
+    web.reply(web.next('cesiumIon.token.set'), { hasToken: true })
+    await loading
+    await flush()
+    web.reply(web.next('cesiumIon.token.clear'), { hasToken: false })
+    await clearing
+    expect(localStorage.getItem(LEGACY)).toBeNull()
+  })
+
   it('drops an old token the host refuses and asks whether one is saved', async () => {
     localStorage.setItem(LEGACY, 'not a token')
     const { ionToken, loadIonToken } = await import('../ionToken')
@@ -136,7 +203,7 @@ describe('Cesium ion token kept by the host', () => {
 
     await type('settings-ion-token', `  ${TOKEN} `)
     await click(button('Save token'))
-    expect(web.sent('cesiumIon.token.set').map((m) => m.payload)).toEqual([{ token: TOKEN }])
+    expect(web.sent('cesiumIon.token.set').map((m) => m.payload)).toEqual([{ token: TOKEN, ifAbsent: false }])
     web.reply(web.next('cesiumIon.token.set'), { hasToken: true })
     await flush()
     expect(text()).toContain('A token is saved.')

@@ -62,7 +62,14 @@ public sealed class CesiumIonTokenSetHandler : IRpcHandler
         var store = new CesiumIonTokenStore();
         try
         {
-            store.Save(request.Token);
+            if (request.IfAbsent)
+            {
+                store.SaveIfAbsent(request.Token);
+            }
+            else
+            {
+                store.Save(request.Token);
+            }
         }
         catch (ArgumentException ex)
         {

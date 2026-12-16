@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading;
 using Newtonsoft.Json;
 using RevitGeoSuite.Core.Updates;
 
@@ -26,6 +27,8 @@ public interface ISecretProtector
 public sealed class CesiumIonTokenStore
 {
     public const int MaxTokenLength = 4096;
+
+    private static readonly TimeSpan LockTimeout = TimeSpan.FromSeconds(2);
 
     private readonly string _path;
     private readonly ISecretProtector _protector;
@@ -76,12 +79,83 @@ public sealed class CesiumIonTokenStore
         }
     }
 
+    /// <summary>Saves the token in place of any saved one.</summary>
     /// <exception cref="ArgumentException">The token is empty, too long or has spaces or control characters.</exception>
+    /// <exception cref="IOException">The file could not be written, or another Revit held it too long.</exception>
     public void Save(string token)
     {
-        string normalized = Normalize(token)
-            ?? throw new ArgumentException("A Cesium ion access token is one line of text with no spaces, at most " + MaxTokenLength + " characters.", nameof(token));
+        string normalized = Validate(token);
+        using (Lock())
+        {
+            Write(normalized);
+        }
+    }
 
+    /// <summary>
+    /// Saves the token only when none is saved, in one step that no other save can come between, so a token an
+    /// older build left in the page never replaces one the user saved since.
+    /// </summary>
+    /// <returns>True when this token was saved; false when a token was already saved and was kept.</returns>
+    /// <exception cref="ArgumentException">The token is empty, too long or has spaces or control characters.</exception>
+    /// <exception cref="IOException">The file could not be written, or another Revit held it too long.</exception>
+    public bool SaveIfAbsent(string token)
+    {
+        string normalized = Validate(token);
+        using (Lock())
+        {
+            if (Load() is not null)
+            {
+                return false;
+            }
+
+            Write(normalized);
+            return true;
+        }
+    }
+
+    public void Clear()
+    {
+        using (Lock())
+        {
+            foreach (string file in new[] { _path, _path + ".tmp" })
+            {
+                if (File.Exists(file))
+                {
+                    File.Delete(file);
+                }
+            }
+        }
+    }
+
+    private static string Validate(string token) =>
+        Normalize(token)
+        ?? throw new ArgumentException("A Cesium ion access token is one line of text with no spaces, at most " + MaxTokenLength + " characters.", nameof(token));
+
+    /// <summary>Every Revit on this account shares the file, so each change holds a lock file open with no sharing.</summary>
+    private FileStream Lock()
+    {
+        string? directory = Path.GetDirectoryName(_path);
+        if (!string.IsNullOrEmpty(directory))
+        {
+            Directory.CreateDirectory(directory);
+        }
+
+        DateTime giveUp = DateTime.UtcNow + LockTimeout;
+        while (true)
+        {
+            try
+            {
+                return new FileStream(_path + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (IOException) when (DateTime.UtcNow < giveUp)
+            {
+                Thread.Sleep(20);
+            }
+        }
+    }
+
+    private void Write(string normalized)
+    {
         byte[] plaintext = Encoding.UTF8.GetBytes(normalized);
         byte[] protectedToken;
         try
@@ -99,12 +173,6 @@ public sealed class CesiumIonTokenStore
             ProtectedToken = Convert.ToBase64String(protectedToken),
         };
 
-        string? directory = Path.GetDirectoryName(_path);
-        if (!string.IsNullOrEmpty(directory))
-        {
-            Directory.CreateDirectory(directory);
-        }
-
         string temporary = _path + ".tmp";
         File.WriteAllText(temporary, JsonConvert.SerializeObject(document, Formatting.Indented));
         if (File.Exists(_path))
@@ -114,17 +182,6 @@ public sealed class CesiumIonTokenStore
         else
         {
             File.Move(temporary, _path);
-        }
-    }
-
-    public void Clear()
-    {
-        foreach (string file in new[] { _path, _path + ".tmp" })
-        {
-            if (File.Exists(file))
-            {
-                File.Delete(file);
-            }
         }
     }
 
