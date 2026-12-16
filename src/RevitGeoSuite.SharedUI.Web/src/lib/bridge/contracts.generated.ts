@@ -8,6 +8,52 @@ export interface AvailableCrsResponse {
   groups: CrsOptionGroup[]
 }
 
+export interface BootstrapCreateInspectRequest {
+  contextBuildingsMaxCount?: number | null
+  contextBuildingsMaxRadiusMeters?: number | null
+  contextBuildingsMinAreaSqMeters?: number | null
+  dxfOutputDirectory?: string | null
+  explicitTemplatePath?: string | null
+  includeContextBuildings3D?: boolean | null
+  includeFloorGdbDxfs?: boolean | null
+  includeShellImport?: boolean | null
+  includeSiteMapDxf?: boolean | null
+  includeVerticalImport?: boolean | null
+  manifestPath: string
+  saveAsRvtPath?: string | null
+}
+
+export interface BootstrapCreateInspectResponse {
+  anchorRevision?: number | null
+  contextBuildings3D: BootstrapSyncContextBuildingsPlan
+  coordinateAction: string
+  defaultRvtFileName: string
+  dxfOutputDirectory: string
+  floorGdbDxfs: BootstrapSyncFloorGdbDxfPlan[]
+  levels: BootstrapSyncLevelPlanItem[]
+  modelId?: string | null
+  northReference?: string | null
+  orderedSteps: string[]
+  planId?: string | null
+  projectEpsg: number
+  saveAsRvtPath?: string | null
+  shellImportAction: string
+  siteMapDxf: BootstrapSyncSiteMapDxfPlan
+  stationId: string
+  stationName: string
+  stationNameJa?: string | null
+  stationUuid?: string | null
+  templateSeed: BootstrapTemplateSeedPreview
+  verticalDatumEpsg?: number | null
+  verticalImportAction: string
+  warnings: string[]
+}
+
+export interface BootstrapCreateRunRequest {
+  planId: string
+  saveAsRvtPath: string
+}
+
 export interface BootstrapSyncContextBuildingsPlan {
   action: string
   buildingCount: number
@@ -124,6 +170,18 @@ export interface BootstrapSyncStepSummary {
   status: string
   stepId: string
   title: string
+}
+
+export interface BootstrapTemplateSeedPreview {
+  description: string
+  fileName?: string | null
+  isFallbackGeneric: boolean
+  isProvisional: boolean
+  isStarterKit: boolean
+  kind: string
+  path?: string | null
+  resolutionError?: string | null
+  source: string
 }
 
 export interface CesiumExportRunRequest {
@@ -2307,6 +2365,8 @@ export interface WindowResizeRequest {
 }
 
 export interface RpcMethods {
+  'bootstrapSync.create.inspect': { request: BootstrapCreateInspectRequest; response: BootstrapCreateInspectResponse }
+  'bootstrapSync.create.run': { request: BootstrapCreateRunRequest; response: JobStarted }
   'bootstrapSync.inspect': { request: BootstrapSyncRequest; response: BootstrapSyncInspectResponse }
   'bootstrapSync.run': { request: BootstrapSyncRequest; response: BootstrapSyncRunResponse }
   'cesium.export.getState': { request: CesiumExportStateRequest; response: CesiumExportStateResponse }

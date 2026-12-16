@@ -75,6 +75,7 @@ export const MUTATING = [
   'newProject.generateStarterKit',
   'newProject.run',
   'bootstrapSync.run',
+  'bootstrapSync.create.run',
   'station.send.run',
   'gisDrift.apply',
   'gisDrift.keep',

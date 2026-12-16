@@ -6,7 +6,7 @@
   import { format } from '$lib/shell'
   import { GATES, type Gate } from '$lib/project/receive'
 
-  let { result, authorized }: { result: BootstrapSyncRunResponse; authorized: Gate[] } = $props()
+  let { result, authorized = [], title }: { result: BootstrapSyncRunResponse; authorized?: Gate[]; title?: string } = $props()
 
   const figures = $derived([
     { label: $t('Sync.Result.LevelsCreated', 'Levels created'), value: result.levelsCreated },
@@ -31,7 +31,7 @@
 </script>
 
 <div class="flex flex-col gap-3" data-testid="receive-result">
-  <Result title={$t('Sync.Result.Title', 'Received from Kanizu')}>
+  <Result title={title ?? $t('Sync.Result.Title', 'Received from Kanizu')}>
     <p>{format($t('Sync.Result.Where', '{0} was received into {1}.'), result.stationName || result.stationId, result.documentTitle)}</p>
     <p class="mt-1">{$t('Sync.Result.NotSent', 'Nothing was sent to Kanizu. Open the Send tab when the model is ready to go back.')}</p>
   </Result>
@@ -76,6 +76,10 @@
   {/if}
 
   <dl class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 text-small">
+    {#if result.savedRvtPath}
+      <dt class="text-muted-foreground">{$t('Sync.Bundle.Destination', 'Project file (.rvt)')}</dt>
+      <dd class="break-all font-mono">{result.savedRvtPath}</dd>
+    {/if}
     <dt class="text-muted-foreground">{$t('Sync.Review.Destination.Dxf', 'Reference DXF folder')}</dt>
     <dd class="truncate font-mono" title={result.dxfOutputDirectory}>{result.dxfOutputDirectory}</dd>
     {#if result.preservedDxfBackupDirectory}

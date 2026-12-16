@@ -22,6 +22,7 @@
   import ProjectRoute from './routes/project/ProjectRoute.svelte'
   import NewProjectRoute from './routes/project/NewProjectRoute.svelte'
   import SyncRoute from './routes/sync/SyncRoute.svelte'
+  import BundleSyncRoute from './routes/sync/BundleSyncRoute.svelte'
 
   // The route is driven entirely by the URL hash (e.g. index.html#/context). The shell window sets
   // the initial hash via WebShellOptions.InitialRoute; the rail changes it for in-place navigation.
@@ -98,6 +99,7 @@
       return FloorPlanExportRoute
     }
 
+    if (route === '/sync/bundle') return BundleSyncRoute
     if (route === '/sync' || route.startsWith('/sync/')) {
       return SyncRoute
     }

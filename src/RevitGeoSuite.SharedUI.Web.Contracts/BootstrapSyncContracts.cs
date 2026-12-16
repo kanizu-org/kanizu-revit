@@ -48,6 +48,44 @@ public sealed class BootstrapSyncRequest
     public int? ContextBuildingsMaxCount { get; set; }
 }
 
+[TsExport]
+public sealed class BootstrapCreateInspectRequest
+{
+    public string ManifestPath { get; set; } = string.Empty;
+    public string? ExplicitTemplatePath { get; set; }
+    public string? DxfOutputDirectory { get; set; }
+    public string? SaveAsRvtPath { get; set; }
+    public bool? IncludeSiteMapDxf { get; set; }
+    public bool? IncludeFloorGdbDxfs { get; set; }
+    public bool? IncludeContextBuildings3D { get; set; }
+    public bool? IncludeShellImport { get; set; }
+    public bool? IncludeVerticalImport { get; set; }
+    public double? ContextBuildingsMaxRadiusMeters { get; set; }
+    public double? ContextBuildingsMinAreaSqMeters { get; set; }
+    public int? ContextBuildingsMaxCount { get; set; }
+}
+
+[TsExport]
+public sealed class BootstrapCreateRunRequest
+{
+    public string PlanId { get; set; } = string.Empty;
+    public string SaveAsRvtPath { get; set; } = string.Empty;
+}
+
+[TsExport]
+public sealed class BootstrapTemplateSeedPreview
+{
+    public string? Path { get; set; }
+    public string? FileName { get; set; }
+    public string Kind { get; set; } = string.Empty;
+    public string Source { get; set; } = string.Empty;
+    public bool IsStarterKit { get; set; }
+    public bool IsFallbackGeneric { get; set; }
+    public bool IsProvisional { get; set; }
+    public string Description { get; set; } = string.Empty;
+    public string? ResolutionError { get; set; }
+}
+
 /// <summary>One planned station level summary in <see cref="BootstrapSyncInspectResponse"/>.</summary>
 [TsExport]
 public sealed class BootstrapSyncLevelPlanItem
@@ -120,7 +158,7 @@ public sealed class BootstrapSyncContextBuildingsPlan
 
 /// <summary>Response of the <c>bootstrapSync.inspect</c> request.</summary>
 [TsExport]
-public sealed class BootstrapSyncInspectResponse
+public sealed class BootstrapSyncInspectResponse : BootstrapPlanSummary
 {
     /// <summary>Opaque one-use id of the reviewed plan; pass it to <c>bootstrapSync.run</c>.</summary>
     public string PlanId { get; set; } = string.Empty;
@@ -129,6 +167,20 @@ public sealed class BootstrapSyncInspectResponse
 
     public long Revision { get; set; }
 
+    public string[] LegacyFilesForCleanup { get; set; } = Array.Empty<string>();
+}
+
+[TsExport]
+public sealed class BootstrapCreateInspectResponse : BootstrapPlanSummary
+{
+    public string? PlanId { get; set; }
+    public string DefaultRvtFileName { get; set; } = string.Empty;
+    public string? SaveAsRvtPath { get; set; }
+    public BootstrapTemplateSeedPreview TemplateSeed { get; set; } = new();
+}
+
+public abstract class BootstrapPlanSummary
+{
     public string StationId { get; set; } = string.Empty;
 
     public string? StationUuid { get; set; }
@@ -158,8 +210,6 @@ public sealed class BootstrapSyncInspectResponse
     public BootstrapSyncSiteMapDxfPlan SiteMapDxf { get; set; } = new();
 
     public BootstrapSyncFloorGdbDxfPlan[] FloorGdbDxfs { get; set; } = Array.Empty<BootstrapSyncFloorGdbDxfPlan>();
-
-    public string[] LegacyFilesForCleanup { get; set; } = Array.Empty<string>();
 
     public BootstrapSyncContextBuildingsPlan ContextBuildings3D { get; set; } = new();
 

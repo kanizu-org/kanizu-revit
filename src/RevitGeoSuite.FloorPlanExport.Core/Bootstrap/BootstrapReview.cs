@@ -127,6 +127,8 @@ public static class BootstrapInputFingerprint
     public const string RoleSource = "source";
     public const string RoleSidecar = "sidecar";
     public const string RoleOutput = "output";
+    // Hash-checked, but never held open while Revit reads the native template.
+    public const string RoleTemplate = "template";
     public const string RoleLegacy = "legacy";
 
     /// <summary>The names matching a pattern in a folder, for sidecars the migrator finds by scanning.</summary>
@@ -206,7 +208,7 @@ public static class BootstrapInputFingerprint
         return null;
     }
 
-    private static BootstrapInputStamp Stamp(string role, string path)
+    public static BootstrapInputStamp Stamp(string role, string path)
     {
         if (role == RoleListing)
         {

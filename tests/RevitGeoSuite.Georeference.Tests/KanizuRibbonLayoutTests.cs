@@ -62,7 +62,7 @@ public sealed class KanizuRibbonLayoutTests : IDisposable
             .ToDictionary(job => OneLine(job.Primary.Label.English), job => job.Stack.Select(button => button.Label.English).ToArray());
 
         Assert.Equal(new[] { "New project", "Coordinates" }, stacks["Project"]);
-        Assert.Equal(new[] { "Native Sync from Kanizu", "Contractor handover check" }, stacks["Kanizu Sync"]);
+        Assert.Equal(new[] { "Sync from Kanizu", "Contractor handover check" }, stacks["Kanizu Sync"]);
         Assert.Empty(stacks["PLATEAU Context"]);
         Assert.Equal(new[] { "Settings", "Updates", "Help" }, stacks["Export"]);
         Assert.Empty(stacks["Check"]);
@@ -163,6 +163,7 @@ public sealed class KanizuRibbonLayoutTests : IDisposable
         Assert.EndsWith(".ShellZeroDocumentCommandAvailability", Button("KanizuProject").Availability!.TypeName);
         Assert.EndsWith(".ShellZeroDocumentCommandAvailability", Button("KanizuSettings").Availability!.TypeName);
 
+        Assert.Equal("/sync/bundle", Built(Button("SyncFromKanizuBootstrap").Command)!.GetField("Route")!.GetRawConstantValue());
         var project = Button("NewKanizuProject");
         Assert.Equal("/project/new", Built(project.Command)!.GetField("Route")!.GetRawConstantValue());
         Assert.Equal(RibbonClass.FloorPlanExportAssembly, project.Availability!.AssemblyName);

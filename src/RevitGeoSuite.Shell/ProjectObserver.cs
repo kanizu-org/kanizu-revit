@@ -35,6 +35,7 @@ internal sealed class ProjectObserver
     public static ProjectObserver Instance { get; } = new();
 
     public ProjectReviewLedger Ledger { get; private set; } = new();
+    public BootstrapCreatePlanLedger CreateLedger { get; } = new();
 
     public void Attach()
     {
@@ -51,7 +52,7 @@ internal sealed class ProjectObserver
     public void Detach()
     {
         attached = false;
-        Ledger.ExpirePlans();
+        NoteWindowClosed();
         lock (gate)
         {
             outcomes.Clear();
@@ -114,7 +115,11 @@ internal sealed class ProjectObserver
         }
     }
 
-    public void NoteWindowClosed() => Ledger.ExpirePlans();
+    public void NoteWindowClosed()
+    {
+        Ledger.ExpirePlans();
+        CreateLedger.ExpirePlans();
+    }
 
     /// <summary>On the existing idle path: one <c>project.changed</c> per change of document or revision.</summary>
     public void OnIdle(Document? active)

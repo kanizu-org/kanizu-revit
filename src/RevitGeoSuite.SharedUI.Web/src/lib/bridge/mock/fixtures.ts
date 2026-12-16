@@ -2,6 +2,7 @@
 // (Tokyo Station concourse, JGD2011 / Japan Plane Rectangular CS IX) so every route renders
 // with data. Values are illustrative, not taken from a real model.
 import type {
+  BootstrapCreateInspectRequest,
   CesiumExportStateResponse,
   ExporterInitialStateResponse,
   ExporterSettingsPayload,
@@ -776,6 +777,13 @@ export function responses(scenario: MockScenario): Record<string, unknown | ((pa
       defaultLevels: ['B1F', '1F', '2F'].map((name, i) => ({ name, shortName: name, ordinal: i - 1, elevationMeters: (i - 1) * 4.5 }))
     },
     'newProject.validate': { isValid: true, projectKey: 'demo', suggestedRvtFileName: 'demo.rvt', plannedViewCount: 9, plannedWorksetCount: 0, errors: [], warnings: [], staleIdentity },
+    'bootstrapSync.create.inspect': ({ saveAsRvtPath, explicitTemplatePath, dxfOutputDirectory }: BootstrapCreateInspectRequest) => ({
+      planId: saveAsRvtPath ? 'demo-review' : null, stationId: 'demo', stationName: 'Demo Station', defaultRvtFileName: 'demo.rvt',
+      saveAsRvtPath, dxfOutputDirectory: dxfOutputDirectory || 'C:/Demo/dxf-ref', projectEpsg: 6677, coordinateAction: 'ApplySharedCoordinates',
+      templateSeed: { path: explicitTemplatePath || 'C:/Demo/Station.rte', isProvisional: true, description: 'Revit will verify the Starter Kit contents on open.' },
+      orderedSteps: [], levels: [{ name: '1F', action: 'CreateLevel' }], siteMapDxf: { action: 'CreateNewLink' }, floorGdbDxfs: [],
+      contextBuildings3D: { action: 'SkipEmpty', buildingCount: 0 }, shellImportAction: 'ExecuteImport', verticalImportAction: 'SkipMissingFile', warnings: []
+    }),
     'dialog.saveFile': { path: 'C:/Demo/demo.rvt' },
     'handover.check.getLatest': { report: null },
     'handover.check.openReceipt': { opened: true },
@@ -844,6 +852,7 @@ export function responses(scenario: MockScenario): Record<string, unknown | ((pa
     'citygml.export.prepare': { crs: 'JGD2011 / Japan Plane Rectangular CS IX (EPSG:6677)', featureCount: 1_206, warnings: [] },
     'dialog.openFolder': { path: 'C:\\Data\\PLATEAU\\13100_tokyo23-ku_2023' },
     'dialog.openFile': (payload: { filter?: string; title?: string }) =>
+      payload?.filter === 'bootstrap' ? { path: 'C:/Demo/bundle/kanizu-bootstrap.json' } :
       payload?.filter === 'rte' ? { path: 'C:/Demo/Station.rte', paths: ['C:/Demo/Station.rte'] } : payload?.filter === 'json'
         ? payload?.title?.toLowerCase().includes('shell')
           ? { path: 'C:\\Data\\Kanizu\\station_shell.json', paths: ['C:\\Data\\Kanizu\\station_shell.json'] }
@@ -1039,6 +1048,12 @@ export function responses(scenario: MockScenario): Record<string, unknown | ((pa
 /** Long-running jobs: the method replies `{ jobId }`, then progress and the result arrive as events. */
 export const jobResults: Record<string, unknown> = {
   'newProject.generateStarterKit': { templatePath: 'C:/Demo/New.rte', templateFileName: 'New.rte', outputDirectory: 'C:/Demo', familyCount: 12 },
+  'bootstrapSync.create.run': {
+    succeeded: true, stationId: 'demo', stationName: 'Demo Station', documentTitle: 'Demo', savedRvtPath: 'C:/Demo/demo.rvt',
+    dxfOutputDirectory: 'C:/Demo/dxf-ref', projectEpsg: 6677, levelsCreated: 1, levelsReused: 0, floorPlanViewsCreated: 1,
+    dxfLinksCreated: 1, dxfLinksReloaded: 0, contextBuildingsExtruded: 0, contextBuildingsReplaced: false, shellElementsCreated: 3,
+    shellElementsUpdated: 0, verticalElementsCreated: 0, verticalElementsUpdated: 0, legacyFilesForCleanup: [], steps: [], warnings: []
+  },
   'newProject.run': {
     documentTitle: 'Demo', createdFromTemplate: true, savedRvtPath: 'C:/Demo/demo.rvt', openedInRevit: true,
     modelId: 'demo', modelRole: 'authoring', kitVersion: '1.0.0', gisStandardVersion: 3, postInitReady: true,

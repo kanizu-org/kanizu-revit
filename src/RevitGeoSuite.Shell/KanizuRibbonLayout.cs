@@ -154,8 +154,8 @@ internal static class KanizuRibbonLayout
         "Kanizu 同期を開き、Kanizu から届く内容と Kanizu へ送る内容を確認します。開くだけでは何も送信・書き込みしません。");
 
     public static readonly RibbonText SyncNeedsProject = new(
-        "Open a project model to use Kanizu Sync. To create one from a Kanizu bundle, use Native Sync from Kanizu.",
-        "Kanizu 同期を使うには、プロジェクトモデルを開いてください。Kanizu のバンドルから作成するには「Kanizu から同期（ネイティブ）」を使います。");
+        "Open a project model to use Kanizu Sync. To create one from a Kanizu bundle, use Sync from Kanizu.",
+        "Kanizu 同期を使うには、プロジェクトモデルを開いてください。Kanizu のバンドルから作成するには「Kanizu から同期」を使います。");
 
     public static IReadOnlyList<RibbonPanelSpec> Panels { get; } = new[]
     {
@@ -231,10 +231,10 @@ internal static class KanizuRibbonLayout
                     RibbonClass.Shell(nameof(SyncFromKanizuBootstrapCommand)),
                     ProjectsAndHome,
                     RibbonIconKind.WebBootstrapSync,
-                    new RibbonText("Native Sync from Kanizu", "Kanizu から同期（ネイティブ）"),
+                    new RibbonText("Sync from Kanizu", "Kanizu から同期"),
                     new RibbonText(
-                        "Create or re-sync a full station project from a Kanizu kanizu-bootstrap.json bundle (coordinates, levels, Site Map DXF, per-floor 2D GDB DXFs, 3D context buildings, and native 3D elements). Native: works without WebView2.",
-                        "Kanizu の kanizu-bootstrap.json バンドルから駅プロジェクト一式（座標、レベル、サイトマップ DXF、各階の 2D GDB DXF、3D 周辺建物、ネイティブ 3D 要素）を作成または再同期します。ネイティブ画面のため WebView2 がなくても使えます。"),
+                        "Open Sync from Kanizu bundle in the shared window to create or re-sync a station project. Opening changes nothing. Works natively without WebView2.",
+                        "共有ウィンドウで「Kanizu バンドルから同期」を開き、駅プロジェクトを作成または再同期します。開くだけでは何も変更されません。WebView2 がなくてもネイティブ画面で使えます。"),
                     null),
                 new RibbonButtonSpec(
                     "ContractorHandoverCheck",
