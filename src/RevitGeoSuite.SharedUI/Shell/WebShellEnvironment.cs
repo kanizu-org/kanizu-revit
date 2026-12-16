@@ -1,9 +1,11 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Web.WebView2.Core;
 
@@ -55,47 +57,66 @@ public static class WebShellEnvironment
     /// <summary>
     /// Returns the folder holding this build's web assets, extracting them first when needed. A version
     /// folder is written once, under a staging name, and renamed into place complete; after that nothing
-    /// changes it, so another Revit process may serve it at the same time.
+    /// changes it, so another Revit process may serve it at the same time. This process keeps a lease on
+    /// the folder until it exits, so no other process prunes it while a shell may still load from it.
     /// </summary>
     public static string EnsureWebAssets(string? baseFolder = null)
     {
-        var assembly = typeof(WebShellEnvironment).Assembly;
-        return EnsureWebAssets(GetWebAssetFolder(baseFolder), AssetVersion.Value, () => ExtractWebAssets(assembly), DateTime.UtcNow);
+        WebAssetLease lease = LeaseEmbeddedWebAssets(baseFolder);
+        if (!ReferenceEquals(HeldLeases.GetOrAdd(lease.Folder, lease), lease))
+        {
+            lease.Dispose();
+        }
+
+        return lease.Folder;
     }
 
-    internal static string EnsureWebAssets(string assetRoot, string version, Func<IEnumerable<WebAsset>> assets, DateTime nowUtc)
+    internal static WebAssetLease LeaseEmbeddedWebAssets(string? baseFolder)
+    {
+        var assembly = typeof(WebShellEnvironment).Assembly;
+        return LeaseWebAssets(GetWebAssetFolder(baseFolder), AssetVersion.Value, () => ExtractWebAssets(assembly), DateTime.UtcNow);
+    }
+
+    /// <summary>
+    /// Leases <paramref name="version"/>'s folder, publishing it first when it is missing or incomplete,
+    /// then prunes other versions. Every step runs under the asset root's lock, so a process never sees
+    /// another's half-published folder, and a lease and the prune that checks for it never interleave.
+    /// </summary>
+    internal static WebAssetLease LeaseWebAssets(string assetRoot, string version, Func<IEnumerable<WebAsset>> assets, DateTime nowUtc)
     {
         Directory.CreateDirectory(assetRoot);
         string versionFolder = Path.Combine(assetRoot, version);
 
-        if (!IsComplete(versionFolder))
+        using FileStream rootLock = AcquireRootLock(assetRoot);
+        var lease = new WebAssetLease(versionFolder, File.Open(LeasePath(assetRoot, version), FileMode.OpenOrCreate, FileAccess.Read, FileShare.Read));
+        try
         {
-            if (Directory.Exists(versionFolder))
+            if (!IsComplete(versionFolder))
             {
                 // Only a rename creates a version folder, and it carries its marker; one without is debris.
-                Directory.Delete(versionFolder, recursive: true);
+                TryDeleteFolder(versionFolder);
+                string staging = Path.Combine(assetRoot, StagingPrefix + Guid.NewGuid().ToString("N"));
+                try
+                {
+                    WriteAssets(staging, assets());
+                    Directory.Move(staging, versionFolder);
+                }
+                finally
+                {
+                    TryDeleteFolder(staging);
+                }
             }
 
-            string staging = Path.Combine(assetRoot, StagingPrefix + Guid.NewGuid().ToString("N"));
-            try
-            {
-                WriteAssets(staging, assets());
-                Directory.Move(staging, versionFolder);
-            }
-            catch (IOException) when (IsComplete(versionFolder))
-            {
-                // Another Revit process extracted the same build first.
-            }
-            finally
-            {
-                TryDeleteFolder(staging);
-            }
+            // The marker's write time records when this build last opened the shell, for pruning.
+            TrySetLastUsed(Path.Combine(versionFolder, CompleteMarker), nowUtc);
+            PruneUnused(assetRoot, nowUtc);
+            return lease;
         }
-
-        // The marker's write time records when this build last opened the shell, for pruning.
-        TrySetLastUsed(Path.Combine(versionFolder, CompleteMarker), nowUtc);
-        PruneUnused(assetRoot, version, nowUtc);
-        return versionFolder;
+        catch
+        {
+            lease.Dispose();
+            throw;
+        }
     }
 
     internal sealed class WebAsset
@@ -111,15 +132,60 @@ public static class WebShellEnvironment
         public Func<Stream> Open { get; }
     }
 
+    /// <summary>
+    /// A shared, read-only handle on a version's lease file. Pruning needs the file exclusively, so it
+    /// skips the version while any process holds a lease, however old the version's marker is.
+    /// </summary>
+    internal sealed class WebAssetLease : IDisposable
+    {
+        private readonly FileStream handle;
+
+        public WebAssetLease(string folder, FileStream handle)
+        {
+            Folder = folder;
+            this.handle = handle;
+        }
+
+        public string Folder { get; }
+
+        public void Dispose() => handle.Dispose();
+    }
+
     private const string CompleteMarker = ".complete";
     private const string StagingPrefix = ".staging-";
+    private const string RootLockName = ".lock";
+    private const string LeaseExtension = ".lease";
     private static readonly TimeSpan UnusedVersionLifetime = TimeSpan.FromDays(30);
-    private static readonly TimeSpan AbandonedStagingLifetime = TimeSpan.FromDays(1);
+    private static readonly TimeSpan RootLockTimeout = TimeSpan.FromMinutes(1);
+    private static readonly ConcurrentDictionary<string, WebAssetLease> HeldLeases = new ConcurrentDictionary<string, WebAssetLease>(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>File.Exists never throws, so a transient read error cannot make a live folder look like debris.</summary>
     private static bool IsComplete(string versionFolder) =>
         File.Exists(Path.Combine(versionFolder, CompleteMarker)) &&
         File.Exists(Path.Combine(versionFolder, "index.html"));
+
+    private static string LeasePath(string assetRoot, string version) => Path.Combine(assetRoot, version + LeaseExtension);
+
+    /// <summary>
+    /// Opens the asset root's lock file exclusively, waiting while another process holds it. The operating
+    /// system closes the handle when its process exits, so a crashed holder cannot leave the lock taken.
+    /// </summary>
+    private static FileStream AcquireRootLock(string assetRoot)
+    {
+        string path = Path.Combine(assetRoot, RootLockName);
+        DateTime deadline = DateTime.UtcNow + RootLockTimeout;
+        while (true)
+        {
+            try
+            {
+                return File.Open(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (IOException) when (DateTime.UtcNow < deadline)
+            {
+                Thread.Sleep(50);
+            }
+        }
+    }
 
     private static void WriteAssets(string folder, IEnumerable<WebAsset> assets)
     {
@@ -137,36 +203,52 @@ public static class WebShellEnvironment
     }
 
     /// <summary>
-    /// Removes version folders no build has opened for <see cref="UnusedVersionLifetime"/> and staging folders
-    /// a crashed extraction left behind. A folder another running Revit uses was touched when its shell opened.
+    /// Runs under the root lock. Removes staging folders, which only a crashed extraction leaves behind, and
+    /// version folders no process leases and no build has opened for <see cref="UnusedVersionLifetime"/>.
     /// </summary>
-    private static void PruneUnused(string assetRoot, string currentVersion, DateTime nowUtc)
+    private static void PruneUnused(string assetRoot, DateTime nowUtc)
     {
         try
         {
             foreach (string folder in Directory.EnumerateDirectories(assetRoot))
             {
                 string name = Path.GetFileName(folder);
-                if (string.Equals(name, currentVersion, StringComparison.Ordinal))
-                {
-                    continue;
-                }
-
                 if (name.StartsWith(StagingPrefix, StringComparison.Ordinal))
                 {
-                    if (nowUtc - Directory.GetLastWriteTimeUtc(folder) > AbandonedStagingLifetime)
-                    {
-                        TryDeleteFolder(folder);
-                    }
-
+                    TryDeleteFolder(folder);
                     continue;
                 }
 
                 string marker = Path.Combine(folder, CompleteMarker);
-                if (File.Exists(marker) && nowUtc - File.GetLastWriteTimeUtc(marker) > UnusedVersionLifetime)
+                if (!File.Exists(marker))
                 {
+                    continue;
+                }
+
+                string leasePath = LeasePath(assetRoot, name);
+                FileStream exclusive;
+                try
+                {
+                    exclusive = File.Open(leasePath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+                }
+                catch (IOException)
+                {
+                    // A running process holds a lease on this version.
+                    continue;
+                }
+
+                using (exclusive)
+                {
+                    if (nowUtc - File.GetLastWriteTimeUtc(marker) <= UnusedVersionLifetime)
+                    {
+                        continue;
+                    }
+
                     TryDeleteFolder(folder);
                 }
+
+                // Leases are only taken under the root lock this prune holds, so none can race this delete.
+                TryDeleteFile(leasePath);
             }
         }
         catch (IOException)
@@ -199,6 +281,20 @@ public static class WebShellEnvironment
             {
                 Directory.Delete(folder, recursive: true);
             }
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
+    }
+
+    private static void TryDeleteFile(string path)
+    {
+        try
+        {
+            File.Delete(path);
         }
         catch (IOException)
         {

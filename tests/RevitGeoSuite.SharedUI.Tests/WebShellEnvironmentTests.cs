@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 using RevitGeoSuite.SharedUI.Shell;
 using Xunit;
 
@@ -46,7 +48,7 @@ public sealed class WebShellEnvironmentTests : IDisposable
         string legacyIndex = Path.Combine(legacyFolder, "index.html");
         File.WriteAllText(legacyIndex, "served by an older build");
 
-        string result = WebShellEnvironment.EnsureWebAssets(baseFolder);
+        string result = EnsureEmbedded();
 
         Assert.Equal(AssetRoot, Path.GetDirectoryName(result));
         string version = Path.GetFileName(result);
@@ -55,7 +57,7 @@ public sealed class WebShellEnvironmentTests : IDisposable
         Assert.True(File.Exists(Path.Combine(result, "index.html")));
         Assert.True(Directory.EnumerateFiles(Path.Combine(result, "assets")).Any());
         Assert.Equal("served by an older build", File.ReadAllText(legacyIndex));
-        Assert.Equal(result, WebShellEnvironment.EnsureWebAssets(baseFolder));
+        Assert.Equal(result, EnsureEmbedded());
     }
 
     [Fact]
@@ -76,11 +78,7 @@ public sealed class WebShellEnvironmentTests : IDisposable
     {
         string first = Ensure("aaaa", Assets(("index.html", "first")));
 
-        string second = WebShellEnvironment.EnsureWebAssets(
-            AssetRoot,
-            "aaaa",
-            () => throw new InvalidOperationException("A complete version folder must not be extracted again."),
-            Now);
+        string second = Ensure("aaaa", () => throw new InvalidOperationException("A complete version folder must not be extracted again."));
 
         Assert.Equal(first, second);
         Assert.Equal("first", File.ReadAllText(Path.Combine(second, "index.html")));
@@ -101,47 +99,78 @@ public sealed class WebShellEnvironmentTests : IDisposable
     }
 
     [Fact]
-    public void EnsureWebAssets_UsesTheFolderAnotherProcessFinishedFirst()
+    public async Task EnsureWebAssets_WaitsForAnotherProcessPublishingTheSameBuildAndKeepsItsBundle()
     {
-        string target = Path.Combine(AssetRoot, "aaaa");
-
-        IEnumerable<WebShellEnvironment.WebAsset> RacedAssets()
+        using var publishing = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        IEnumerable<WebShellEnvironment.WebAsset> SlowAssets()
         {
-            // Another Revit process completes the same build while this one is still writing its copy.
-            string winner = Path.Combine(AssetRoot, "winner-staging");
-            Directory.CreateDirectory(winner);
-            File.WriteAllText(Path.Combine(winner, "index.html"), "winner");
-            File.WriteAllText(Path.Combine(winner, ".complete"), string.Empty);
-            Directory.Move(winner, target);
-            return Assets(("index.html", "loser"))();
+            publishing.Set();
+            release.Wait(TimeSpan.FromSeconds(30));
+            return Assets(("index.html", "first"), ("assets/app.js", "first"))();
         }
 
-        string result = WebShellEnvironment.EnsureWebAssets(AssetRoot, "aaaa", RacedAssets, Now);
+        Task<string> first = Task.Run(() => Ensure("aaaa", SlowAssets));
+        Assert.True(publishing.Wait(TimeSpan.FromSeconds(30)));
+        bool secondExtracted = false;
+        Task<string> second = Task.Run(() => Ensure("aaaa", () =>
+        {
+            secondExtracted = true;
+            return Assets(("index.html", "second"))();
+        }));
 
-        Assert.Equal(target, result);
-        Assert.Equal("winner", File.ReadAllText(Path.Combine(result, "index.html")));
-        Assert.DoesNotContain(Directory.EnumerateDirectories(AssetRoot), path => Path.GetFileName(path).StartsWith(".staging-", StringComparison.Ordinal));
+        // The second process must wait while the first publishes.
+        Assert.NotSame(second, await Task.WhenAny(second, Task.Delay(TimeSpan.FromMilliseconds(300))));
+        release.Set();
+
+        string firstFolder = await first;
+        Assert.Equal(firstFolder, await second);
+        Assert.False(secondExtracted);
+        Assert.Equal("first", File.ReadAllText(Path.Combine(firstFolder, "index.html")));
+        Assert.Equal("first", File.ReadAllText(Path.Combine(firstFolder, "assets", "app.js")));
     }
 
     [Fact]
-    public void EnsureWebAssets_PrunesOnlyLongUnusedVersionsAndAbandonedStaging()
+    public void EnsureWebAssets_RemovesDebrisLeftByACrashedExtraction()
+    {
+        string staging = Path.Combine(AssetRoot, ".staging-crashed");
+        Directory.CreateDirectory(staging);
+        File.WriteAllText(Path.Combine(staging, "index.html"), "half written");
+
+        string result = Ensure("aaaa", Assets(("index.html", "whole")));
+
+        Assert.False(Directory.Exists(staging));
+        Assert.Equal("whole", File.ReadAllText(Path.Combine(result, "index.html")));
+    }
+
+    [Fact]
+    public void EnsureWebAssets_PrunesOnlyLongUnusedVersions()
     {
         string unused = Ensure("old0", Assets(("index.html", "old")), Now.AddDays(-31));
         string recent = Ensure("rcnt", Assets(("index.html", "recent")), Now.AddDays(-29));
-        string abandoned = Path.Combine(AssetRoot, ".staging-abandoned");
-        Directory.CreateDirectory(abandoned);
-        Directory.SetLastWriteTimeUtc(abandoned, Now.AddDays(-2));
-        string extracting = Path.Combine(AssetRoot, ".staging-in-progress");
-        Directory.CreateDirectory(extracting);
-        Directory.SetLastWriteTimeUtc(extracting, Now.AddHours(-1));
 
         string current = Ensure("cur0", Assets(("index.html", "current")));
 
         Assert.False(Directory.Exists(unused));
-        Assert.False(Directory.Exists(abandoned));
+        Assert.False(File.Exists(Path.Combine(AssetRoot, "old0.lease")));
         Assert.True(Directory.Exists(recent));
-        Assert.True(Directory.Exists(extracting));
         Assert.True(File.Exists(Path.Combine(current, "index.html")));
+    }
+
+    [Fact]
+    public void EnsureWebAssets_NeverPrunesAVersionAnotherProcessStillLeases()
+    {
+        using (WebShellEnvironment.WebAssetLease open = WebShellEnvironment.LeaseWebAssets(AssetRoot, "old0", Assets(("index.html", "old")), Now.AddDays(-60)))
+        {
+            Ensure("cur0", Assets(("index.html", "current")));
+
+            Assert.Equal("old", File.ReadAllText(Path.Combine(open.Folder, "index.html")));
+            Assert.True(File.Exists(Path.Combine(open.Folder, ".complete")));
+        }
+
+        Ensure("cur0", Assets(("index.html", "current")));
+
+        Assert.False(Directory.Exists(Path.Combine(AssetRoot, "old0")));
     }
 
     [Fact]
@@ -155,8 +184,18 @@ public sealed class WebShellEnvironmentTests : IDisposable
         Assert.True(Directory.Exists(folder));
     }
 
-    private string Ensure(string version, Func<IEnumerable<WebShellEnvironment.WebAsset>> assets, DateTime? nowUtc = null) =>
-        WebShellEnvironment.EnsureWebAssets(AssetRoot, version, assets, nowUtc ?? Now);
+    private string EnsureEmbedded()
+    {
+        using WebShellEnvironment.WebAssetLease lease = WebShellEnvironment.LeaseEmbeddedWebAssets(baseFolder);
+        return lease.Folder;
+    }
+
+    /// <summary>Publishes and leases a version the way a shell opening and later closing does.</summary>
+    private string Ensure(string version, Func<IEnumerable<WebShellEnvironment.WebAsset>> assets, DateTime? nowUtc = null)
+    {
+        using WebShellEnvironment.WebAssetLease lease = WebShellEnvironment.LeaseWebAssets(AssetRoot, version, assets, nowUtc ?? Now);
+        return lease.Folder;
+    }
 
     private static Func<IEnumerable<WebShellEnvironment.WebAsset>> Assets(params (string Path, string Content)[] files) =>
         () => files.Select(file => new WebShellEnvironment.WebAsset(
