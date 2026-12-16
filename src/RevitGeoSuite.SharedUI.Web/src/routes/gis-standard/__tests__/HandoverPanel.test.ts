@@ -322,6 +322,52 @@ describe('Check › Handover: the Contractor Handover Check as a host job', () =
     expect(target.textContent).toContain('the receipt describes an earlier model')
   })
 
+  it.each([
+    ['completes', true, (_: RpcEnvelope) => emit('job.completed', { jobId: 'job-6', result: report({ current: true, verdict: 'fail' }) })],
+    ['fails', true, (_: RpcEnvelope) => emit('job.failed', { jobId: 'job-6', error: 'The 3D export crashed.', cancelled: false })],
+    ['is cancelled', true, (_: RpcEnvelope) => emit('job.failed', { jobId: 'job-6', error: 'Cancelled', cancelled: true })],
+    ['is refused at start', false, (run: RpcEnvelope) => replyError(run, 'HANDOVER_CHECK_BUSY', 'busy')]
+  ])(
+    'reads the model on screen again when a check of another model %s, so a save of it made meanwhile marks its receipt stale',
+    async (_, accepted, end) => {
+      const { target, flush, projectSnapshot } = await open('doc-a', 7)
+      reply(sent('handover.check.getLatest')[0], { report: null })
+      await flush()
+      button(target, /Run handover check/)!.click()
+      await flush()
+      const run = sent('handover.check.run')[0]
+      if (accepted) {
+        reply(run, { jobId: 'job-6' })
+        await flush()
+      }
+
+      // Model B becomes active while A's check runs, and shows its own passing receipt.
+      projectSnapshot.set({ state: 'active', documentId: 'doc-b', revision: 9 })
+      await flush()
+      const passingB = report({ documentId: 'doc-b', current: true, verdict: 'pass', scorePercent: 100 })
+      reply(sent('handover.check.getLatest')[1], { report: passingB })
+      await flush()
+      expect(target.textContent).toContain('Pass · score 100%')
+      expect(target.textContent).not.toContain('earlier model')
+
+      // B is saved, and A's check ends before the read that save started answers.
+      emit('project.statusChanged', { documentId: 'doc-b' })
+      await flush()
+      expect(sent('handover.check.getLatest')).toHaveLength(3)
+      end(run)
+      await flush()
+      const reads = sent('handover.check.getLatest')
+      expect(reads).toHaveLength(4)
+
+      const staleB = { ...passingB, current: false }
+      reply(reads[2], { report: staleB })
+      reply(reads[3], { report: staleB })
+      await flush()
+      expect(target.textContent).toContain('Pass · score 100%')
+      expect(target.textContent).toContain('the receipt describes an earlier model')
+    }
+  )
+
   it('reads the check again after a plain save, which leaves the revision as it was', async () => {
     const { target, flush } = await open('doc-a', 7)
     reply(sent('handover.check.getLatest')[0], { report: report({ current: true }) })

@@ -3,7 +3,7 @@ import { BridgeError, request } from '$lib/bridge/rpc'
 import { JobCancelledError, startJob, type JobProgress } from '$lib/bridge/jobs'
 import type { HandoverCheckReport, HandoverCheckRule } from '$lib/bridge/contracts.generated'
 import type { Tone } from '$lib/kit'
-import { hasProject, refreshProjectSnapshot, type ProjectSnapshot } from '$lib/project/snapshot'
+import { hasProject, projectSnapshot, refreshProjectSnapshot, type ProjectSnapshot } from '$lib/project/snapshot'
 
 // The Contractor Handover Check on Check: one host job at a time, bound to the document and revision the
 // page showed when it started. The state lives here, not in the page, so a check keeps running and keeps
@@ -77,8 +77,9 @@ export async function runHandoverCheck(snapshot: ProjectSnapshot): Promise<void>
     if (stale) void refreshProjectSnapshot()
   }
   // However the check ended, edits and saves while it ran were not read, and a result says only what Revit saw as
-  // it ended: read the last check again now, which also overtakes any read that started during the run.
-  void readLatestHandover(documentId)
+  // it ended: read the last check of the model now on screen, which may no longer be the one checked, and so
+  // overtake every read that started during the run. Without a model there is nothing to read.
+  void readLatestHandover(get(projectSnapshot).documentId ?? null)
 }
 
 /** Asks Revit to stop the running check. A check already inside Revit finishes, and its result is then discarded. */
