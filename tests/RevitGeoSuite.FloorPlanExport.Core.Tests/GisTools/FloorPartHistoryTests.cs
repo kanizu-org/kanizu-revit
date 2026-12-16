@@ -53,7 +53,11 @@ public sealed class FloorPartHistoryTests : IDisposable
         FloorPartHistory.FromFeatures(Epsg, pieces.Select(piece => ((string?)Level, (string?)Key(piece.Part), (NtsGeometry?)Outline(piece.Piece))));
 
     private static IReadOnlyList<int> Number(FloorPartHistory history, params Polygon2D[] pieces) =>
-        history.Number(Level, Model, Floor, pieces);
+        history.StartExport().Number(Level, Model, Floor, pieces);
+
+    /// <summary>The part numbers of a merged layer's keys, in layer order.</summary>
+    private static IEnumerable<int> Parts(ExportLayer layer) => layer.Features.Select(feature =>
+        RevitKey.TryParse(feature.Attributes[RevitKey.AttributeName] as string, out _, out _, out int part) ? part : -1);
 
     [Fact]
     public void Without_a_previous_export_pieces_are_numbered_south_to_north_then_west_to_east()
@@ -126,8 +130,11 @@ public sealed class FloorPartHistoryTests : IDisposable
         FloorPartHistory history = History((0, south), (1, north));
 
         Polygon2D added = Square(30, 0);
-        IReadOnlyList<int> first = Number(history, south, added);
-        IReadOnlyList<int> second = Number(history, north);
+        FloorPartNumbering numbering = history.StartExport();
+        numbering.BeginView();
+        IReadOnlyList<int> first = numbering.Number(Level, Model, Floor, new[] { south, added });
+        numbering.BeginView();
+        IReadOnlyList<int> second = numbering.Number(Level, Model, Floor, new[] { north });
 
         Assert.Equal(new[] { 0, 2 }, first);
         Assert.Equal(new[] { 1 }, second);
@@ -144,6 +151,50 @@ public sealed class FloorPartHistoryTests : IDisposable
         Assert.Equal(
             new[] { Key(0), Key(2), Key(1) },
             merged.Features.Select(feature => feature.Attributes[RevitKey.AttributeName] as string));
+    }
+
+    [Fact]
+    public void Overlapping_views_keep_their_own_copies_after_a_piece_is_removed()
+    {
+        // Two overlapping views both showed the floor's three pieces, so the previous export kept
+        // the first view's copies as 0, 1, 2 and the second view's as 3, 4, 5.
+        Polygon2D south = Square(0, 0);
+        Polygon2D middle = Square(0, 40);
+        Polygon2D north = Square(0, 80);
+        FloorPartHistory history = History((0, south), (1, middle), (2, north), (3, south), (4, middle), (5, north));
+
+        // The southern piece is removed. A view asks for a floor's pieces more than once.
+        FloorPartNumbering numbering = history.StartExport();
+        numbering.BeginView();
+        IReadOnlyList<int> first = numbering.Number(Level, Model, Floor, new[] { middle, north });
+        Assert.Equal(first, numbering.Number(Level, Model, Floor, new[] { middle, north }));
+        numbering.BeginView();
+        IReadOnlyList<int> second = numbering.Number(Level, Model, Floor, new[] { middle, north });
+        Assert.Equal(second, numbering.Number(Level, Model, Floor, new[] { middle, north }));
+
+        ExportLayer firstView = UnitLayer((Key(first[0]), middle), (Key(first[1]), north));
+        ExportLayer secondView = UnitLayer((Key(second[0]), middle), (Key(second[1]), north));
+        var merger = new RevitKeyMerger(new[] { firstView, secondView });
+        var merged = new ExportLayer(firstView.Name, firstView.GeometryType, firstView.Attributes);
+        Assert.Empty(merger.Append(merged, firstView));
+        Assert.Empty(merger.Append(merged, secondView));
+
+        // Each copy keeps its own key, so 4 never moves to the northern piece with the middle
+        // piece's GDB values.
+        Assert.Equal(new[] { 1, 2, 4, 5 }, Parts(merged));
+    }
+
+    [Fact]
+    public void Overlapping_views_on_a_first_export_number_their_copies_apart()
+    {
+        Polygon2D south = Square(0, 0);
+        Polygon2D north = Square(0, 40);
+        FloorPartNumbering numbering = FloorPartHistory.None.StartExport();
+
+        numbering.BeginView();
+        Assert.Equal(new[] { 0, 1 }, numbering.Number(Level, Model, Floor, new[] { south, north }));
+        numbering.BeginView();
+        Assert.Equal(new[] { 2, 3 }, numbering.Number(Level, Model, Floor, new[] { south, north }));
     }
 
     [Theory]
@@ -209,10 +260,12 @@ public sealed class FloorPartHistoryTests : IDisposable
         Polygon2D north = Square(0, 40);
         FloorPartHistory history = History((1, south), (0, north));
 
-        Assert.Equal(new[] { 1, 0 }, history.Number(Level, Model, Floor, new[] { south, north }));
-        Assert.Equal(new[] { 0, 1 }, history.Number("lvl-2f", Model, Floor, new[] { south, north }));
-        Assert.Equal(new[] { 0, 1 }, history.Number(Level, Model, "another-floor", new[] { south, north }));
-        Assert.Equal(new[] { 0, 1 }, history.Number(Level, "another-model", Floor, new[] { south, north }));
+        FloorPartNumbering numbering = history.StartExport();
+
+        Assert.Equal(new[] { 1, 0 }, numbering.Number(Level, Model, Floor, new[] { south, north }));
+        Assert.Equal(new[] { 0, 1 }, numbering.Number("lvl-2f", Model, Floor, new[] { south, north }));
+        Assert.Equal(new[] { 0, 1 }, numbering.Number(Level, Model, "another-floor", new[] { south, north }));
+        Assert.Equal(new[] { 0, 1 }, numbering.Number(Level, "another-model", Floor, new[] { south, north }));
     }
 
     [Fact]

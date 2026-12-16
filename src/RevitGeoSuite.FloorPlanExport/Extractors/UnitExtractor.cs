@@ -70,10 +70,10 @@ public sealed class UnitExtractor
     private readonly StairVisibilityResolver _stairVisibilityResolver;
 
     /// <summary>
-    /// The pieces of each floor as the model's previous export numbered them. A floor numbers its
-    /// pieces south to north without one.
+    /// Numbers each floor's pieces from the model's previous export, across the views of this
+    /// export. Without a previous export a floor numbers its pieces south to north.
     /// </summary>
-    public FloorPartHistory FloorPartHistory { get; set; } = FloorPartHistory.None;
+    public FloorPartNumbering FloorParts { get; set; } = FloorPartHistory.None.StartExport();
 
     private View3D? _explicitGeometryView;
     private Func<View3D?>? _verticalFallbackGeometryViewProvider;
@@ -289,7 +289,7 @@ public sealed class UnitExtractor
 
         // Each piece keeps the part number the previous export gave the piece it overlaps, so the
         // GDB's values stay with it when another piece is added, removed or reshaped.
-        IReadOnlyList<int> parts = FloorPartHistory.Number(levelId, _modelKey, floor.UniqueId, allPolygons);
+        IReadOnlyList<int> parts = FloorParts.Number(levelId, _modelKey, floor.UniqueId, allPolygons);
         List<ExportPolygon> created = Enumerable.Range(0, allPolygons.Count)
             .OrderBy(index => parts[index])
             .Select(index => CreateFeature(

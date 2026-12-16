@@ -214,21 +214,32 @@ public sealed class FloorPartHistory
     }
 
     /// <summary>
-    /// The part number of each of <paramref name="pieces"/>, the pieces of one floor on one level.
-    /// A piece that overlaps a piece of the same floor in the previous export takes its number,
-    /// largest overlap first. The other pieces take the lowest numbers that no piece of the floor
-    /// had in the previous export, south to north, then west to east, so a floor with no history is
-    /// numbered as before (0, 1, 2 ...). Every earlier number stays reserved because the floor's
-    /// other pieces may come from another view of the same level, numbered in a separate call; a
-    /// new piece that took one would take that piece's GDB values.
+    /// Numbering for one export. Each view of the export numbers the floors it shows, and a view
+    /// can show pieces an earlier view of the same level also showed.
     /// </summary>
-    public IReadOnlyList<int> Number(string? levelId, string? modelKey, string? uniqueId, IReadOnlyList<Polygon2D> pieces)
-    {
-        if (pieces is null)
-        {
-            throw new ArgumentNullException(nameof(pieces));
-        }
+    public FloorPartNumbering StartExport() => new(this);
 
+    /// <summary>
+    /// The key a floor's pieces are numbered under, or null when the floor has no model key or
+    /// UniqueId and so no <c>revit_key</c>.
+    /// </summary>
+    internal static string? FloorKey(string? levelId, string? modelKey, string? uniqueId) =>
+        string.IsNullOrWhiteSpace(modelKey) || string.IsNullOrWhiteSpace(uniqueId)
+            ? null
+            : Key(levelId, modelKey!.Trim(), uniqueId!.Trim());
+
+    /// <summary>
+    /// The part number of each of <paramref name="pieces"/>, the pieces of floor
+    /// <paramref name="floorKey"/> that one view shows. <paramref name="claimed"/> holds the numbers
+    /// earlier views of this export gave the floor. A piece that overlaps a piece of the floor in
+    /// the previous export takes its number unless an earlier view claimed it, largest overlap
+    /// first. The other pieces take the lowest numbers that no piece of the floor had in the
+    /// previous export and no earlier view claimed, south to north, then west to east, so a floor
+    /// with no history is numbered as before (0, 1, 2 ...). A new piece that took an earlier
+    /// number would take that piece's GDB values.
+    /// </summary>
+    internal int[] Number(string? floorKey, IReadOnlyList<Polygon2D> pieces, IReadOnlyCollection<int> claimed)
+    {
         int count = pieces.Count;
         int[] southToNorth = Enumerable.Range(0, count)
             .Select(index => (Index: index, Centroid: DisplayPointCalculator.CalculateCentroid(pieces[index])))
@@ -243,11 +254,8 @@ public sealed class FloorPartHistory
         }
 
         int[] parts = Enumerable.Repeat(-1, count).ToArray();
-        var taken = new HashSet<int>();
-        if (count > 0 &&
-            !string.IsNullOrWhiteSpace(modelKey) &&
-            !string.IsNullOrWhiteSpace(uniqueId) &&
-            _pieces.TryGetValue(Key(levelId, modelKey!.Trim(), uniqueId!.Trim()), out List<(int Part, NtsGeometry Outline)>? previous))
+        var taken = new HashSet<int>(claimed);
+        if (count > 0 && floorKey is not null && _pieces.TryGetValue(floorKey, out List<(int Part, NtsGeometry Outline)>? previous))
         {
             var reserved = new HashSet<int>(previous.Select(piece => piece.Part));
             var matches = new List<(int Index, int Part, double Overlap)>();
