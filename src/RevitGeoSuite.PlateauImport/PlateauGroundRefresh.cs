@@ -383,7 +383,7 @@ internal static class PlateauGroundRefresh
     /// <summary>How far a height offset may be from zero before it counts as the user's.</summary>
     internal const double OffsetEpsilonFeet = 1e-6d;
 
-    public static PlateauGroundRefreshResult Run(IPlateauGroundHost host, PlateauGroundPlan plan, ICollection<string> warnings, CancellationToken cancellationToken)
+    public static PlateauGroundRefreshResult Run(IPlateauGroundHost host, PlateauGroundPlan plan, ICollection<string> warnings, CancellationToken cancellationToken, Func<bool>? tryCommit = null)
     {
         if (host is null) throw new ArgumentNullException(nameof(host));
         if (plan is null) throw new ArgumentNullException(nameof(plan));
@@ -509,6 +509,7 @@ internal static class PlateauGroundRefresh
             }
 
             cancellationToken.ThrowIfCancellationRequested();
+            if (tryCommit?.Invoke() == false) throw new OperationCanceledException(cancellationToken);
             if (!host.CommitTransaction())
             {
                 throw new InvalidOperationException("Revit rolled back the ground import, so nothing was changed.");

@@ -96,8 +96,8 @@ public sealed class PlateauContextInventoryEntry
     public string[] SupportedActions => Status != "original" || IsProtected || Representation == "unknown"
         ? new[] { "select" }
         : Representation == "linked-dxf" && LinkStatus is "loaded" or "unloaded"
-            ? new[] { "select", "reload", "remove" }
-            : new[] { "select", "remove" };
+            ? new[] { "select", "reload", "refresh", "remove" }
+            : LinkStatus == "not-found" ? new[] { "select", "remove" } : new[] { "select", "refresh", "remove" };
 }
 
 /// <summary>Complete read-only PLATEAU context inventory for one verified project revision.</summary>

@@ -90,13 +90,14 @@ public sealed class PlateauImportTilesHandler : IRpcHandler
     internal static PlateauImportReferenceContext? ResolveReference(
         Document doc,
         ICoordinateTransformer transformer,
-        ModuleStateStorage moduleStateStore)
+        ModuleStateStorage moduleStateStore,
+        PlateauImportReferenceSource source = PlateauImportReferenceSource.WorkingProjectBasePoint)
     {
         var geoStore = new GeoProjectInfoStorage();
         var currentState = new ProjectLocationReader(geoStore, moduleStateStore: moduleStateStore).Read(doc);
         var info = geoStore.Load(new RevitDocumentHandle(doc));
         var resolver = new PlateauImportReferenceResolver(transformer, new RevitPlateauImportLocalBasisProvider(doc));
-        return resolver.Resolve(currentState, info, PlateauImportReferenceSource.WorkingProjectBasePoint);
+        return resolver.Resolve(currentState, info, source);
     }
 
     public Task<object?> HandleAsync(object? payload)
@@ -130,7 +131,7 @@ public sealed class PlateauImportTilesHandler : IRpcHandler
             // 1) Resolve the georeference anchor + existing import state on the Revit API thread
             //    and bind the job to this document identity.
             progress.Report(new JobProgress { Phase = "preparing", Percent = 0, Message = "Resolving georeference…" });
-            ImportPrep prep = await RevitContext.Instance.InvokeWithExpectedDocumentAsync(requestedDocumentId, "PLATEAU import", doc =>
+            ImportPrep prep = await PlateauContextJobs.InvokeAsync(ct, requestedDocumentId, doc =>
             {
                 ct.ThrowIfCancellationRequested();
                 var moduleStateStore = new ModuleStateStorage();
@@ -143,7 +144,7 @@ public sealed class PlateauImportTilesHandler : IRpcHandler
 
             if (prep.ReferenceContext is null)
             {
-                throw new InvalidOperationException(
+                throw new RpcFailureException(PlateauContextCodes.NotGeoreferenced,
                     "This project isn't georeferenced yet. Complete Georeference Setup (CRS + Project Base Point) before importing PLATEAU context.");
             }
 
@@ -180,17 +181,16 @@ public sealed class PlateauImportTilesHandler : IRpcHandler
             // linework, one persistent DXF per grid, instead of 3D solids.
             if (linkDxf)
             {
-                return await LinkDxfLineworkAsync(plan, prep.LinkTarget!, prep.DocumentId, prep.Document, progress, ct).ConfigureAwait(false);
+                return await LinkDxfLineworkAsync(plan, prep.LinkTarget!, prep.DocumentId, prep.Document, progress, ct, transformer, ctx.TryCommit).ConfigureAwait(false);
             }
 
             // 3) Create the Revit geometry on the Revit API thread (bound to the captured document).
             progress.Report(new JobProgress { Phase = "importing", Percent = 80, Message = "Creating Revit geometry…" });
-            PlateauImportResult result = await RevitContext.Instance.InvokeWithExpectedDocumentAsync(
-                prep.DocumentId,
-                "PLATEAU import",
+            PlateauImportResult result = await PlateauContextJobs.InvokeAsync(ct, prep.DocumentId,
                 doc =>
                 {
                     ct.ThrowIfCancellationRequested();
+                    PlateauGroundImportHandler.EnsureSamePlacement(prep.ReferenceContext, ResolveReference(doc, transformer, new ModuleStateStorage()));
                     var handle = new RevitDocumentHandle(doc);
                     var coordinator = new PlateauImportCoordinator(
                         new PlateauContextImporter(),
@@ -208,7 +208,7 @@ public sealed class PlateauImportTilesHandler : IRpcHandler
                             Percent = 80 + (int)Math.Round(current / (double)Math.Max(1, total) * 20), // 80–100%
                             Message = message
                         }),
-                        ct: ct);
+                        ct: ct, tryCommit: ctx.TryCommit);
                 },
                 prep.Document).ConfigureAwait(false);
 
@@ -242,7 +242,9 @@ public sealed class PlateauImportTilesHandler : IRpcHandler
         string expectedDocumentId,
         Document expectedDocument,
         IProgress<JobProgress> progress,
-        CancellationToken ct)
+        CancellationToken ct,
+        ICoordinateTransformer transformer,
+        Func<bool> tryCommit)
     {
         var importer = new PlateauContextDxfImporter();
         var warnings = new List<string>(plan.WarningMessages);
@@ -283,13 +285,12 @@ public sealed class PlateauImportTilesHandler : IRpcHandler
         // 2) Link or refresh every grid on the Revit thread. The refresh checks for a cancellation that
         //    arrived while this call was queued before it writes anything.
         progress.Report(new JobProgress { Phase = "importing", Percent = 90, Message = $"Linking {grids.Count} grid(s)…" });
-        PlateauLinkedDxfSummary summary = await RevitContext.Instance.InvokeWithExpectedDocumentAsync(
-            expectedDocumentId,
-            "PLATEAU 2D linework",
+        PlateauLinkedDxfSummary summary = await PlateauContextJobs.InvokeAsync(ct, expectedDocumentId,
             doc =>
             {
                 ct.ThrowIfCancellationRequested();
-                return new PlateauLinkedDxfImporter().Refresh(doc, target, PlateauLinkedDxfSource.Local, grids, files, ct);
+                PlateauGroundImportHandler.EnsureSamePlacement(plan.ReferenceContext, ResolveReference(doc, transformer, new ModuleStateStorage()));
+                return new PlateauLinkedDxfImporter().Refresh(doc, target, PlateauLinkedDxfSource.Local, grids, files, ct, tryCommit);
             },
             expectedDocument).ConfigureAwait(false);
 

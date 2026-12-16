@@ -598,7 +598,8 @@ internal static class PlateauLinkedDxfRefresh
         PlateauLinkedDxfPlacement placement,
         PlateauLinkedDxfFrame writtenFrame,
         IReadOnlyList<PlateauLinkedDxfGrid> grids,
-        CancellationToken ct)
+        CancellationToken ct,
+        Func<bool>? tryCommit = null)
     {
         if (host is null) throw new ArgumentNullException(nameof(host));
         if (files is null) throw new ArgumentNullException(nameof(files));
@@ -650,6 +651,7 @@ internal static class PlateauLinkedDxfRefresh
                 throw new AbandonedException("None of the PLATEAU grids could be linked", string.Join(" ", warnings));
             }
 
+            if (tryCommit?.Invoke() == false) throw new OperationCanceledException(ct);
             if (!host.AssimilateGroup())
             {
                 throw new AbandonedException("Revit rolled back the linked PLATEAU linework", null);
