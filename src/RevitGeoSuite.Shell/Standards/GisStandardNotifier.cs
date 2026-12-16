@@ -236,7 +236,7 @@ internal sealed class GisStandardNotifier
 
     /// <summary>
     /// Labels the Check button from the model and the station folder. When the drift file or the exports moved
-    /// since the last label of this model, the web shell reads the project status again: the model's revision
+    /// since the last label of this live document, the web shell reads the project status again: the model's revision
     /// did not move. Whichever refresh reads the change sends it, whether the poll, a forced refresh after a
     /// station send, or the refresh a model edit triggers.
     /// </summary>
@@ -253,14 +253,14 @@ internal sealed class GisStandardNotifier
             return;
         }
 
-        bool statusMoved = false;
+        string? statusMoved = null;
         try
         {
             GisStandardStatus status = GisStandardStateReader.Check(document);
             (int waiting, string path) = WaitingIn(document);
             (_, string station, string expected) = GisDriftSource.Locate(document);
             _driftPath = path.Length > 0 ? path : expected;
-            statusMoved = _external.Record(key, WrittenAt(_driftPath), station.Length == 0 ? string.Empty : RoundTrip.VersionStamp(station));
+            statusMoved = _external.Record(ProjectObserver.IdentityOf(document), WrittenAt(_driftPath), station.Length == 0 ? string.Empty : RoundTrip.VersionStamp(station));
             RoundTripState? roundTrip = ProjectObserver.RoundTripOf(document);
             string? stateWord = roundTrip is RoundTripState state ? UiLocalizer.Instance.Get(StateKey(state)) : null;
             string? roundTripHint = roundTrip is RoundTripState shown ? UiLocalizer.Instance.Get(StateKey(shown) + ".Hint") : null;
@@ -275,9 +275,9 @@ internal sealed class GisStandardNotifier
             Trace.WriteLine($"Kanizu GIS standards check failed: {ex}");
         }
 
-        if (statusMoved)
+        if (statusMoved != null)
         {
-            WebShellWindowManager.Instance.NotifyProjectStatusChanged(ProjectObserver.IdentityOf(document));
+            WebShellWindowManager.Instance.NotifyProjectStatusChanged(statusMoved);
         }
     }
 
