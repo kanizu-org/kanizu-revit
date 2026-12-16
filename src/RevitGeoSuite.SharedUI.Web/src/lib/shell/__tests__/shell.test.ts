@@ -314,6 +314,15 @@ describe('Status bar and title bar', () => {
     setLanguage.mockRestore()
   })
 
+  it('lays Settings out as Appearance beside Updates and help', () => {
+    const target = document.createElement('div')
+    document.body.appendChild(target)
+    instance = mount(SettingsDialog, { target, props: { open: true } })
+    flushSync()
+    const headings = [...document.querySelectorAll('section > h3')].map((h) => h.textContent?.trim())
+    expect(headings).toEqual(['Appearance', 'Updates and help'])
+  })
+
   it('has no language switch: it lives in Settings only', () => {
     const bar = render(TitleBar)
     expect(bar.textContent).not.toContain('日本語')

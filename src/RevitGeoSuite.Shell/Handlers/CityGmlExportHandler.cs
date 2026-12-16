@@ -161,6 +161,7 @@ public sealed class CityGmlExportHandler : IRpcHandler
                 {
                     ExportedElements = prep.Package.Features.Count,
                     FeatureCount = prep.Package.Features.Count,
+                    Crs = $"EPSG:{prep.Package.ReferenceContext.ProjectCrs.EpsgCode}",
                     Files = 1,
                     Summary = exportResult.SummaryMessage,
                     ExportPath = exportResult.ExportPath,

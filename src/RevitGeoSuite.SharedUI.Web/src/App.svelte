@@ -104,6 +104,7 @@
         return GeoreferenceRoute
       case '/check':
       case '/check/drift':
+      case '/check/handover':
         return GisStandardRoute
       case '/context':
         return ImportRoute

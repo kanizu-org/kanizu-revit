@@ -212,6 +212,7 @@ export interface CityGmlExportRequest {
 }
 
 export interface CityGmlExportResponse {
+  crs: string
   exportedElements: number
   exportPath: string
   featureCount: number
@@ -905,6 +906,47 @@ export interface GisUnmatchedFloorTypeItem {
   name: string
 }
 
+export interface HandoverCheckLatestRequest {
+}
+
+export interface HandoverCheckLatestResponse {
+  report?: HandoverCheckReport | null
+}
+
+export interface HandoverCheckOpenReceiptResponse {
+  opened: boolean
+}
+
+export interface HandoverCheckReport {
+  current: boolean
+  diagnostics: string[]
+  documentId: string
+  documentVersionGuid: string
+  generatedAtUtc: string
+  numberOfSaves: number
+  receiptHtmlPath: string
+  receiptJsonPath: string
+  revision: number
+  rules: HandoverCheckRule[]
+  scorePercent: number
+  verdict: string
+  waiverIssueCount: number
+}
+
+export interface HandoverCheckRule {
+  count: number
+  ruleId: string
+  severity: string
+  status: string
+  summary: string
+  waived: boolean
+}
+
+export interface HandoverCheckRunRequest {
+  documentId: string
+  revision: number
+}
+
 export interface HelpDocumentPayload {
   html: string
   isFallback: boolean
@@ -1187,6 +1229,7 @@ export interface PlateauContextExportRequest {
 }
 
 export interface PlateauContextExportResponse {
+  crs: string
   exportedElements: number
   exportedFeatures: number
   filePaths: string[]
@@ -1842,6 +1885,7 @@ export interface Tiles3DExportRequest {
 }
 
 export interface Tiles3DExportResponse {
+  crs: string
   exportedElements: number
   files: number
   summary: string
@@ -2147,6 +2191,9 @@ export interface RpcMethods {
   'gisStandard.setup': { request: GisStandardSetupRequest; response: GisStandardApplyResponse }
   'gisStandard.templateReadiness': { request: GisStandardEmptyRequest; response: GisTemplateReadinessResponse }
   'gisStandard.validateRfaFolder': { request: GisRfaValidationRequest; response: GisRfaValidationResponse }
+  'handover.check.getLatest': { request: HandoverCheckLatestRequest; response: HandoverCheckLatestResponse }
+  'handover.check.openReceipt': { request: HandoverCheckLatestRequest; response: HandoverCheckOpenReceiptResponse }
+  'handover.check.run': { request: HandoverCheckRunRequest; response: JobStarted }
   'job.cancel': { request: JobCancelRequest; response: JobCancelResponse }
   'localization.getAll': { request: LocalizationGetAllRequest; response: LocalizationStrings }
   'localization.setLanguage': { request: LocalizationSetLanguageRequest; response: LocalizationSetLanguageResponse }

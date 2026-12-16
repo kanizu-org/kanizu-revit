@@ -32,18 +32,18 @@
   } from '$lib/gisStandard/readinessActions'
   import AppliedBanner from './AppliedBanner.svelte'
   import DriftPanel from './DriftPanel.svelte'
+  import HandoverPanel from './HandoverPanel.svelte'
   import NetworkPanel from './NetworkPanel.svelte'
   import ParametersPanel from './ParametersPanel.svelte'
   import ReadinessChecklist from './ReadinessChecklist.svelte'
 
-  type Tab = 'standard' | 'parameters' | 'drift' | 'network'
+  type Tab = 'standard' | 'parameters' | 'drift' | 'network' | 'handover'
   const REVIEW_STALE = 'GIS_STANDARD_REVIEW_STALE'
   // #/check/drift, and the earlier #/gis-standard/drift, open on the GDB edits tab: the export page links there.
-  // #/check opens on Standard. Any other address, such as #/settings, leaves the tab as it is.
-  const addressTab = (hash: string): Tab | null => {
-    const route = canonicalRoute(hash.replace(/^#/, ''))
-    return route === '/check/drift' ? 'drift' : route === '/check' ? 'standard' : null
-  }
+  // #/check/handover, the ribbon's Contractor handover check, opens on Handover. #/check opens on Standard. Any
+  // other address, such as #/settings, leaves the tab as it is.
+  const ADDRESS_TABS: Record<string, Tab> = { '/check': 'standard', '/check/drift': 'drift', '/check/handover': 'handover' }
+  const addressTab = (hash: string): Tab | null => ADDRESS_TABS[canonicalRoute(hash.replace(/^#/, ''))] ?? null
   let tab = $state<Tab>(addressTab(window.location.hash) ?? 'standard')
   let tabFooter = $state<Snippet | null>(null)
 
@@ -337,7 +337,8 @@
         { value: 'standard', label: $t('GisStandard.Tab.Standard', 'Standard'), icon: 'list-checks' },
         { value: 'parameters', label: $t('GisStandard.Tab.Parameters', 'Parameters'), icon: 'download' },
         { value: 'drift', label: $t('GisStandard.Tab.Drift', 'GDB edits'), icon: 'refresh-cw' },
-        { value: 'network', label: $t('GisStandard.Tab.Network', 'Network'), icon: 'route' }
+        { value: 'network', label: $t('GisStandard.Tab.Network', 'Network'), icon: 'route' },
+        { value: 'handover', label: $t('GisStandard.Tab.Handover', 'Handover'), icon: 'file-down' }
       ]}
     />
 
@@ -347,6 +348,8 @@
       <DriftPanel onfooter={(snippet) => (tabFooter = snippet)} />
     {:else if tab === 'network'}
       <NetworkPanel />
+    {:else if tab === 'handover'}
+      <HandoverPanel />
     {:else}
       {#if error}<Banner tone="danger" onclose={() => (error = null)}>{error}</Banner>{/if}
 

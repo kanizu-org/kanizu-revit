@@ -14,6 +14,8 @@
   import { get } from 'svelte/store'
   import { Banner, Button, Field, Input, Progress } from '$lib/kit'
   import { BlockedNotice, ContinueBar, StepBar, blocked, narrow, refreshReadiness, stepNumber, workflow } from '$lib/shell'
+  import { formatCrsLabel } from '$lib/georeference/coordinateFormat'
+  import { hasProject, projectSnapshot } from '$lib/project/snapshot'
   import LeafletMap from '$lib/ui/LeafletMap.svelte'
   import type { ExportFormat, ExportState, ScopeMode, PlateauTile, ExportJobResult, ExportPreview } from './steps/types'
   import FormatChooser from './steps/FormatChooser.svelte'
@@ -800,7 +802,7 @@
       <CityGmlOptions bind:citygmlOptions />
     {/if}
   {:else if step === 'review'}
-    <ReviewStep {exportPreview} {fmt} {format} {formatLabel} {formatSignedMeters} {outputFolder} {scope} />
+    <ReviewStep {exportPreview} {fmt} {format} {formatLabel} {formatSignedMeters} {outputFolder} projectEpsg={$projectSnapshot.crsEpsg ?? null} {scope} />
   {:else if step === 'export'}
     <ExportProgress
       {cesiumPushStatus}
@@ -812,6 +814,7 @@
       {formatLabel}
       {goBack}
       {outputFolder}
+      projectEpsg={$projectSnapshot.crsEpsg ?? null}
       {resetExport}
       retryExport={startExport}
     />
@@ -841,6 +844,21 @@
   <section class="flex h-full min-h-0 flex-col">
     <StepBar title={$t('Export.Title', 'Export')} promise={$t('Export.FormatIntro', 'Select an export format to begin exporting your Revit model.')} />
     <div class="min-h-0 flex-1 overflow-auto px-5 pb-5">
+      {#if hasProject($projectSnapshot)}
+        <!-- The system every export starts from: the one the status bar names. -->
+        {#if $projectSnapshot.crsEpsg != null}
+          <p class="mb-3 text-small text-muted-foreground" data-testid="export-project-crs">
+            {$t('Export.ProjectCrs', 'Project coordinates')}: <span class="font-mono text-foreground">{formatCrsLabel($projectSnapshot.crsEpsg, $t)}</span>
+          </p>
+        {:else}
+          <Banner tone="warning" class="mb-3" title={$t('Export.ProjectCrs.None.Title', 'No coordinate system')}>
+            {$t('Export.ProjectCrs.None', 'Exports need the project coordinate system. Set it up in Coordinates first.')}
+            {#snippet actions()}
+              <Button size="sm" icon="map-pin" onclick={() => (window.location.hash = '/georeference')}>{$t('Export.ProjectCrs.Open', 'Open Coordinates')}</Button>
+            {/snippet}
+          </Banner>
+        {/if}
+      {/if}
       <FormatChooser {openCesiumExport} {openFloorPlanExport} {selectFormat} />
     </div>
   </section>

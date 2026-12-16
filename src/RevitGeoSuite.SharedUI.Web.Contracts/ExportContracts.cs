@@ -71,6 +71,9 @@ public sealed class PlateauContextExportPreviewResponse
 [TsExport]
 public sealed class PlateauContextExportResponse
 {
+    /// <summary>The CRS the export wrote, such as <c>EPSG:6677</c>.</summary>
+    public string Crs { get; set; } = string.Empty;
+
     public int Files { get; set; }
 
     public string[] FilePaths { get; set; } = System.Array.Empty<string>();
@@ -175,6 +178,9 @@ public sealed class Tiles3DExportPrepareResponse
 [TsExport]
 public sealed class Tiles3DExportResponse
 {
+    /// <summary>The CRS the export wrote, such as <c>EPSG:6677</c>.</summary>
+    public string Crs { get; set; } = string.Empty;
+
     public int ExportedElements { get; set; }
 
     public int TriangleCount { get; set; }
@@ -225,6 +231,9 @@ public sealed class CityGmlExportPrepareResponse
 [TsExport]
 public sealed class CityGmlExportResponse
 {
+    /// <summary>The CRS the export wrote, such as <c>EPSG:6677</c>.</summary>
+    public string Crs { get; set; } = string.Empty;
+
     public int ExportedElements { get; set; }
 
     public int FeatureCount { get; set; }

@@ -107,6 +107,9 @@ using RevitGeoSuite.SharedUI.Web.Contracts;
 [assembly: RpcMethod("gisDrift.applyShapes", typeof(GisShapeApplyRequest), typeof(GisStandardApplyResponse))]
 [assembly: RpcMethod("gisNetwork.inspect", typeof(GisStandardEmptyRequest), typeof(GisNetworkResponse))]
 [assembly: RpcMethod("gisNetwork.show", typeof(GisNetworkShowRequest), typeof(GisNetworkResponse))]
+[assembly: RpcMethod("handover.check.run", typeof(HandoverCheckRunRequest), typeof(JobStarted))]
+[assembly: RpcMethod("handover.check.getLatest", typeof(HandoverCheckLatestRequest), typeof(HandoverCheckLatestResponse))]
+[assembly: RpcMethod("handover.check.openReceipt", typeof(HandoverCheckLatestRequest), typeof(HandoverCheckOpenReceiptResponse))]
 
 [assembly: RpcEvent("document.changed", typeof(DocumentChangedEvent))]
 [assembly: RpcEvent("project.changed", typeof(ProjectChangedEvent))]

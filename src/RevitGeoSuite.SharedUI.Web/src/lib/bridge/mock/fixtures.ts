@@ -752,6 +752,8 @@ export function responses(scenario: MockScenario): Record<string, unknown | ((pa
     ...gisStandard(scenario),
     'georeference.getCurrentState': currentState(scenario),
     'project.getSnapshot': projectSnapshot(scenario),
+    'handover.check.getLatest': { report: null },
+    'handover.check.openReceipt': { opened: true },
     'georeference.getAvailableCrs': {
       groups: [{ region: 'Japan', entries: [{ epsgCode: 6677, name: 'JGD2011 / Japan Plane Rectangular CS IX', areaSummary: 'Tokyo' }] }]
     },
@@ -1034,9 +1036,9 @@ export const jobResults: Record<string, unknown> = {
     perLayerCounts: { PLATEAU_BLDG: 1_402, PLATEAU_TRAN: 118, GSI_SIDEWALKS: 46, GSI_RAILWAYS: 12, GSI_WATER: 18 },
     warnings: []
   },
-  'plateau.exportContext': { exportedElements: 1_596, exportedFeatures: 1_596, filePaths: [], files: 10, summary: 'Shapefile and DXF for 2 tiles', warnings: [] },
-  'tiles3d.export': { exportedElements: 4_809, files: 38, summary: 'tileset.json and 37 b3dm tiles', tilesetPath: 'C:\\Exports\\Tower\\tileset.json', triangleCount: 1_284_330, warnings: [] },
-  'citygml.export': { exportedElements: 1_206, exportPath: 'C:\\Exports\\Tower\\tower.gml', featureCount: 1_206, files: 1, summary: 'CityGML 2.0, 1 file', warnings: [] },
+  'plateau.exportContext': { crs: 'EPSG:6677', exportedElements: 1_596, exportedFeatures: 1_596, filePaths: [], files: 10, summary: 'Shapefile and DXF for 2 tiles', warnings: [] },
+  'tiles3d.export': { crs: 'EPSG:6677', exportedElements: 4_809, files: 38, summary: 'tileset.json and 37 b3dm tiles', tilesetPath: 'C:\\Exports\\Tower\\tileset.json', triangleCount: 1_284_330, warnings: [] },
+  'citygml.export': { crs: 'EPSG:6677', exportedElements: 1_206, exportPath: 'C:\\Exports\\Tower\\tower.gml', featureCount: 1_206, files: 1, summary: 'CityGML 2.0, 1 file', warnings: [] },
   'cesium.export.run': {
     gisArtifacts: ['floorplan.gpkg'],
     manifestPath: 'C:\\Exports\\Tower-cesium\\cesium-package.json',
@@ -1063,6 +1065,25 @@ export const jobResults: Record<string, unknown> = {
     ],
     seconds: 4.2,
     warnings: []
+  },
+  'handover.check.run': {
+    current: true,
+    diagnostics: [],
+    documentId: 'mock-doc-tokyo-station',
+    documentVersionGuid: '11111111-2222-3333-4444-555555555555',
+    generatedAtUtc: '2026-12-16T09:30:00Z',
+    numberOfSaves: 42,
+    receiptHtmlPath: 'C:\\Projects\\Sample Station\\handover\\sample-station.handover-receipt.html',
+    receiptJsonPath: 'C:\\Projects\\Sample Station\\handover\\sample-station.handover-receipt.json',
+    revision: 1,
+    rules: [
+      { count: 2, ruleId: 'KZ-HO-003', severity: 'warning', status: 'warn', summary: 'Two families exceed the per-instance triangle budget.', waived: false },
+      { count: 0, ruleId: 'KZ-HO-001', severity: 'error', status: 'pass', summary: '2D GeoPackage scratch export wrote every GIS_ view.', waived: false },
+      { count: 0, ruleId: 'KZ-HO-002', severity: 'error', status: 'pass', summary: '3D Tiles scratch export wrote the model and its links.', waived: false }
+    ],
+    scorePercent: 92,
+    verdict: 'pass',
+    waiverIssueCount: 0
   },
   'gis.export': {
     outputs: [{ dxfPath: 'C:\\Exports\\DXF\\concourse_units.dxf' }],

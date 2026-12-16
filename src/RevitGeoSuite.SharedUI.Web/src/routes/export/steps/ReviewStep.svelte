@@ -3,6 +3,7 @@
   import type { ExportFormat, ExportPreview, ScopeMode } from './types'
   import { t } from '$lib/i18n'
   import { Banner } from '$lib/kit'
+  import { exportCrs } from '$lib/project/crs'
 
   interface Props {
     exportPreview: ExportPreview | null
@@ -11,10 +12,13 @@
     formatLabel: string
     formatSignedMeters: (value: number) => string
     outputFolder: string
+    /** The project's EPSG from the project snapshot. */
+    projectEpsg: number | null
     scope: ScopeMode
   }
 
-  let { exportPreview, fmt, format, formatLabel, formatSignedMeters, outputFolder, scope }: Props = $props()
+  let { exportPreview, fmt, format, formatLabel, formatSignedMeters, outputFolder, projectEpsg, scope }: Props = $props()
+  const crs = $derived(exportCrs(exportPreview?.crs, projectEpsg, $t))
 
   const rows = $derived.by(() => {
     if (!exportPreview) return []
@@ -24,7 +28,7 @@
     if (format !== 'plateau') {
       list.push({ label: $t('Export.Review.Scope', 'Scope'), value: scope === 'view' ? $t('Export.Scope.View', 'Active 3D View') : $t('Export.Scope.Whole', 'Whole Model') })
     }
-    list.push({ label: $t('Export.Review.Crs', 'CRS'), value: exportPreview.crs, mono: true })
+    list.push({ label: $t('Export.Review.Crs', 'CRS'), value: crs.label, mono: true })
     if (exportPreview.elementCount !== undefined) list.push({ label: $t('Export.Review.Elements', 'Elements'), value: exportPreview.elementCount.toLocaleString(), mono: true })
     if (exportPreview.triangleCount !== undefined) list.push({ label: $t('Export.Review.Triangles', 'Triangles'), value: exportPreview.triangleCount.toLocaleString(), mono: true })
     if (format === 'tiles3d' && exportPreview.geoidOffsetMeters !== undefined) list.push({ label: $t('Export.Review.GeoidOffset', 'Geoid offset'), value: formatSignedMeters(exportPreview.geoidOffsetMeters), mono: true })
@@ -35,6 +39,11 @@
 </script>
 
 {#if exportPreview}
+  {#if crs.differs}
+    <Banner tone="warning" title={$t('Export.Crs.Differs.Title', 'Not the project coordinate system')}>
+      {fmt($t('Export.Crs.Differs', 'This export writes {0}, but the project is on {1}. Check Coordinates before you export.'), crs.label, crs.project ?? '')}
+    </Banner>
+  {/if}
   <dl class="flex flex-col divide-y divide-border rounded-control border border-border">
     {#each rows as row (row.label)}
       <div class="flex flex-col gap-0.5 px-2.5 py-1.5">

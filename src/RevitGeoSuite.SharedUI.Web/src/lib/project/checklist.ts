@@ -246,7 +246,8 @@ export function nextStep(steps: ChecklistStep[]): ChecklistStep | null {
 }
 
 const KIND: Record<string, [string, string]> = {
-  bootstrapSync: ['Project.Outcome.Kind.Receive', 'Receive from Kanizu']
+  bootstrapSync: ['Project.Outcome.Kind.Receive', 'Receive from Kanizu'],
+  'handover.check': ['Project.Outcome.Kind.Handover', 'Handover check']
 }
 
 const OUTCOME: Record<string, { tone: Tone; key: string; fallback: string }> = {

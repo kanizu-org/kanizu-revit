@@ -2,6 +2,7 @@
 <script lang="ts">
   import { t } from '$lib/i18n'
   import { Banner, Button, ProgressCard, Result } from '$lib/kit'
+  import { exportCrs } from '$lib/project/crs'
 
   interface Props {
     cesiumPushStatus: string | null
@@ -13,11 +14,15 @@
     formatLabel: string
     goBack: () => void
     outputFolder: string
+    /** The project's EPSG from the project snapshot. */
+    projectEpsg: number | null
     resetExport: () => void
     retryExport: () => void
   }
 
-  let { cesiumPushStatus, error, exportCancel, exportProgress, exporting, fmt, formatLabel, goBack, outputFolder, resetExport, retryExport }: Props = $props()
+  let { cesiumPushStatus, error, exportCancel, exportProgress, exporting, fmt, formatLabel, goBack, outputFolder, projectEpsg, resetExport, retryExport }: Props = $props()
+  // The CRS the host reports it wrote, not the one the preview expected.
+  const crs = $derived(exportProgress?.crs ? exportCrs(exportProgress.crs, projectEpsg, $t) : null)
 </script>
 
 {#if exporting}
@@ -39,6 +44,9 @@
       <p class="mt-1">{exportProgress.summary}</p>
     {/if}
     <p class="mt-1 break-all font-mono text-small">{outputFolder}</p>
+    {#if crs}
+      <p class="mt-1 text-small" data-testid="export-result-crs">{fmt($t('Export.Complete.Crs', 'Written in {0}'), crs.label)}</p>
+    {/if}
     {#if exportProgress.warnings?.length > 0}
       <p class="mt-2 text-warning-text">{fmt($t('Export.Warnings', '{0} warning(s)'), exportProgress.warnings.length)}</p>
       <ul class="ml-4 max-h-32 list-disc overflow-y-auto text-small">
@@ -58,6 +66,10 @@
       <Button variant="primary" icon="refresh-cw" onclick={retryExport}>{$t('Common.Retry', 'Retry')}</Button>
     {/snippet}
   </Result>
+{/if}
+
+{#if crs?.differs && !exporting}
+  <Banner tone="warning">{fmt($t('Export.Crs.WroteOther', 'The export was written in {0}, but the project is on {1}. Check Coordinates, then export again.'), crs.label, crs.project ?? '')}</Banner>
 {/if}
 
 {#if cesiumPushStatus}
