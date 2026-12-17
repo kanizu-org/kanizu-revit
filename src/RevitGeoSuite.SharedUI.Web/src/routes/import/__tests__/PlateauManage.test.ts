@@ -984,6 +984,104 @@ describe('Manage PLATEAU context', () => {
     const payload = { documentId: 'doc-a', revision: 7, entryId: 'link' }
     const result = { ...payload, previousRevision: 7, newRevision: 10, affectedCount: 1, undoable: true }
 
+    const rvt = { ...link, layer: 'rvt', representation: 'linked-rvt', linkStatus: 'loaded', lod: 'LOD2',
+      supportedActions: ['select', 'reload', 'unload', 'remove'] }
+    const confirmation = () => drawer()!.querySelector('dialog[open]')!
+    async function openRvt() {
+      await openLocalOptions()
+      await openInventory(inventory('doc-a', 7, [rvt]))
+    }
+
+    it('shows only stamped LOD and offers Unload only on supported, loaded RVT rows', async () => {
+      await openLocalOptions()
+      await openInventory(inventory('doc-a', 7, [rvt,
+        ...['unloaded', 'locally-unloaded', 'not-found'].map(status => ({ ...rvt, entryId: status, linkStatus: status, lod: null })),
+        ...['linked-dxf', 'ground', 'embedded'].map(representation => ({ ...link, entryId: representation, representation, linkStatus: 'loaded' })),
+        { ...rvt, entryId: 'select-only', supportedActions: ['select'] }]))
+      const loaded = row('link')
+      for (const text of ['LOD2', 'Linked Revit', 'Loaded']) expect(loaded.textContent).toContain(text)
+      for (const label of ['Unload', 'Reload', 'Remove']) expect(hasButton(label, loaded)).toBe(true)
+      expect(hasButton('Refresh', loaded)).toBe(false)
+      expect(row('unloaded').textContent).not.toContain('LOD')
+      expect(row('locally-unloaded').textContent).toContain('Unloaded (local)')
+      expect(rows().filter(item => hasButton('Unload', item))).toEqual([loaded])
+      expect(row('not-found').textContent).toContain('linked Revit file is missing')
+      expect(row('not-found').textContent).not.toContain('re-import the area')
+    })
+
+    it.each(['Unload', 'Reload'])('focuses Cancel and warns that %s clears Undo before sending any RPC', async label => {
+      await openRvt()
+      await click(inDrawer(label))
+      const confirm = confirmation()
+      expect(document.activeElement).toBe(button('Cancel', confirm))
+      expect(confirm.textContent).toContain(`${label} this linked Revit model?`)
+      expect(confirm.textContent).toContain('grid:53394611|shared')
+      expect(confirm.textContent).toContain("cannot be undone and clears Revit's Undo history")
+      if (label === 'Unload') expect(confirm.textContent).toContain('.rvt file stays on disk')
+      await click(button('Cancel', confirm))
+      expect(confirmation()).toBeNull()
+      expect(posted(['plateau.context.reload', 'plateau.context.unload'])).toEqual([])
+    })
+
+    it.each([
+      ['Unload', 'unloaded', 'Unloading linked Revit model…', 'Linked Revit model unloaded. Cannot be undone.'],
+      ['Reload', 'loaded', 'Reloading linked Revit model…', 'Linked Revit model reloaded. Cannot be undone.'],
+      ['Remove', null, 'Removing context…', 'Removed from Revit. Press Ctrl+Z to undo.']
+    ] as const)('confirms RVT %s, invalidates rows and retains the right toast and banner', async (label, linkStatus, progress, title) => {
+      await openRvt()
+      await click(inDrawer(label))
+      if (label === 'Remove') {
+        expect(confirmation().textContent).toContain('.rvt file stays on disk')
+        expect(confirmation().textContent).toContain('Ctrl+Z')
+      }
+      await click(button(label, confirmation()))
+      const action = label.toLowerCase()
+      expect(sent(`plateau.context.${action}`)).toEqual([payload])
+      expect(shown()).toContain(progress)
+      await finishJob(`plateau.context.${action}`, { ...result, action, undoable: label === 'Remove', linkStatus })
+      expect(rows()).toHaveLength(0)
+      expect(shown()).toContain(title)
+      const { get } = await import('svelte/store')
+      const { toasts } = await import('$lib/kit/toast')
+      expect(get(toasts)).toMatchObject([{ title, tone: 'success', message: rvt.partition }])
+    })
+
+    it.each([
+      ['PLATEAU_CONTEXT_FILE_MISSING', 'missing', 'linked Revit file is missing'],
+      ['PLATEAU_CONTEXT_PROTECTED', 'placement-unverified', 'Placement cannot be verified']
+    ])('retains RVT-specific guidance on %s', async (code, error, message) => {
+      await openRvt()
+      await click(inDrawer('Reload'))
+      await click(button('Reload', confirmation()))
+      web.reply(web.next('plateau.context.reload'), { jobId: 'rvt' })
+      await flush()
+      web.event('job.failed', { jobId: 'rvt', code, error })
+      await flush()
+      expect(shown()).toContain(message)
+      expect(shown()).not.toContain('re-import the area')
+    })
+
+    it.each([
+      [rvt, 'Unload', true, 'unloaded', 10], [rvt, 'Reload', true, 'loaded', 10],
+      [rvt, 'Remove', false, null, 10], [link, 'Reload', false, 'loaded', 10],
+      [rvt, 'Unload', false, 'loaded', 10], [rvt, 'Reload', false, undefined, 10],
+      [link, 'Reload', true, undefined, 10], [rvt, 'Remove', true, 'loaded', 10],
+      [rvt, 'Unload', false, 'unloaded', 7], [rvt, 'Reload', false, 'loaded', 6],
+      [link, 'Reload', true, 'loaded', 7.5], [rvt, 'Remove', true, null, '10']
+    ] as const)('refuses malformed mutation completion %#', async (item, label, undoable, linkStatus, newRevision) => {
+      await openLocalOptions()
+      await openInventory(inventory('doc-a', 7, [item]))
+      await click(inDrawer(label))
+      if (item === rvt) await click(button(label, confirmation()))
+      else expect(confirmation()).toBeNull()
+      const action = label.toLowerCase()
+      await finishJob(`plateau.context.${action}`, { ...result, action, undoable, linkStatus, newRevision })
+      expect(shown()).toContain('Revit could not complete the operation')
+      const { get } = await import('svelte/store')
+      const { toasts } = await import('$lib/kit/toast')
+      expect(get(toasts)).toHaveLength(0)
+    })
+
     it('shares the frame inventory with the badge and drops it on a new revision', async () => {
       await openLocalOptions()
       const { projectSnapshot } = await import('$lib/project/snapshot')
@@ -1053,7 +1151,7 @@ describe('Manage PLATEAU context', () => {
       expect(sent('job.cancel')).toEqual([{ jobId: 'committed' }])
       expect(inDrawer('Cancel').disabled).toBe(true)
       web.reply(web.next('job.cancel'), {})
-      web.event('job.completed', { jobId: 'committed', result: { ...result, action: 'reload' } })
+      web.event('job.completed', { jobId: 'committed', result: { ...result, action: 'reload', linkStatus: 'loaded' } })
       await flush()
       expect(shown()).toContain('Linked DXF reloaded.')
       expect(shown()).not.toContain('Operation cancelled.')
@@ -1066,7 +1164,7 @@ describe('Manage PLATEAU context', () => {
       cleanup?.()
       cleanup = undefined
       web.event('document.changed', { documentId: 'doc-b' })
-      await finishJob('plateau.context.reload', { ...result, action: 'reload' })
+      await finishJob('plateau.context.reload', { ...result, action: 'reload', linkStatus: 'loaded' })
       const { get } = await import('svelte/store')
       const { manageJob } = await import('../manage/manageJob')
       const { toasts } = await import('$lib/kit/toast')

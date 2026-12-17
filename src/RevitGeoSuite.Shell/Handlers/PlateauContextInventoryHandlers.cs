@@ -103,6 +103,15 @@ public sealed class PlateauContextReloadHandler(JobManager jobs) : IRpcHandler
     });
 }
 
+public sealed class PlateauContextUnloadHandler(JobManager jobs) : IRpcHandler
+{
+    public string Method => "plateau.context.unload";
+    public Task<object?> HandleAsync(object? payload) => Task.FromResult<object?>(new JobStarted
+    {
+        JobId = PlateauContextAction.Start(jobs, payload, "unload"),
+    });
+}
+
 internal static class PlateauContextAction
 {
     internal static string Start(JobManager jobs, object? payload, string action)
@@ -129,10 +138,10 @@ internal static class PlateauContextAction
                     PlateauContextInventorySelectionService.VerifyContext(ui, documentId, revision, host);
                     ctx.BindDocument(documentId);
                     var entry = PlateauContextInventorySelectionService.Resolve(ui!, documentId, revision, entryId, host);
-                    RevitPlateauContextMutationAdapter.Apply(doc, entry, action, ctx.CancellationToken, ctx.TryCommit);
                     var observer = ProjectObserver.Instance;
-                    if (observer.Ledger.Revision == revision) observer.NoteModelChanged();
-                    return Result(documentId, revision, observer.Ledger.Revision, entry, action);
+                    return ExecuteAndRecord(documentId, revision, entry, action, ctx.TryCommit,
+                        () => observer.Ledger.Revision, observer.NoteModelChanged,
+                        commit => RevitPlateauContextMutationAdapter.Apply(doc, entry, action, ctx.CancellationToken, commit));
                 }).ConfigureAwait(false);
             }
             catch (PlateauContextRefusal ex) { throw new RpcFailureException(ex.Code, ex.Message); }
@@ -140,6 +149,27 @@ internal static class PlateauContextAction
             catch (OperationCanceledException) { throw; }
             catch (Exception) { throw new RpcFailureException(PlateauContextCodes.Unavailable, "Revit could not complete the PLATEAU operation. Check the model."); }
         });
+    }
+
+    internal static PlateauContextMutationResponse ExecuteAndRecord(string documentId, long revision,
+        PlateauContextInventoryEntry entry, string action, Func<bool> tryCommit, Func<long> readRevision,
+        Action noteModelChanged, Action<Func<bool>> apply)
+    {
+        bool commitAccepted = false;
+        bool WrappedTryCommit()
+        {
+            bool accepted = tryCommit();
+            if (accepted) commitAccepted = true;
+            return accepted;
+        }
+
+        try { apply(WrappedTryCommit); }
+        finally
+        {
+            // An irreversible operation can fail verification without raising DocumentChanged.
+            if (commitAccepted && readRevision() == revision) noteModelChanged();
+        }
+        return Result(documentId, revision, readRevision(), entry, action);
     }
 
     internal static void RequireWritable(bool family, bool readOnly, bool modifiable)
@@ -153,8 +183,16 @@ internal static class PlateauContextAction
         PlateauContextInventoryEntry entry, string action) => new()
     {
         DocumentId = documentId, PreviousRevision = previous, NewRevision = current, EntryId = entry.EntryId,
-        Action = action, AffectedCount = entry.Count, Undoable = true, LinkStatus = action == "reload" ? "loaded" : null,
-        Summary = action == "reload" ? "Reloaded PLATEAU linked DXF." : "Removed PLATEAU context. Use Ctrl+Z to undo.",
+        Action = action, AffectedCount = entry.Count,
+        Undoable = action == "remove" || (action == "reload" && entry.Representation == "linked-dxf"),
+        LinkStatus = action == "reload" ? "loaded" : action == "unload" ? "unloaded" : null,
+        Summary = action switch
+        {
+            "unload" => "Unloaded PLATEAU linked Revit model. Cannot be undone.",
+            "reload" when entry.Representation == "linked-rvt" => "Reloaded PLATEAU linked Revit model. Cannot be undone.",
+            "reload" => "Reloaded PLATEAU linked DXF.",
+            _ => "Removed PLATEAU context. Use Ctrl+Z to undo.",
+        },
     };
 }
 

@@ -63,6 +63,78 @@ public sealed class PlateauContextInventoryTests
     }
 
     [Theory]
+    [InlineData("local", "rvt", "grid:53394611|shared", "PLATEAU local 53394611 site")]
+    [InlineData("online", "building", "grid:53394611-13101|shared", "PLATEAU online building 53394611-13101 site")]
+    [InlineData("terrain", "ground", "project", null)]
+    [InlineData("local", "dxf", "grid:x|shared", null)]
+    [InlineData("local", "rvt", "grid:x|view:v", null)]
+    [InlineData("local", "rvt", "grid: x|shared", null)]
+    [InlineData("local", "rvt", "grid:x|y|shared", null)]
+    [InlineData("local", "rvt", "grid:x.rvt|shared", null)]
+    public void Rvt_requires_a_shared_grid_and_known_source(string context, string layer, string partition, string? expected)
+    {
+        var identity = new PlateauContextIdentity(context, layer, partition);
+        Assert.Equal(expected != null, PlateauContextMutation.TryRvtLink(identity, out string stem));
+        Assert.Equal(expected ?? "", stem);
+        Assert.Equal(expected == null ? "unknown" : "linked-rvt", PlateauContextMutation.Representation(identity, "linked-rvt"));
+    }
+
+    [Theory]
+    [InlineData("loaded", "select,reload,unload,remove")]
+    [InlineData("unloaded", "select,reload,remove")]
+    [InlineData("not-found", "select,remove")]
+    [InlineData("locally-unloaded", "select")]
+    [InlineData("unknown", "select")]
+    [InlineData(null, "select")]
+    public void Only_eligible_original_rvt_instances_offer_link_actions(string? status, string actions)
+    {
+        var fact = Stamped(1, "uid", ValidStampKey("uid", "local", "rvt", "grid:1|shared"));
+        fact.Kind = "linked-rvt";
+        fact.LinkStatus = status;
+        PlateauContextInventoryEntry Row() => Assert.Single(PlateauContextInventoryReader.Build("doc", 1, new[] { fact }).Entries);
+        Assert.Equal(status ?? "unknown", Row().LinkStatus);
+        Assert.Equal(actions.Split(','), Row().SupportedActions);
+        fact.ManagedLinkHostIneligible = true;
+        Assert.Equal(new[] { "select" }, Row().SupportedActions);
+        fact.ManagedLinkHostIneligible = false;
+        fact.Pinned = fact.InGroup = fact.SharedLink = true;
+        Assert.Equal(new[] { "pinned", "in-group", "shared-link" }, Row().ProtectionReasons);
+        Assert.Equal(new[] { "select" }, Row().SupportedActions);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Only_unanimous_readable_stamps_surface_lod(bool copy)
+    {
+        var identity = new PlateauContextIdentity("local", "rvt", "grid:LOD2|shared");
+        PlateauContextInventoryElementFacts Member(int id, string? lod, bool broken = false)
+        {
+            var json = new PlateauContextLinkKey(copy ? "source" : "uid" + id, identity, RevA, lod).ToJson();
+            if (broken) json = json.Replace("\"version\":1", "\"version\":99999999999999999999999999999999");
+            var fact = Stamped(id, "uid" + id, json);
+            fact.Kind = "linked-rvt";
+            fact.LinkStatus = "loaded";
+            return fact;
+        }
+        PlateauContextInventoryEntry Row(params PlateauContextInventoryElementFacts[] facts)
+            => Assert.Single(PlateauContextInventoryReader.Build("doc", 1, facts).Entries);
+        var first = Member(1, "LOD2");
+        Assert.Equal("LOD2", Row(first).Lod);
+        Assert.Null(Row(Member(1, null)).Lod);
+        var same = Row(first, Member(2, "LOD2"));
+        Assert.Equal(copy ? "copy" : "ambiguous", same.Status);
+        Assert.Equal("LOD2", same.Lod);
+        Assert.Equal(new[] { "select" }, same.SupportedActions);
+        Assert.Null(Row(first, Member(2, null)).Lod);
+        Assert.Null(Row(first, Member(2, "LOD3")).Lod);
+        var bad = Row(Member(1, "LOD2", broken: true));
+        Assert.Equal("unreadable", bad.Status);
+        Assert.Null(bad.Lod);
+        Assert.Equal(new[] { "select" }, bad.SupportedActions);
+    }
+
+    [Theory]
     [InlineData("loaded", true)]
     [InlineData("unloaded", true)]
     [InlineData("not-found", false)]
@@ -74,6 +146,7 @@ public sealed class PlateauContextInventoryTests
         fact.Kind = "linked-dxf";
         fact.LinkStatus = status;
         PlateauContextInventoryEntry Row() => Assert.Single(PlateauContextInventoryReader.Build("doc", 1, new[] { fact }).Entries);
+        Assert.DoesNotContain("unload", Row().SupportedActions);
         Assert.Equal(reload, Row().SupportedActions.Contains("reload"));
         Assert.Equal(status != "not-found", Row().SupportedActions.Contains("refresh"));
         Assert.Contains("remove", Row().SupportedActions);

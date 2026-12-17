@@ -2,9 +2,13 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Security;
+using System.Security.Cryptography;
 using System.Text;
 
 namespace RevitGeoSuite.PlateauImport;
+
+internal enum ManagedFileProbe { RegularFile, Missing, ReparsePoint, Directory, Unreadable }
 
 /// <summary>
 /// The files of one linked linework run, all inside the project's managed folder. New DXFs are written to a
@@ -18,6 +22,8 @@ namespace RevitGeoSuite.PlateauImport;
 public sealed class PlateauLinkedDxfFiles : IDisposable
 {
     internal const string StagingFolderName = ".kanizu-staging";
+    internal const string RvtProcessingVersion = "plateau-rvt/linked-shared/1";
+    internal Func<string, ManagedFileProbe> ProbeFile { get; set; } = DefaultProbeFile;
 
     private readonly List<Promotion> promotions = new List<Promotion>();
     private readonly HashSet<string> staged = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -28,13 +34,15 @@ public sealed class PlateauLinkedDxfFiles : IDisposable
     internal PlateauLinkedDxfFiles(string directory, bool readOnly = false)
     {
         if (string.IsNullOrWhiteSpace(directory)) throw new ArgumentException("A folder is required.", nameof(directory));
-        Directory = Path.GetFullPath(directory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        Directory = SafeFullPath(directory)?.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+            ?? throw new PlateauLinkedDxfRefusedException("The managed folder path is invalid.");
         StagingDirectory = Path.Combine(Directory, StagingFolderName);
         if (readOnly)
         {
             // Manage must not create staging folders, or clean up files needed by Undo.
             finished = true;
-            if (IsLink(Directory)) throw new PlateauLinkedDxfRefusedException("The managed folder is a link.");
+            if (ProbeFile(Directory) is not (ManagedFileProbe.Directory or ManagedFileProbe.Missing))
+                throw new PlateauLinkedDxfRefusedException("The managed folder is not a readable regular directory.");
             return;
         }
         try
@@ -222,6 +230,28 @@ public sealed class PlateauLinkedDxfFiles : IDisposable
             && PlateauContextOwnership.IsRevision(revision)
             && string.Equals(Path.GetFileNameWithoutExtension(SafeFullPath(path)!), RevisionName(stem, revision), StringComparison.OrdinalIgnoreCase);
 
+    internal bool IsManagedRvtRevisionFile(string path, string stem, string revision)
+    {
+        string? full = SafeFullPath(path);
+        return full is not null && PlateauContextOwnership.IsRevision(revision)
+            && string.Equals(Path.GetDirectoryName(full), Directory, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(Path.GetExtension(full), ".rvt", StringComparison.OrdinalIgnoreCase)
+            && string.Equals(Path.GetFileNameWithoutExtension(full), RevisionName(stem, revision), StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal string? TryReadRvtRevision(string path, string? lod)
+    {
+        if (ProbeFile(path) != ManagedFileProbe.RegularFile) return null;
+        try
+        {
+            using FileStream stream = new(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            using SHA256 sha = SHA256.Create();
+            string hex = BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "").ToLowerInvariant();
+            return PlateauContextOwnership.ComputeRevision(RvtProcessingVersion, "rvt-sha256=" + hex, lod: lod);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SecurityException) { return null; }
+    }
+
     /// <summary>True when <paramref name="directory"/> is this run's managed folder.</summary>
     internal bool IsDirectory(string? directory)
     {
@@ -245,7 +275,7 @@ public sealed class PlateauLinkedDxfFiles : IDisposable
         drawingRevision = null;
         try
         {
-            if (!File.Exists(path) || IsLink(path)) return null;
+            if (ProbeFile(path) != ManagedFileProbe.RegularFile) return null;
             byte[] bytes = File.ReadAllBytes(path);
             string revision = PlateauLinkedDxfPartition.RevisionOf(bytes);
             int headerLength = RefreshComment.Length + 32 + 2;
@@ -358,21 +388,26 @@ public sealed class PlateauLinkedDxfFiles : IDisposable
         {
             return Path.GetFullPath(path);
         }
-        catch (Exception ex) when (ex is ArgumentException || ex is NotSupportedException || ex is PathTooLongException)
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or IOException or UnauthorizedAccessException or SecurityException)
         {
             return null;
         }
     }
 
-    private static bool IsLink(string path)
+    private static bool IsLink(string directory) => DefaultProbeFile(directory) != ManagedFileProbe.Directory;
+
+    private static ManagedFileProbe DefaultProbeFile(string path)
     {
         try
         {
-            return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
+            FileAttributes attrs = File.GetAttributes(path);
+            if ((attrs & FileAttributes.ReparsePoint) != 0) return ManagedFileProbe.ReparsePoint;
+            return (attrs & FileAttributes.Directory) != 0 ? ManagedFileProbe.Directory : ManagedFileProbe.RegularFile;
         }
-        catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { return ManagedFileProbe.Missing; }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or ArgumentException or NotSupportedException or SecurityException)
         {
-            return false;
+            return ManagedFileProbe.Unreadable;
         }
     }
 

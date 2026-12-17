@@ -64,7 +64,7 @@ export async function inspect(snapshot?: ContextIdentity & { title?: string | nu
   }
 }
 
-type Action = 'remove' | 'reload'
+type Action = 'remove' | 'reload' | 'unload'
 interface ManageJob {
   running: boolean
   cancelling: boolean
@@ -72,6 +72,7 @@ interface ManageJob {
   documentId: string
   entryId: string
   partitionLabel: string
+  representation: string
   action: Action
   progress?: JobProgress
   result?: Result
@@ -90,17 +91,21 @@ export function cancelManage() {
   job.handle?.cancel()
 }
 
-export function completion(action: Action) {
+export function completion(action: Action, representation?: string) {
   const $t = get(t)
-  return action === 'remove' ? $t('Import.Manage.Removed', 'Removed from Revit. Press Ctrl+Z to undo.') : $t('Import.Manage.Reloaded', 'Linked DXF reloaded.')
+  if (action === 'remove') return $t('Import.Manage.Removed', 'Removed from Revit. Press Ctrl+Z to undo.')
+  if (action === 'unload') return $t('Import.Manage.UnloadedOk', 'Linked Revit model unloaded. Cannot be undone.')
+  if (representation === 'linked-rvt') return $t('Import.Manage.ReloadedRvt', 'Linked Revit model reloaded. Cannot be undone.')
+  return $t('Import.Manage.Reloaded', 'Linked DXF reloaded.')
 }
 
 export async function runManage(entry: ContextEntry, action: Action) {
   const view = get(manageInventory)
   if (get(manageJob)?.running || view.kind !== 'ready' || !view.inventory.entries.includes(entry) || !entry.supportedActions.includes(action)) return
   const { documentId, revision } = view.inventory
-  const entryId = entry.entryId
-  const job: ManageJob = { documentId, entryId, action, partitionLabel: entry.partition, running: true, cancelling: false, protectionReasons: [], cancelled: false }
+  const { entryId, representation } = entry
+  const job: ManageJob = { documentId, entryId, action, representation, partitionLabel: entry.partition,
+    running: true, cancelling: false, protectionReasons: [], cancelled: false }
   manageJob.set(job)
   try {
     const handle = startJob<Result>(`plateau.context.${action}`, { documentId, revision, entryId }, {
@@ -108,11 +113,15 @@ export async function runManage(entry: ContextEntry, action: Action) {
     })
     manageJob.set({ ...job, handle })
     const result = await handle.result
-    if (result?.documentId !== documentId || result.entryId !== entryId || result.previousRevision !== revision || result.action !== action) throw new Error()
+    const expectedUndoable = action === 'remove' || (action === 'reload' && representation === 'linked-dxf')
+    const expectedLinkStatus = action === 'reload' ? 'loaded' : action === 'unload' ? 'unloaded' : null
+    if (result?.documentId !== documentId || result.entryId !== entryId || result.previousRevision !== revision
+      || typeof result.newRevision !== 'number' || !Number.isInteger(result.newRevision) || result.newRevision <= revision
+      || result.action !== action || result.undoable !== expectedUndoable || (result.linkStatus ?? null) !== expectedLinkStatus) throw new Error()
     manageJob.set({ ...job, running: false, result })
     if (get(activeDocument) === documentId) {
       if (key && key.revision < result.newRevision) invalidate({ kind: 'stale', reason: 'revision' })
-      toasts.show({ tone: 'success', title: completion(action), message: entry.partition })
+      toasts.show({ tone: 'success', title: completion(action, representation), message: entry.partition })
     }
   } catch (err) {
     const cancelled = err instanceof JobCancelledError

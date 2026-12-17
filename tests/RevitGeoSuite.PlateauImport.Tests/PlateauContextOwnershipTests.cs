@@ -33,6 +33,28 @@ public sealed class PlateauContextOwnershipTests
         Assert.Equal(RevB, parsed.Revision);
     }
 
+    [Fact]
+    public void Only_canonical_optional_lods_round_trip_as_the_last_property()
+    {
+        Assert.True(PlateauContextOwnership.IsKnownLayer("rvt"));
+        var identity = new PlateauContextIdentity("local", "rvt", "grid:1|shared");
+        var legacy = new PlateauContextLinkKey("uid", identity, RevA, null).ToJson();
+        Assert.True(PlateauContextLinkKey.TryParse(legacy, out var old));
+        Assert.Null(old!.Lod);
+        foreach (var lod in new[] { "LOD0", "LOD1", "LOD2", "LOD3", "LOD4" })
+        {
+            string json = new PlateauContextLinkKey("uid", identity, RevA, lod).ToJson();
+            Assert.Equal(legacy.Replace("}", ",\"lod\":\"" + lod + "\"}"), json);
+            Assert.True(PlateauContextLinkKey.TryParse(json, out var parsed));
+            Assert.Equal(lod, parsed!.Lod);
+        }
+        foreach (string invalid in new[] { "", "2", "lod2", "LOD5", "C:/a.rvt" })
+        {
+            Assert.Throws<ArgumentException>(() => new PlateauContextLinkKey("uid", identity, RevA, invalid));
+            Assert.False(PlateauContextLinkKey.TryParse(legacy.Replace("}", ",\"lod\":\"" + invalid + "\"}"), out _));
+        }
+    }
+
     public static IEnumerable<object?[]> InvalidKeys()
     {
         string rev = new('a', 64);
@@ -43,6 +65,10 @@ public sealed class PlateauContextOwnershipTests
         yield return new object?[] { "not json" };
         yield return new object?[] { "[]" };
         yield return new object?[] { Body(version: "2") };
+        yield return new object?[] { Body(version: "99999999999999999999999999999999") };
+        yield return new object?[] { Body(version: "-99999999999999999999999999999999") };
+        foreach (string value in new[] { "null", "2", "\"LOD2\",\"lod\":\"LOD2\"", "\"LOD2\",\"path\":\"x\"" })
+            yield return new object?[] { Body().Replace("}", ",\"lod\":" + value + "}") };
         yield return new object?[] { Body(version: "1.0") };
         yield return new object?[] { Body(version: "\"1\"") };
         yield return new object?[] { Body(uid: "\"\"") };

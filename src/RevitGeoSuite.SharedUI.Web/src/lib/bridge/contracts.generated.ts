@@ -2475,6 +2475,7 @@ export interface RpcMethods {
   'plateau.context.reload': { request: PlateauContextEntryActionRequest; response: JobStarted }
   'plateau.context.remove': { request: PlateauContextEntryActionRequest; response: JobStarted }
   'plateau.context.select': { request: PlateauContextSelectRequest; response: PlateauContextSelectResponse }
+  'plateau.context.unload': { request: PlateauContextEntryActionRequest; response: JobStarted }
   'plateau.exportContext': { request: PlateauContextExportRequest; response: JobStarted }
   'plateau.exportContext.prepare': { request: PlateauContextExportRequest; response: JobStarted }
   'plateau.importGround': { request: PlateauGroundImportRequest; response: JobStarted }

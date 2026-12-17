@@ -30,6 +30,7 @@
   const view = $derived($manageInventory)
   const job = $derived($manageJob?.documentId === $activeDocument ? $manageJob : null)
   let removing = $state.raw<ContextEntry | null>(null)
+  let confirmingRvt = $state.raw<{ entry: ContextEntry; action: 'unload' | 'reload' } | null>(null)
   let selecting = $state<string | null>(null)
   const working = $derived(view.kind === 'loading' || selecting !== null || !!$manageJob?.running)
   /** What Revit answered to the last Select in Revit. Only a confirmed, non-zero count is a success. */
@@ -76,7 +77,8 @@
     ['building', $t('Import.Selection.Feature.Building', 'Buildings')], ['road', $t('Import.Selection.Feature.Road', 'Roads')],
     ['sidewalk', $t('Import.Selection.Feature.Sidewalk', 'Sidewalks')], ['bridge', $t('Import.Selection.Feature.Bridge', 'Bridges')],
     ['vegetation', $t('Import.Selection.Feature.Vegetation', 'Vegetation')], ['landUse', $t('Import.Selection.Feature.LandUse', 'Land use')],
-    ['ground', $t('Import.Manage.Ground', 'Ground')], ['relief', $t('Import.Manage.Terrain', 'Terrain')], ['dxf', $t('Import.Manage.Dxf', 'Linked DXF')]
+    ['ground', $t('Import.Manage.Ground', 'Ground')], ['relief', $t('Import.Manage.Terrain', 'Terrain')], ['dxf', $t('Import.Manage.Dxf', 'Linked DXF')],
+    ['rvt', $t('Import.Manage.Rvt', 'Linked Revit')]
   ]))
   const sourceName = (group: ContextGroup) => sources.get(group.contextId) ?? (group.contextId || $t('Import.Manage.Unknown.Source', 'Unknown source'))
   // The added local themes carry the names the Select step gives their categories.
@@ -93,11 +95,11 @@
 
   const representations = $derived(new Map([
     ['embedded', $t('Import.Manage.Embedded', 'Embedded')], ['ground', $t('Import.Manage.Toposolid', 'Toposolid')],
-    ['linked-dxf', $t('Import.Manage.Dxf', 'Linked DXF')]
+    ['linked-dxf', $t('Import.Manage.Dxf', 'Linked DXF')], ['linked-rvt', $t('Import.Manage.Rvt', 'Linked Revit')]
   ]))
   const linkLabels = $derived(new Map([
     ['loaded', $t('Import.Manage.Loaded', 'Loaded')], ['unloaded', $t('Import.Manage.Unloaded', 'Unloaded')],
-    ['not-found', $t('Import.Manage.Missing', 'File missing')]
+    ['not-found', $t('Import.Manage.Missing', 'File missing')], ['locally-unloaded', $t('Import.Manage.LocallyUnloaded', 'Unloaded (local)')]
   ]))
   const reasons = $derived(new Map([
     ['pinned', $t('Import.Manage.Pinned', 'Pinned')], ['in-group', $t('Import.Manage.Group', 'In a group')],
@@ -105,10 +107,13 @@
     ['painted', $t('Import.Manage.Painted', 'Painted faces')], ['has-dependents', $t('Import.Manage.Dependents', 'Dependent elements')],
     ['has-subdivisions', $t('Import.Manage.Subdivisions', 'Subdivisions')], ['has-inserts', $t('Import.Manage.Inserts', 'Inserts')],
     ['has-excavations', $t('Import.Manage.Excavations', 'Excavations')], ['moved-or-reanchored', $t('Import.Manage.Moved', 'Placement changed')],
+    ['placement-unverified', $t('Import.Manage.PlacementUnverified', 'Placement cannot be verified')],
     ['unmanaged-file', $t('Import.Manage.Unmanaged', 'Not the managed file')]
   ]))
   const explain = (codes: string[]) => codes.map(code => reasons.get(code)).filter(Boolean).join(' · ')
   const missing = $derived($t('Import.Manage.Restore', 'The linked DXF file is missing from the project\'s _PLATEAU folder. Restore the file and reload it, or remove this link and re-import the area.'))
+  const missingRvt = $derived($t('Import.Manage.RestoreRvt', 'The linked Revit file is missing from the project\'s _PLATEAU folder. Restore the file and reload it, or remove this link.'))
+  const missingFor = (representation: string) => representation === 'linked-rvt' ? missingRvt : missing
   const errors = $derived<Record<Refusal, string>>({
     'no-project': $t('Import.Manage.NoProject.Title', 'No project is open'),
     stale: $t('Import.Manage.Stale.Revision.Title', 'The project changed'),
@@ -128,6 +133,7 @@
       ticket++
       selecting = null
       removing = null
+      confirmingRvt = null
       outcome = null
       if (open) void tick().then(() => {
         if (dialog && !dialog.contains(document.activeElement)) dialog.querySelector<HTMLElement>('[data-manage-recheck]')?.focus()
@@ -175,6 +181,12 @@
     removing = entry
     await tick()
     dialog?.querySelector<HTMLElement>('[data-cancel-remove]')?.focus()
+  }
+
+  async function confirmRvtAction(entry: ContextEntry, action: 'unload' | 'reload') {
+    confirmingRvt = { entry, action }
+    await tick()
+    dialog?.querySelector<HTMLElement>('[data-cancel-rvt-action]')?.focus()
   }
 
   async function select(entry: ContextEntry) {
@@ -263,12 +275,16 @@
           <section aria-live="polite" class="flex flex-col gap-1.5 text-small">
             <span class="break-all font-mono">{job.partitionLabel}</span>
             {#if job.running}
-              <Progress label={job.action === 'remove' ? $t('Import.Manage.Removing', 'Removing context…') : $t('Import.Manage.Reloading', 'Reloading linked DXF…')} value={job.progress?.percent == null ? null : job.progress.percent / 100} />
+              {@const label = job.action === 'remove' ? $t('Import.Manage.Removing', 'Removing context…')
+                : job.action === 'unload' ? $t('Import.Manage.Unloading', 'Unloading linked Revit model…')
+                : job.representation === 'linked-rvt' ? $t('Import.Manage.ReloadingRvt', 'Reloading linked Revit model…')
+                : $t('Import.Manage.Reloading', 'Reloading linked DXF…')}
+              <Progress {label} value={job.progress?.percent == null ? null : job.progress.percent / 100} />
               <Button disabled={job.cancelling} onclick={cancelManage}>{$t('Common.Cancel', 'Cancel')}</Button>
             {:else if job.result}
-              <p class="text-success-text">{completion(job.action)}</p>
+              <p class="text-success-text">{completion(job.action, job.representation)}</p>
             {:else if job.error}
-              <p role="alert" class="text-destructive-text">{errors[job.error]} {explain(job.protectionReasons)}</p>
+              <p role="alert" class="text-destructive-text">{job.error === 'missing' ? missingFor(job.representation) : errors[job.error]} {explain(job.protectionReasons)}</p>
             {:else if job.cancelled}
               {$t('Import.Manage.Cancelled', 'Operation cancelled.')}
             {/if}
@@ -350,7 +366,11 @@
                           {$t('Import.Manage.Select', 'Select in Revit')}
                         </Button>
                         {#if entry.supportedActions.includes('reload') && entry.linkStatus !== 'not-found'}
-                          <Button size="sm" icon="refresh-cw" disabled={working} onclick={() => runManage(entry, 'reload')}>{$t('Import.Manage.Reload', 'Reload')}</Button>
+                          <Button size="sm" icon="refresh-cw" disabled={working} onclick={() => entry.representation === 'linked-rvt'
+                            ? confirmRvtAction(entry, 'reload') : runManage(entry, 'reload')}>{$t('Import.Manage.Reload', 'Reload')}</Button>
+                        {/if}
+                        {#if entry.representation === 'linked-rvt' && entry.linkStatus === 'loaded' && entry.supportedActions.includes('unload')}
+                          <Button size="sm" disabled={working} onclick={() => confirmRvtAction(entry, 'unload')}>{$t('Import.Manage.Unload', 'Unload')}</Button>
                         {/if}
                         {#if entry.supportedActions.includes('refresh') && entry.status === 'original' && !entry.isProtected && entry.linkStatus !== 'not-found' && parsePartition(entry)}
                           <Button size="sm" disabled={working} onclick={() => {
@@ -363,7 +383,7 @@
                           <Button size="sm" icon="trash-2" disabled={working} onclick={() => confirmRemoval(entry)}>{$t('Import.Manage.Remove', 'Remove')}</Button>
                         {/if}
                       </div>
-                      {#if entry.linkStatus === 'not-found'}<p class="text-small text-muted-foreground">{missing}</p>{/if}
+                      {#if entry.linkStatus === 'not-found'}<p class="text-small text-muted-foreground">{missingFor(entry.representation)}</p>{/if}
                       {#if outcome?.entryId === entry.entryId}
                         <p role={outcome.ok ? 'status' : 'alert'} class="text-small font-medium {outcome.ok ? 'text-success-text' : 'text-destructive-text'}">{outcome.message}</p>
                       {/if}
@@ -411,12 +431,31 @@
         <Button data-manage-close onclick={close}>{$t('Common.Close', 'Close')}</Button>
         <p class="text-caption text-muted-foreground">{$t('Import.Manage.Links', 'The Revit API cannot unload CAD links. Use Manage Links in Revit.')}</p>
       </footer>
+      {#if confirmingRvt}
+        {@const { entry, action } = confirmingRvt}
+        {@const title = action === 'unload' ? $t('Import.Manage.ConfirmUnload', 'Unload this linked Revit model?')
+          : $t('Import.Manage.ConfirmReloadRvt', 'Reload this linked Revit model?')}
+        <Dialog open size="sm" {title} closeLabel={$t('Common.Close', 'Close')} onclose={() => (confirmingRvt = null)}>
+          <p class="break-all font-mono">{entry.partition} · {elements(entry.count)}</p>
+          <p>{action === 'unload'
+            ? $t('Import.Manage.UnloadWarn', 'Unloading a linked Revit model cannot be undone and clears Revit\'s Undo history.')
+            : $t('Import.Manage.ReloadRvtWarn', 'Reloading a linked Revit model cannot be undone and clears Revit\'s Undo history.')}</p>
+          {#if action === 'unload'}<p>{$t('Import.Manage.KeepRvt', 'The .rvt file stays on disk.')}</p>{/if}
+          {#snippet footer()}
+            <Button data-cancel-rvt-action onclick={() => (confirmingRvt = null)}>{$t('Common.Cancel', 'Cancel')}</Button>
+            <Button variant="danger" disabled={working} onclick={() => { void runManage(entry, action); confirmingRvt = null }}>
+              {action === 'unload' ? $t('Import.Manage.Unload', 'Unload') : $t('Import.Manage.Reload', 'Reload')}
+            </Button>
+          {/snippet}
+        </Dialog>
+      {/if}
       {#if removing}
         {@const entry = removing}
         <Dialog open size="sm" title={$t('Import.Manage.Confirm', 'Remove this context from Revit?')} closeLabel={$t('Common.Close', 'Close')} onclose={() => (removing = null)}>
           <p class="break-all font-mono">{entry.partition} · {elements(entry.count)}</p>
           <p>{$t('Import.Manage.Undo', 'You can undo this change in Revit with Ctrl+Z.')}</p>
           {#if entry.representation === 'linked-dxf'}<p>{$t('Import.Manage.Keep', 'The .dxf file stays on disk.')}</p>{/if}
+          {#if entry.representation === 'linked-rvt'}<p>{$t('Import.Manage.KeepRvt', 'The .rvt file stays on disk.')}</p>{/if}
           {#snippet footer()}
             <Button data-cancel-remove onclick={() => (removing = null)}>{$t('Common.Cancel', 'Cancel')}</Button>
             <Button variant="danger" disabled={working} onclick={() => { void runManage(entry, 'remove'); removing = null }}>{$t('Import.Manage.Remove', 'Remove')}</Button>
