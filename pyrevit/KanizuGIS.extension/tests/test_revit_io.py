@@ -91,7 +91,7 @@ class CommitTests(unittest.TestCase):
         with open(self.revit_io.__file__, "rb") as handle:
             source = handle.read().decode("utf-8")
         self.assertEqual(source.count(u".Commit()"), 1)
-        self.assertEqual(source.count(u"        commit(transaction)\n"), 4)
+        self.assertEqual(source.splitlines().count(u"        commit(transaction)"), 4)
 
 
 if __name__ == "__main__":
