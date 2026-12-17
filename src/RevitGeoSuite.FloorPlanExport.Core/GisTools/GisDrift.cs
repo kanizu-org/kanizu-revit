@@ -434,12 +434,10 @@ public static class GisDrift
         }
 
         JToken? version = root["version"];
-        // Kanizu writes the version as an integer (a u32); a number equal to it, such as 1.0, is the same version.
-        if (version is not JValue { Type: JTokenType.Integer or JTokenType.Float } number ||
-            !TryFiniteDouble(number, out double versionNumber) ||
-            versionNumber != Version)
+        // Kanizu reads the version as an integer (a u32) and refuses 1.0, so this does too.
+        if (version is not JValue { Type: JTokenType.Integer, Value: long versionNumber } || versionNumber != Version)
         {
-            throw new FormatException($"The drift file is version {version}; this tool reads version {Version}. Update Kanizu Revit.");
+            throw new FormatException($"The drift file is version {version?.ToString(Formatting.None)}; this tool reads version {Version}. Update Kanizu Revit.");
         }
 
         string model = StringField(root, "model", "root");

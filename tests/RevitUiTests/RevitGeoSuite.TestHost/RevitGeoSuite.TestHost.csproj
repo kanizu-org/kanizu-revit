@@ -19,11 +19,20 @@
       <HintPath>$(RevitInstallDir)\RevitAPIUI.dll</HintPath>
       <Private>false</Private>
     </Reference>
-    <Reference Include="System.Web.Extensions" />
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(TargetFramework)' == 'net48'">
     <Reference Include="System.Drawing" />
     <Reference Include="UIAutomationClient" />
     <Reference Include="UIAutomationTypes" />
   </ItemGroup>
+
+  <!-- On .NET, UI Automation comes with WPF and System.Drawing with Windows Forms. -->
+  <PropertyGroup Condition="'$(TargetFramework)' != 'net48'">
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+  </PropertyGroup>
 
   <!-- The installer packs bin\Deploy\; test code must never land there. -->
   <Target Name="KeepOutOfDeploy" BeforeTargets="Build">

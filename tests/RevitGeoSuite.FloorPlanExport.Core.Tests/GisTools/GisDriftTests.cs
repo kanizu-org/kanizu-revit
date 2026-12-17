@@ -86,12 +86,18 @@ public sealed class GisDriftTests
     }
 
     [Fact]
-    public void AcceptsVersionOneWrittenAsADecimal()
+    public void ReadsVersionOneOnlyAsAnInteger()
     {
-        string text = Text(new[] { Entry("name", "北") }).Replace("\"version\": 1,", "\"version\": 1.0,");
-
-        Assert.Contains("1.0", text);
+        string text = Text(new[] { Entry("name", "北") });
+        Assert.Contains("\"version\": 1,", text);
         Assert.Equal("北", GisDrift.Parse(text).Rows[0].Gdb);
+
+        // Kanizu reads the version as a u32 and refuses 1.0; so does this.
+        string decimalVersion = text.Replace("\"version\": 1,", "\"version\": 1.0,");
+        Assert.Contains("1.0", decimalVersion);
+        FormatException error = Assert.Throws<FormatException>(() => GisDrift.Parse(decimalVersion));
+        Assert.Contains("version 1.0", error.Message);
+        Assert.Throws<FormatException>(() => GisDrift.Parse(text.Replace("\"version\": 1,", "\"version\": \"1\",")));
     }
 
     [Fact]

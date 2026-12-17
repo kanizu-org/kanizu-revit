@@ -27,30 +27,36 @@ public sealed class Tiles3DPreciseCrsAnchorRebaser
         double cy = package.BoundingBox[1];
         double cz = package.BoundingBox[2];
 
-        // Compute the centroid's true CRS projected coordinates.
-        // Local EW/NS meters correspond directly to CRS easting/northing differences because
-        // Revit's shared coordinate system is aligned to the project CRS.
+        // Shared east/north metres are grid metres, turned by the meridian convergence when the
+        // model points to true north. Turn every offset onto the grid here, once, by the convergence
+        // at the original anchor: the anchor the model was drawn from. Turning only the centroid, or
+        // again by the convergence at the centroid, moves an unchanged element whenever the rest of
+        // the export moves the centroid.
+        double gridRotation = Tiles3DExactPlacement.GridRotationRadians(package.ReferenceContext);
+        (double gridEast, double gridNorth) = Tiles3DExactPlacement.ToGrid(cx, cy, gridRotation);
         ProjectedCoordinate centroidProjected = new ProjectedCoordinate(
-            package.ReferenceContext.AnchorProjectedCoordinate.Easting + cx,
-            package.ReferenceContext.AnchorProjectedCoordinate.Northing + cy);
+            package.ReferenceContext.AnchorProjectedCoordinate.Easting + gridEast,
+            package.ReferenceContext.AnchorProjectedCoordinate.Northing + gridNorth);
 
         // Unproject through the real Transverse Mercator inverse to get true WGS84 lat/lon.
         GeographicCoordinate centroidGeo = coordinateTransformer.Unproject(
             centroidProjected,
             package.ReferenceContext.ProjectCrs);
 
-        // Shift every vertex so geometry is expressed relative to the building centroid.
+        // Express every vertex as a grid offset from the building centroid.
+        Tiles3DPoint ToCentroidGrid(Tiles3DPoint point)
+        {
+            (double east, double north) = Tiles3DExactPlacement.ToGrid(point.X - cx, point.Y - cy, gridRotation);
+            return new Tiles3DPoint(east, north, point.Z - cz);
+        }
+
         foreach (Tiles3DMeshPrimitive mesh in package.Meshes)
         {
             List<Tiles3DTriangle> triangles = mesh.Triangles;
             for (int i = 0; i < triangles.Count; i++)
             {
                 Tiles3DTriangle t = triangles[i];
-                triangles[i] = new Tiles3DTriangle(
-                    new Tiles3DPoint(t.A.X - cx, t.A.Y - cy, t.A.Z - cz),
-                    new Tiles3DPoint(t.B.X - cx, t.B.Y - cy, t.B.Z - cz),
-                    new Tiles3DPoint(t.C.X - cx, t.C.Y - cy, t.C.Z - cz),
-                    t.MaterialColor);
+                triangles[i] = new Tiles3DTriangle(ToCentroidGrid(t.A), ToCentroidGrid(t.B), ToCentroidGrid(t.C), t.MaterialColor);
             }
 
             // Only adjust the floor elevation for elements that have a real level assigned.
@@ -70,6 +76,12 @@ public sealed class Tiles3DPreciseCrsAnchorRebaser
         package.ReferenceContext.AnchorLongitude = centroidGeo.Longitude;
         package.ReferenceContext.AnchorElevationMeters += cz;
         package.ReferenceContext.AnchorProjectedCoordinate = centroidProjected;
+
+        // The offsets now point to grid north, so exact placement must not turn them again.
+        if (package.ReferenceContext.NorthReference == NorthReference.TrueNorth)
+        {
+            package.ReferenceContext.NorthReference = NorthReference.GridNorth;
+        }
 
         // Rebuild bounding box — centroid is now (0, 0, 0) so only half-extents remain.
         package.BoundingBox = BuildBoundingBox(package.Meshes);

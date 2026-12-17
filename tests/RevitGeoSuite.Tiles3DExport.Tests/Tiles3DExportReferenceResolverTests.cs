@@ -88,18 +88,44 @@ public sealed class Tiles3DExportReferenceResolverTests
         Assert.Equal(20.0d, Resolve(state, Tiles3DExportReferenceSource.CanonicalOrigin).AnchorElevationMeters, 9);
     }
 
+    [Theory]
+    [InlineData(Tiles3DExportReferenceSource.WorkingProjectBasePoint, NorthReference.TrueNorth)]
+    [InlineData(Tiles3DExportReferenceSource.CanonicalOrigin, NorthReference.GridNorth)]
+    [InlineData(Tiles3DExportReferenceSource.CanonicalOrigin, null)]
+    public void TheAnchorCarriesTheModelsNorthReference(Tiles3DExportReferenceSource source, NorthReference? northReference)
+    {
+        Tiles3DExportReferenceContext reference = Resolve(Reanchored(), source, northReference: northReference);
+
+        Assert.Equal(northReference, reference.NorthReference);
+        Assert.Equal(northReference, reference.Copy().NorthReference);
+    }
+
+    [Fact]
+    public void WithoutASavedWorkingBaseTheEstimateCarriesTheModelsNorthReference()
+    {
+        CurrentProjectStateSummary state = Reanchored();
+        state.StoredWorkingProjectBasePoint = null;
+
+        Tiles3DExportReferenceContext reference = Resolve(state, Tiles3DExportReferenceSource.WorkingProjectBasePoint, northReference: NorthReference.TrueNorth);
+
+        Assert.Equal("Revit Project Base Point", reference.Title);
+        Assert.Equal(NorthReference.TrueNorth, reference.NorthReference);
+    }
+
     private static double PublishedHeight(Tiles3DExportReferenceContext reference, double levelInternalMeters) =>
         reference.AnchorElevationMeters + ((levelInternalMeters / FeetToMeters) - reference.AnchorZFeet) * FeetToMeters;
 
     private static Tiles3DExportReferenceContext Resolve(
         CurrentProjectStateSummary state,
         Tiles3DExportReferenceSource source,
-        double originElevation = 20.0d)
+        double originElevation = 20.0d,
+        NorthReference? northReference = null)
     {
         GeoProjectInfo info = new()
         {
             ProjectCrs = Epsg6677,
             Origin = new ProjectOrigin { Latitude = 36.0d, Longitude = 139.8333333333d, ElevationMeters = originElevation },
+            NorthReference = northReference,
         };
         return new Tiles3DExportReferenceResolver(new CoordinateTransformer(new CrsRegistry())).Resolve(state, info, source)!;
     }

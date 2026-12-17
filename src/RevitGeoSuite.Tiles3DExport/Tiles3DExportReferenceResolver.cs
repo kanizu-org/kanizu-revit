@@ -45,7 +45,8 @@ public sealed class Tiles3DExportReferenceResolver
                     AnchorElevationMeters = LiveSharedElevationMeters(currentState.ProjectBasePoint) ?? currentState.StoredWorkingProjectBasePoint.Origin.ElevationMeters,
                     AnchorXFeet = currentState.ProjectBasePoint.XFeet,
                     AnchorYFeet = currentState.ProjectBasePoint.YFeet,
-                    AnchorZFeet = currentState.ProjectBasePoint.ZFeet
+                    AnchorZFeet = currentState.ProjectBasePoint.ZFeet,
+                    NorthReference = info.NorthReference
                 };
             }
 
@@ -70,7 +71,8 @@ public sealed class Tiles3DExportReferenceResolver
                     AnchorElevationMeters = elevationMeters,
                     AnchorXFeet = currentState.ProjectBasePoint.XFeet,
                     AnchorYFeet = currentState.ProjectBasePoint.YFeet,
-                    AnchorZFeet = currentState.ProjectBasePoint.ZFeet
+                    AnchorZFeet = currentState.ProjectBasePoint.ZFeet,
+                    NorthReference = info.NorthReference
                 };
             }
         }
@@ -90,7 +92,8 @@ public sealed class Tiles3DExportReferenceResolver
             AnchorElevationMeters = LiveSharedElevationMeters(currentState.SurveyPoint) ?? info.Origin.ElevationMeters,
             AnchorXFeet = currentState.SurveyPoint.XFeet,
             AnchorYFeet = currentState.SurveyPoint.YFeet,
-            AnchorZFeet = currentState.SurveyPoint.ZFeet
+            AnchorZFeet = currentState.SurveyPoint.ZFeet,
+            NorthReference = info.NorthReference
         };
     }
 

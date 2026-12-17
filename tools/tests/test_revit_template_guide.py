@@ -394,6 +394,8 @@ class Revit2027CiCoverageTests(unittest.TestCase):
             r"tests\RevitGeoSuite.Georeference.Tests\RevitGeoSuite.Georeference.Tests.csproj",
             r"tests\RevitGeoSuite.Validation.Tests\RevitGeoSuite.Validation.Tests.csproj",
             r"tests\RevitGeoSuite.Verticals.Tests\RevitGeoSuite.Verticals.Tests.csproj",
+            r"tests\RevitUiTests\RevitGeoSuite.TestHost\RevitGeoSuite.TestHost.csproj",
+            r"tests\RevitUiTests\RevitGeoSuite.TestHost.Loader\RevitGeoSuite.TestHost.Loader.csproj",
         }
         missing = required_projects - projects
         self.assertEqual(missing, set(), msg=f"RevitGeoSuite.AddIn.slnf is missing: {sorted(missing)}")

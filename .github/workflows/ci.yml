@@ -145,8 +145,8 @@ jobs:
       run: npm run check
 
   # Revit 2027 loads add-ins on .NET 10. Builds and tests the add-in and its tests as
-  # net10.0-windows. The UI test tools under tests/RevitUiTests drive Revit 2024 on the build PC
-  # and stay out of this build (RevitGeoSuite.AddIn.slnf).
+  # net10.0-windows, with the UI test host and its loader (RevitGeoSuite.AddIn.slnf) so they keep
+  # compiling for Revit 2027. The UI test runner, a net8.0 program outside Revit, stays out.
   build-and-test-revit2027:
     needs: build-draco
     runs-on: windows-latest

@@ -24,6 +24,14 @@ public sealed class Tiles3DExportReferenceContext
 
     public double AnchorZFeet { get; set; }
 
+    /// <summary>
+    /// Which north the model's shared coordinates point to: grid north (also when absent, as on
+    /// older models) or true north, turned from the grid by the meridian convergence.
+    /// <see cref="Tiles3DPreciseCrsAnchorRebaser"/> turns true north offsets onto the grid and then
+    /// sets this to grid north, because the package's offsets then point there.
+    /// </summary>
+    public NorthReference? NorthReference { get; set; }
+
     public Tiles3DExportReferenceContext Copy()
     {
         return new Tiles3DExportReferenceContext
@@ -41,7 +49,8 @@ public sealed class Tiles3DExportReferenceContext
             AnchorElevationMeters = AnchorElevationMeters,
             AnchorXFeet = AnchorXFeet,
             AnchorYFeet = AnchorYFeet,
-            AnchorZFeet = AnchorZFeet
+            AnchorZFeet = AnchorZFeet,
+            NorthReference = NorthReference
         };
     }
 }

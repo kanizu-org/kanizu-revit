@@ -35,6 +35,33 @@ public sealed class Tiles3DPreciseCrsAnchorRebaserTests
         Assert.Equal(0d, triangle.A.Z, precision: 6);
     }
 
+    [Theory]
+    [InlineData(NorthReference.GridNorth)]
+    [InlineData(NorthReference.TrueNorth)]
+    public void Rebase_turns_a_true_north_centroid_offset_onto_the_grid(NorthReference northReference)
+    {
+        // Tokyo Station, west of zone IX's central meridian: true north leans east of grid north.
+        Tiles3DExportPackage package = BuildPackage(
+            anchorLat: 35.6812d,
+            anchorLon: 139.7671d,
+            anchorEasting: -5995.185d,
+            anchorNorthing: -35367.23d,
+            anchorElevation: 0d,
+            triangleOffset: new Tiles3DPoint(0d, 400d, 0d));
+        package.ReferenceContext.NorthReference = northReference;
+
+        new Tiles3DPreciseCrsAnchorRebaser(new CoordinateTransformer(new CrsRegistry())).Rebase(package);
+
+        double gamma = JapanGeodesyMath.ComputeMeridianConvergenceRadians(35.6812d, 139.7671d, 6677);
+        double expectedEastShift = northReference == NorthReference.TrueNorth ? -400d * System.Math.Sin(gamma) : 0d;
+        Assert.Equal(-5995.185d + expectedEastShift, package.ReferenceContext.AnchorProjectedCoordinate.Easting, 6);
+        if (northReference == NorthReference.TrueNorth)
+        {
+            // About 0.27 m east over 400 m, as Kanizu's ground_to_grid_jgd gives.
+            Assert.InRange(expectedEastShift, 0.26d, 0.28d);
+        }
+    }
+
     [Fact]
     public void Rebase_sets_anchor_to_true_unprojected_centroid()
     {

@@ -112,7 +112,8 @@ Source: "{#DistDir}\KanizuRevit.addin"; DestDir: "{#AddinsRoot}"; Flags: ignorev
 function InitializeSetup(): Boolean;
 begin
   Result := True;
-  if not FileExists(ExpandConstant('{pf}\Autodesk\Revit {#RevitMajorYear}\Revit.exe')) then
+  // A /SILENT or /VERYSILENT install has no one to answer the question: install anyway.
+  if not WizardSilent() and not FileExists(ExpandConstant('{pf}\Autodesk\Revit {#RevitMajorYear}\Revit.exe')) then
   begin
     if MsgBox(
       'Autodesk Revit {#RevitMajorYear} was not detected on this machine.'#13#10#13#10 +
