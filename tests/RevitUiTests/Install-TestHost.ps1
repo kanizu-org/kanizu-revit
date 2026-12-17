@@ -58,8 +58,10 @@ if ($Uninstall) {
 . (Join-Path $PSScriptRoot 'Find-DotnetSdk.ps1')
 $dotnet = Find-DotnetSdk
 Write-Host "Using $dotnet"
+# -RevitYear also picks the target framework (net48 for 2024, net10.0-windows for 2027). Every year
+# builds into the same bin\Tests\<project>\ folder, so it then holds that year's build.
 foreach ($name in 'RevitGeoSuite.TestHost', 'RevitGeoSuite.TestHost.Loader') {
-    & $dotnet build (Join-Path $PSScriptRoot "$name\$name.csproj") -c Release
+    & $dotnet build (Join-Path $PSScriptRoot "$name\$name.csproj") -c Release -p:RevitYear=$RevitYear
     if ($LASTEXITCODE -ne 0) { throw "dotnet build of $name failed ($LASTEXITCODE)." }
 }
 

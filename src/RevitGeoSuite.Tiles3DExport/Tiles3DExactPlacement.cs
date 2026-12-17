@@ -24,6 +24,9 @@ namespace RevitGeoSuite.Tiles3DExport;
 /// geoid offset is the anchor's, so level elevations and z extents keep their meaning.
 /// </para>
 /// Runs after <see cref="Tiles3DPreciseCrsAnchorRebaser"/>, whose anchor is the geometry's centroid.
+/// The rebaser has already turned true north offsets onto the grid by the convergence at the
+/// model's own anchor and set the north reference to grid north, so they are not turned again here
+/// by the convergence at the centroid.
 /// </remarks>
 public sealed class Tiles3DExactPlacement
 {
