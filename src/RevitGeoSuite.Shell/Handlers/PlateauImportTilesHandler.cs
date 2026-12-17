@@ -142,6 +142,7 @@ public sealed class PlateauImportTilesHandler : IRpcHandler
                 return new ImportPrep(referenceContext, existingState, DocumentIdentity.Create(doc), doc, linkTarget);
             }).ConfigureAwait(false);
 
+            ctx.BindDocument(prep.DocumentId);
             if (prep.ReferenceContext is null)
             {
                 throw new RpcFailureException(PlateauContextCodes.NotGeoreferenced,

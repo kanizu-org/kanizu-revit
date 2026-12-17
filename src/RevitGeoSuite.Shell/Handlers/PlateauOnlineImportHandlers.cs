@@ -573,6 +573,7 @@ public sealed class PlateauOnlineImportHandler : IRpcHandler
             progress.Report(new JobProgress { Phase = "preparing", Percent = 0, Message = "Resolving georeference…" });
             (PlateauImportReferenceContext referenceContext, string capturedDocumentId, Document capturedDocument) =
                 await ResolveReferenceContextAsync(coordinateTransformer, requestedDocumentId, ct).ConfigureAwait(false);
+            ctx.BindDocument(capturedDocumentId);
             ct.ThrowIfCancellationRequested();
 
             progress.Report(new JobProgress { Phase = "catalog", Percent = 10, Message = "Loading PLATEAU catalog…" });

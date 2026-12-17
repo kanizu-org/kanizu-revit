@@ -1,5 +1,4 @@
 using System;
-using RevitGeoSuite.SharedUI.Shell;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.RegularExpressions;
@@ -9,6 +8,7 @@ using Newtonsoft.Json.Linq;
 using RevitGeoSuite.Core.Coordinates;
 using RevitGeoSuite.Core.Plateau.Gsi;
 using RevitGeoSuite.PlateauImport;
+using RevitGeoSuite.SharedUI.Shell;
 using RevitGeoSuite.Shell.Handlers;
 using Xunit;
 

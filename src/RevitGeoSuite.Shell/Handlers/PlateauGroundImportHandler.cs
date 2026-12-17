@@ -12,8 +12,6 @@ using RevitGeoSuite.Core.Plateau.Gsi;
 using RevitGeoSuite.Core.Plateau.Terrain;
 using RevitGeoSuite.Core.Plateau.Tiles3D;
 using RevitGeoSuite.PlateauImport;
-using RevitGeoSuite.RevitInterop;
-using RevitGeoSuite.RevitInterop.GeoPlacement;
 using RevitGeoSuite.RevitInterop.Storage;
 using RevitGeoSuite.SharedUI.Shell;
 using RevitGeoSuite.SharedUI.Web.Contracts;
@@ -103,6 +101,7 @@ public sealed class PlateauGroundImportHandler : IRpcHandler
                     return (ResolveReference(doc, transformer), DocumentIdentity.Create(doc), doc);
                 }).ConfigureAwait(false);
 
+            ctx.BindDocument(capturedDocumentId);
             if (referenceContext is null)
             {
                 throw new RpcFailureException(PlateauContextCodes.NotGeoreferenced,
@@ -301,17 +300,8 @@ public sealed class PlateauGroundImportHandler : IRpcHandler
         }
     }
 
-    private static PlateauImportReferenceContext? ResolveReference(Document doc, CoordinateTransformer transformer)
-    {
-        var geoStore = new GeoProjectInfoStorage();
-        var moduleStateStore = new ModuleStateStorage();
-        var reader = new ProjectLocationReader(geoStore, moduleStateStore: moduleStateStore);
-        var currentState = reader.Read(doc);
-        var handle = new RevitDocumentHandle(doc);
-        var info = geoStore.Load(handle);
-        var resolver = new PlateauImportReferenceResolver(transformer, new RevitPlateauImportLocalBasisProvider(doc));
-        return resolver.Resolve(currentState, info, PlateauImportReferenceSource.WorkingProjectBasePoint);
-    }
+    private static PlateauImportReferenceContext? ResolveReference(Document doc, CoordinateTransformer transformer) =>
+        PlateauImportTilesHandler.ResolveReference(doc, transformer, new ModuleStateStorage());
 
     internal static PlateauFolderScanResult ScanLocalGroundFolder(
         string folderPath,

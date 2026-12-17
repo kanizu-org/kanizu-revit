@@ -122,6 +122,34 @@ public class JobManagerTests
         Assert.True(failed.Cancelled);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Exclusive_job_holds_lease_through_commit_or_rollback(bool cancelFirst)
+    {
+        var sink = new RecordingSink();
+        Func<Task>? dispatch = null;
+        var manager = new JobManager(sink.Send, null, run => { dispatch = run; return Task.CompletedTask; });
+        var slot = new ExclusiveJobSlot();
+        bool committed = false;
+        string? id = null;
+        id = manager.StartExclusive(slot, new JobStartOptions(), ctx =>
+        {
+            if (cancelFirst) manager.Cancel(id!);
+            committed = ctx.TryCommit();
+            if (!cancelFirst) manager.Cancel(id!);
+            Assert.True(slot.IsHeld);
+            if (!committed) throw new OperationCanceledException(ctx.CancellationToken);
+            return Task.FromResult<object?>("committed");
+        });
+        await dispatch!();
+        Assert.False(slot.IsHeld);
+        Assert.True(await WaitAsync(sink.Terminal, 5000));
+        Assert.Equal(!cancelFirst, committed);
+        if (cancelFirst) Assert.True(Assert.IsType<JobFailed>(LastPayload(sink, "job.failed")).Cancelled);
+        else Assert.Equal("committed", Assert.IsType<JobCompleted>(LastPayload(sink, "job.completed")).Result);
+    }
+
     [Fact]
     public async Task Cancel_DoesNotThrow_WhenRacingWithJobCompletion()
     {
