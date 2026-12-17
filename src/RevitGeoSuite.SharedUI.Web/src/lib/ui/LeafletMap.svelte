@@ -9,6 +9,7 @@
   import { mapCursor } from '$lib/shell/cursor'
   import {
     contextOutlineStyle,
+    importedShapeStyle,
     marqueeStyle,
     radiusRingStyle,
     referencePointStyle,
@@ -48,6 +49,7 @@
   let featureSelectionHalo: L.GeoJSON | null = null
   let selectableAreaLayer: L.FeatureGroup | null = null
   let contextOutlineLayer: L.GeoJSON | null = null
+  let importedLayer: L.GeoJSON | null = null
   let radiusRingLayer: L.Circle | null = null
   let featureSelectionInteractive = false
   let rectangleStart: L.LatLng | null = null
@@ -386,6 +388,7 @@
   // The footprint and the radius ring are drawn over the cells so they stay readable, but neither
   // takes the pointer: every click still reaches the cell under it.
   function raiseContextLayers() {
+    importedLayer?.bringToFront()
     contextOutlineLayer?.bringToFront()
     radiusRingLayer?.bringToFront()
   }
@@ -409,6 +412,21 @@
       console.error('Context outline could not be drawn')
     }
     raiseContextLayers()
+  }
+
+  export function showImportedOverlay(geoJson: object) {
+    clearImportedOverlay()
+    if (!map) return
+    importedLayer = L.geoJSON(geoJson as Parameters<typeof L.geoJSON>[0], {
+      interactive: false,
+      onEachFeature: (_, layer) => paint(layer, importedShapeStyle)
+    }).addTo(map)
+    raiseContextLayers()
+  }
+
+  export function clearImportedOverlay() {
+    importedLayer?.remove()
+    importedLayer = null
   }
 
   export function clearContextOutline() {

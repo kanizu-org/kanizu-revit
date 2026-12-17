@@ -14,6 +14,7 @@ vi.hoisted(() => {
   })
 })
 
+import { answerStage, openSingleOutput, throughReview } from './contextNavigation'
 import type { MockLanguage } from '$lib/bridge/mock/strings'
 import { hostStrings, installWebView, type WebView } from '$lib/project/__tests__/webview'
 import type { MapCall } from './MapStub.svelte'
@@ -135,7 +136,7 @@ describe('PLATEAU selection', () => {
   const currentState = (documentId: string | null, documentTitle = 'Station A.rvt') => ({ documentId, documentTitle })
   /** Answers the question the page asks Revit before it sends an import. */
   async function confirmProject(documentId: string | null = 'doc-a', documentTitle = 'Station A.rvt') {
-    web.reply(web.next('georeference.getCurrentState'), currentState(documentId, documentTitle))
+    answerStage(web, documentId, documentTitle)
     await flush()
   }
   async function answerContext(reply: unknown = hostContext()) {
@@ -184,6 +185,7 @@ describe('PLATEAU selection', () => {
     await click(all<HTMLButtonElement>('button').filter((b) => !b.disabled).at(-2)!)
     expect(sent('plateau.scanFolder')).toEqual([{ path: FOLDER }])
     await finishJob('plateau.scanFolder', { tiles })
+    await openSingleOutput(target, flush)
   }
 
   const ONLINE_AREA = { aliases: [], city: 'Synthetic City', code: '99101', codeLabel: '99101', displayLabel: 'Synthetic City (99101)', hasBuildings: true, label: 'Synthetic City', latitude: 35.68, longitude: 139.76, prefecture: 'Synthetic', searchTokens: 'synthetic 99101', ward: '' }
@@ -197,6 +199,7 @@ describe('PLATEAU selection', () => {
     await click(button(/Synthetic City \(99101\)/))
     expect(sent('plateau.onlineGrids')).toEqual([{ areaCode: '99101', areaCodes: ['99101'] }])
     await finishJob('plateau.onlineGrids', { areaCode: '99101', areaCodes: ['99101'], areaLabel: 'Synthetic City', areaLabels: ['Synthetic City'], datasetLod: '2', datasetTexture: false, gridCount: ONLINE_GRIDS.length, grids: ONLINE_GRIDS })
+    await openSingleOutput(target, flush)
   }
 
   // ─── Entry ────────────────────────────────────────────────────────────────
@@ -333,6 +336,7 @@ describe('PLATEAU selection', () => {
       expect(text()).toContain('Needs local terrain (DEM) data in the folder.')
 
       await click(button('Select within 250 m'))
+      await throughReview(target, flush)
       await click(button('Import Selected Tiles'))
       // Nothing is sent until Revit confirms the project is still the same one.
       expect(sent('plateau.importTiles')).toEqual([])
@@ -351,6 +355,7 @@ describe('PLATEAU selection', () => {
       await click(input('Roads'))
       await click(input('Sidewalks'))
       await click(input('Lightweight masses on relief'))
+      await throughReview(target, flush)
       await click(button('Import Selected Tiles'))
       await confirmProject('doc-a')
 
@@ -366,6 +371,7 @@ describe('PLATEAU selection', () => {
 
       expect(all('fieldset label').map((label) => label.querySelector('span span')?.textContent?.trim())).toEqual(['Buildings', 'Roads', 'Lightweight extrusions', 'Detailed shapes'])
       await click(input('Detailed shapes'))
+      await throughReview(target, flush)
       await click(button('Import Selected Tiles'))
       await confirmProject('doc-a')
 
@@ -378,25 +384,26 @@ describe('PLATEAU selection', () => {
       await openLocalSelection()
       await answerContext(hostContext('doc-a', { featureTypes: ['Building', 'Road'] }))
       await clickCell('c00')
-      expect(button('Import Selected Tiles').disabled).toBe(false)
+      expect(button('Review').disabled).toBe(false)
 
       await click(input('Buildings'))
       await click(input('Roads'))
 
-      expect(button('Import Selected Tiles').disabled).toBe(true)
+      expect(button('Review').disabled).toBe(true)
       expect(text()).toContain('Select at least one category to import.')
-      await click(button('Import Selected Tiles'))
+      await click(button('Review'))
       expect(sent('plateau.importTiles')).toEqual([])
       expect(web.sent('georeference.getCurrentState')).toHaveLength(1)
 
       await click(input('Roads'))
-      expect(button('Import Selected Tiles').disabled).toBe(false)
+      expect(button('Review').disabled).toBe(false)
     })
 
     it.each(['mode', 'grids', 'category', 'geometry', 'close'])('does not submit after a %s change during project confirmation', async change => {
       await openLocalSelection()
       await answerContext()
       await clickCell('c00')
+      await throughReview(target, flush)
       await click(button('Import Selected Tiles'))
       if (change === 'mode') await click(button(/^Ground \/ terrain/))
       if (change === 'grids') await clickCell('c11')
@@ -428,6 +435,7 @@ describe('PLATEAU selection', () => {
       await openLocalSelection()
       await answerContext()
       await clickCell('c00')
+      await throughReview(target, flush)
       await click(button('Import Selected Tiles'))
       await confirmProject('doc-a')
       web.fail(web.next('plateau.importTiles'), 'PLATEAU_IMPORT_CHOICES_INVALID', 'Raw host detail')
@@ -449,6 +457,7 @@ describe('PLATEAU selection', () => {
 
       await clickCell('c00')
       await clickCell('c11')
+      await throughReview(target, flush)
       await click(button('Import Selected Tiles'))
       await confirmProject('doc-a')
 
@@ -459,6 +468,7 @@ describe('PLATEAU selection', () => {
     it('sends the previous request when the import is pressed before the context has answered', async () => {
       await openLocalSelection()
       await clickCell('c00')
+      await throughReview(target, flush)
       await click(button('Import Selected Tiles'))
       await confirmProject('doc-a')
 
@@ -477,6 +487,7 @@ describe('PLATEAU selection', () => {
 
       await click(button(/^2D basemap \(DXF\)/))
       expect(target.querySelector('fieldset')).toBeNull()
+      await throughReview(target, flush)
       await click(button('Import 2D Basemap'))
       await confirmProject('doc-a')
       expect(sent('plateau.importTiles')).toEqual([{ path: FOLDER, tileIds: ['c00'], mode: 'dxf', documentId: 'doc-a' }])
@@ -489,6 +500,7 @@ describe('PLATEAU selection', () => {
 
       await click(button(/^Ground \/ terrain/))
       expect(target.querySelector('fieldset')).toBeNull()
+      await throughReview(target, flush)
       await click(button('Import Ground'))
       await confirmProject('doc-a')
       expect(sent('plateau.importGround')).toEqual([{ source: 'local', path: FOLDER, tileIds: ['c00'], gridSpacingMeters: 10, documentId: 'doc-a' }])
@@ -501,6 +513,7 @@ describe('PLATEAU selection', () => {
       await click(button(/^3D context \(solids\)/))
       expect(input('Roads').checked).toBe(false)
       expect(input('Detailed shapes').checked).toBe(true)
+      await throughReview(target, flush)
       await click(button('Import Selected Tiles'))
       await confirmProject('doc-a')
       expect(sent('plateau.importTiles')[1]).toEqual({
@@ -535,6 +548,7 @@ describe('PLATEAU selection', () => {
       await click(button('Select within 250 m'))
       expect(selectedOnMap()).toEqual(['c01', 'c11'])
       expect(text()).toContain('The 250 m circle touches 2 of 4 grids.')
+      await throughReview(target, flush)
       await click(button('Import Selected Grids'))
       await confirmProject('doc-a')
 
@@ -550,6 +564,7 @@ describe('PLATEAU selection', () => {
       await clickCell('c00')
 
       await click(button(/^2D basemap \(DXF\)/))
+      await throughReview(target, flush)
       await click(button('Import 2D Basemap'))
       await confirmProject('doc-a')
       expect(sent('plateau.onlineImport')).toEqual([
@@ -561,6 +576,7 @@ describe('PLATEAU selection', () => {
       await click(button('Back'))
 
       await click(button(/^Ground \/ terrain/))
+      await throughReview(target, flush)
       await click(button('Import Ground'))
       await confirmProject('doc-a')
       expect(sent('plateau.importGround')).toEqual([{ source: 'online', radiusMeters: 600, gridSpacingMeters: 10, documentId: 'doc-a' }])
@@ -613,7 +629,7 @@ describe('PLATEAU selection', () => {
       expect(selectedOnMap()).toEqual([])
       expect(text()).toContain('The active project changed, so the selection was cleared. Check the project, then select again.')
       expect(text()).not.toContain('The 250 m circle touches')
-      expect(button('Import Selected Tiles').disabled).toBe(true)
+      expect(button('Review').disabled).toBe(true)
       expect(lastMapCall('showContextOutline', 'clearContextOutline')?.method).toBe('clearContextOutline')
       expect(lastMapCall('showRadiusRing', 'clearRadiusRing')?.method).toBe('clearRadiusRing')
       expect(actions()).toEqual([])
@@ -646,12 +662,13 @@ describe('PLATEAU selection', () => {
         web.event('document.changed', { documentId: 'doc-b', documentTitle: 'Station B.rvt' })
         await flush()
       } else {
+        await throughReview(target, flush)
         await click(button('Import Selected Tiles'))
         await confirmProject('doc-b', 'Station B.rvt')
       }
       expect(selectedOnMap()).toEqual([])
       expect(actions()).toEqual([])
-      expect(button('Import Selected Tiles').disabled).toBe(true)
+      expect(button('Review').disabled).toBe(true)
       expect(sent('plateau.selectionContext')).toEqual([{ documentId: 'doc-b' }])
     })
 
@@ -679,6 +696,7 @@ describe('PLATEAU selection', () => {
       await answerContext()
       await clickCell('c00')
 
+      await throughReview(target, flush)
       await click(button('Import Selected Tiles'))
       await confirmProject('doc-b', 'Station B.rvt')
 
@@ -693,6 +711,7 @@ describe('PLATEAU selection', () => {
       await answerContext()
       await clickCell('c00')
 
+      await throughReview(target, flush)
       await click(button('Import Selected Tiles'))
       web.fail(web.next('georeference.getCurrentState'), 'HANDLER_ERROR', 'Synthetic host failure')
       await flush()
@@ -702,6 +721,7 @@ describe('PLATEAU selection', () => {
       expect(text()).not.toContain('Synthetic host failure')
       expect(selectedOnMap()).toEqual(['c00'])
 
+      await throughReview(target, flush)
       await click(button('Import Selected Tiles'))
       await confirmProject(null)
       expect(actions()).toEqual([])
@@ -728,6 +748,7 @@ describe('PLATEAU selection', () => {
       await openLocalSelection()
       await answerContext()
       await clickCell('c00')
+      await throughReview(target, flush)
       await click(button('Import Selected Tiles'))
       await confirmProject('doc-a')
       await finishJob('plateau.importTiles', { tilesImported: 1, importedElements: 77, groups: 1, mode: 'solids', warnings: [] })
@@ -742,6 +763,7 @@ describe('PLATEAU selection', () => {
       await openLocalSelection()
       await answerContext()
       await clickCell('c00')
+      await throughReview(target, flush)
       await click(button('Import Selected Tiles'))
       await confirmProject('doc-a')
       const jobId = await startJob('plateau.importTiles')
@@ -763,12 +785,12 @@ describe('PLATEAU selection', () => {
       expect(text()).not.toContain('Import Complete')
       expect(text()).not.toContain('77')
       expect(text()).not.toContain('Late progress')
-      expect(hasButton('Import Selected Tiles')).toBe(true)
+      expect(hasButton('Review')).toBe(true)
       expect(sent('plateau.importTiles')).toHaveLength(1)
       // The step list does not mark an import as done for the new project either.
       const { workflow } = await import('$lib/shell')
       const { get } = await import('svelte/store')
-      expect(get(workflow)?.current).toBe('select')
+      expect(get(workflow)?.current).toBe('data')
       expect([...(get(workflow)?.completed ?? [])]).not.toContain('import')
     })
 
@@ -777,6 +799,7 @@ describe('PLATEAU selection', () => {
       await answerContext()
       await click(button('Select within 250 m'))
       await click(input('Roads'))
+      await throughReview(target, flush)
       await click(button('Import Selected Tiles'))
       await confirmProject('doc-a')
       const jobId = await startJob('plateau.importTiles')
@@ -801,6 +824,7 @@ describe('PLATEAU selection', () => {
       await openLocalSelection()
       await answerContext()
       await clickCell('c00')
+      await throughReview(target, flush)
       await click(button('Import Selected Tiles'))
       await confirmProject('doc-a')
       const jobId = await startJob('plateau.importTiles')
@@ -861,6 +885,7 @@ describe('PLATEAU selection', () => {
       await openLocalSelection()
       await answerContext()
       await click(button('Select within 250 m'))
+      await throughReview(target, flush)
       await click(button('Import Selected Tiles'))
       await confirmProject('doc-a')
       await finishJob('plateau.importTiles', { tilesImported: 2, importedElements: 1596, groups: 2, mode: 'solids', summary: '', warnings: ['Synthetic warning: relief fallback used'] })
@@ -874,6 +899,7 @@ describe('PLATEAU selection', () => {
       await openLocalSelection()
       await answerContext()
       await click(button('Select within 250 m'))
+      await throughReview(target, flush)
       await click(button('Import Selected Tiles'))
       await confirmProject('doc-a')
       await finishJob('plateau.importTiles', { tilesImported: 2, mode: 'solids', warnings: [] })
@@ -900,6 +926,7 @@ describe('PLATEAU selection', () => {
 
       await click(input('道路'))
       await click(input('詳細なシェイプ'))
+      await throughReview(target, flush)
       await click(button('選択したタイルを取込'))
       await confirmProject('doc-a')
 
@@ -965,7 +992,7 @@ describe('PLATEAU selection', () => {
       await clickCell('c00')
       expect(selectedOnMap()).toEqual(['c00'])
 
-      await click(button('Select Tiles'))
+      await click(button('Data'))
       expect(all('[role="radio"][aria-checked="true"]').map((radio) => radio.textContent?.trim())).toContain('500 m')
       expect(input('Roads').checked).toBe(false)
       expect(text()).toContain('Selected Tiles')
@@ -993,6 +1020,7 @@ describe('PLATEAU selection', () => {
       // Offering them starts nothing.
       expect(actions()).toEqual([])
 
+      await throughReview(target, flush)
       await click(button('Import Selected Tiles'))
       await confirmProject('doc-a')
       expect(sent('plateau.importTiles')).toEqual([
@@ -1009,6 +1037,7 @@ describe('PLATEAU selection', () => {
       await click(input('Roads'))
       await click(input('Railways'))
       expect(categoryChecks()).toEqual([true, true, false, true, true, true, true, false, false, true])
+      await throughReview(target, flush)
       await click(button('Import Selected Tiles'))
       await confirmProject('doc-a')
 
@@ -1027,12 +1056,13 @@ describe('PLATEAU selection', () => {
       await answerContext(hostContext('doc-a', { featureTypes: TEN }))
       await clickCell('c00')
       for (const name of ['Buildings', 'Bridges', 'Roads', 'Sidewalks', 'Vegetation', 'Land use']) await click(input(name))
-      expect(button('Import Selected Tiles').disabled).toBe(true)
+      expect(button('Review').disabled).toBe(true)
       expect(text()).toContain('Select at least one category to import.')
 
       await click(input(label))
-      expect(button('Import Selected Tiles').disabled).toBe(false)
+      expect(button('Review').disabled).toBe(false)
       expect(text()).not.toContain('Select at least one category to import.')
+      await throughReview(target, flush)
       await click(button('Import Selected Tiles'))
       await confirmProject('doc-a')
 
@@ -1050,6 +1080,7 @@ describe('PLATEAU selection', () => {
       expect(input('Squares').checked).toBe(true)
       await click(input('Squares'))
       expect(input('Squares').checked).toBe(false)
+      await throughReview(target, flush)
       await click(button('Import Selected Tiles'))
       await confirmProject('doc-a')
       expect(sent('plateau.importTiles')[0]).toMatchObject({ featureTypes: ALL_FEATURES })
@@ -1085,6 +1116,7 @@ describe('PLATEAU selection', () => {
 
       expect(categoryChecks()).toEqual([true, true, true, true, true, true, false, false, false, false])
       await clickCell('c11')
+      await throughReview(target, flush)
       await click(button('Import Selected Tiles'))
       await confirmProject('doc-b', 'Station B.rvt')
       expect(sent('plateau.importTiles')).toEqual([
@@ -1100,6 +1132,7 @@ describe('PLATEAU selection', () => {
 
       await click(button(/^2D basemap \(DXF\)/))
       expect(target.querySelector('fieldset')).toBeNull()
+      await throughReview(target, flush)
       await click(button('Import 2D Basemap'))
       await confirmProject('doc-a')
       expect(sent('plateau.importTiles')).toEqual([{ path: FOLDER, tileIds: ['c00'], mode: 'dxf', documentId: 'doc-a' }])
@@ -1111,6 +1144,7 @@ describe('PLATEAU selection', () => {
       await click(button(/^3D context \(solids\)/))
       expect(input('Water bodies').checked).toBe(true)
       expect(input('Railways').checked).toBe(false)
+      await throughReview(target, flush)
       await click(button('Import Selected Tiles'))
       await confirmProject('doc-a')
       expect(sent('plateau.importTiles')[1]).toEqual({
@@ -1125,6 +1159,7 @@ describe('PLATEAU selection', () => {
       await flush()
       expect(target.querySelector('fieldset')).toBeNull()
       await clickCell('c00')
+      await throughReview(target, flush)
       await click(button('Import Selected Tiles'))
       await confirmProject('doc-a')
       expect(sent('plateau.importTiles')).toEqual([{ path: FOLDER, tileIds: ['c00'], mode: 'solids', documentId: 'doc-a' }])
@@ -1147,6 +1182,7 @@ describe('PLATEAU selection', () => {
       expect(categoryChecks()).toEqual([true, true, true, true, true, true, false, false, false, false])
       await click(input('水部'))
       await click(input('都市設備'))
+      await throughReview(target, flush)
       await click(button('選択したタイルを取込'))
       await confirmProject('doc-a')
 

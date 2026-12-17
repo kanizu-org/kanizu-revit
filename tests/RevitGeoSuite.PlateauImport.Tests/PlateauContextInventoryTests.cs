@@ -59,7 +59,7 @@ public sealed class PlateauContextInventoryTests
         Assert.Null(row.Lod);
         Assert.Equal(expected == "linked-dxf" ? "unknown" : null, row.LinkStatus);
         Assert.DoesNotContain("private", row.Partition);
-        Assert.Equal(expected == "unknown" ? new[] { "select" } : new[] { "select", "remove" }, row.SupportedActions);
+        Assert.Equal(expected == "unknown" ? new[] { "select" } : new[] { "select", "refresh", "remove" }, row.SupportedActions);
     }
 
     [Theory]
@@ -74,7 +74,9 @@ public sealed class PlateauContextInventoryTests
         fact.Kind = "linked-dxf";
         fact.LinkStatus = status;
         PlateauContextInventoryEntry Row() => Assert.Single(PlateauContextInventoryReader.Build("doc", 1, new[] { fact }).Entries);
-        Assert.Equal(reload ? new[] { "select", "reload", "remove" } : new[] { "select", "remove" }, Row().SupportedActions);
+        Assert.Equal(reload, Row().SupportedActions.Contains("reload"));
+        Assert.Equal(status != "not-found", Row().SupportedActions.Contains("refresh"));
+        Assert.Contains("remove", Row().SupportedActions);
         fact.Pinned = fact.InGroup = fact.SharedLink = true;
         Assert.Equal(new[] { "pinned", "in-group", "shared-link" }, Row().ProtectionReasons);
         Assert.Equal(new[] { "select" }, Row().SupportedActions);

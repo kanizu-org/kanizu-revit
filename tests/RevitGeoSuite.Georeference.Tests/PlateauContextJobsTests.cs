@@ -49,6 +49,16 @@ public sealed class PlateauContextJobsTests
             var choices = await Assert.ThrowsAsync<RpcFailureException>(() => tiles.HandleAsync(new JObject(local) { ["featureTypes"] = new JArray() }));
             Assert.Equal("PLATEAU_IMPORT_CHOICES_INVALID", choices.Code);
             await Assert.ThrowsAsync<InvalidOperationException>(() => ground.HandleAsync(new JObject { ["source"] = "gsi" }));
+            foreach (string field in new[] { "path", "tileIds", "gridIds", "ionToken", "geoidOffsetMeters" })
+            {
+                var gsi = new JObject { ["source"] = "gsi", ["documentId"] = "doc" };
+                gsi[field] = field is "tileIds" or "gridIds" ? new JArray("53394611") : new JValue("unexpected");
+                var invalid = await Assert.ThrowsAsync<InvalidOperationException>(() => ground.HandleAsync(gsi));
+                Assert.Contains(field, invalid.Message);
+            }
+            var bundled = new JObject(local) { ["mode"] = "dxf", ["documentId"] = "doc", ["geometryMode"] = "DetailedDirectShape" };
+            var unsupported = await Assert.ThrowsAsync<RpcFailureException>(() => tiles.HandleAsync(bundled));
+            Assert.Equal("PLATEAU_IMPORT_CHOICES_INVALID", unsupported.Code);
             Assert.Single(queue);
         }
         finally

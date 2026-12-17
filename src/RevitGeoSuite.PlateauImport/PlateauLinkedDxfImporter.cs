@@ -96,8 +96,9 @@ public sealed class PlateauLinkedDxfImporter
         PlateauLinkedDxfSource source,
         IReadOnlyList<PlateauLinkedDxfGrid> grids,
         PlateauLinkedDxfFiles files,
-        CancellationToken ct)
-        => Refresh(document, target, source, PlateauLinkedDxfPlacement.SiteShared, grids, files, ct);
+        CancellationToken ct,
+        Func<bool>? tryCommit = null)
+        => Refresh(document, target, source, PlateauLinkedDxfPlacement.SiteShared, grids, files, ct, tryCommit);
 
     /// <summary>
     /// Links or refreshes one link per grid with the given placement. A view-specific placement links into
@@ -110,7 +111,8 @@ public sealed class PlateauLinkedDxfImporter
         PlateauLinkedDxfPlacement placement,
         IReadOnlyList<PlateauLinkedDxfGrid> grids,
         PlateauLinkedDxfFiles files,
-        CancellationToken ct)
+        CancellationToken ct,
+        Func<bool>? tryCommit = null)
     {
         if (document is null) throw new ArgumentNullException(nameof(document));
         if (target is null) throw new ArgumentNullException(nameof(target));
@@ -125,7 +127,7 @@ public sealed class PlateauLinkedDxfImporter
             throw new InvalidOperationException("Linked PLATEAU linework must be refreshed outside an open transaction.");
         }
 
-        return PlateauLinkedDxfRefresh.Run(new RevitLinkedDxfHost(document), files, source, placement, target.Frame, grids, ct);
+        return PlateauLinkedDxfRefresh.Run(new RevitLinkedDxfHost(document), files, source, placement, target.Frame, grids, ct, tryCommit);
     }
 
     internal static PlateauLinkedDxfFrame ReadFrame(Document document)

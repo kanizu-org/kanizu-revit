@@ -1,4 +1,4 @@
-<!-- Part of SelectStep.svelte: how many grids the building dataset has a tile over, for online building solids. -->
+<!-- Part of ImportRoute.svelte: how many grids the building dataset has a tile over, for online building solids. -->
 <script lang="ts">
   import { t } from '$lib/i18n'
   import type { BuildingTileCounts } from '$lib/plateau/buildingTiles'

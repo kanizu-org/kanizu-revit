@@ -8,6 +8,7 @@ using Newtonsoft.Json.Linq;
 using RevitGeoSuite.Core.Coordinates;
 using RevitGeoSuite.Core.Plateau.Gsi;
 using RevitGeoSuite.PlateauImport;
+using RevitGeoSuite.SharedUI.Shell;
 using RevitGeoSuite.Shell.Handlers;
 using Xunit;
 
@@ -97,14 +98,16 @@ public sealed class GsiGroundSourceTests
         move(current);
 
         Assert.Contains(what, PlateauGroundPlacement.Change(Reference(), current));
-        PlateauGroundRefusedException error = Assert.Throws<PlateauGroundRefusedException>(() => PlateauGroundImportHandler.EnsureSamePlacement(Reference(), current));
+        var error = Assert.Throws<RpcFailureException>(() => PlateauGroundImportHandler.EnsureSamePlacement(Reference(), current));
+        Assert.Equal(PlateauContextCodes.Stale, error.Code);
         Assert.Contains("model is unchanged", error.Message);
     }
 
     [Fact]
     public void A_project_that_lost_its_georeference_refuses_the_ground()
     {
-        Assert.Throws<PlateauGroundRefusedException>(() => PlateauGroundImportHandler.EnsureSamePlacement(Reference(), null));
+        var error = Assert.Throws<RpcFailureException>(() => PlateauGroundImportHandler.EnsureSamePlacement(Reference(), null));
+        Assert.Equal(PlateauContextCodes.NotGeoreferenced, error.Code);
     }
 
     [Fact]

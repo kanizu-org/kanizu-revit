@@ -280,6 +280,21 @@ public sealed class PlateauLinkedDxfRefreshTests : IDisposable
     }
 
     [Fact]
+    public void Commit_refusal_rolls_back_the_group_and_new_files()
+    {
+        var host = new FakeHost { ManagedFolder = folder };
+        Run(host, Grid("53394611", "a"));
+        string path = host.Model.Values.Single().Path;
+        using var files = new PlateauLinkedDxfFiles(folder);
+        var grids = new[] { Stage(files, "53394611", "changed"), Stage(files, "53394612", "b") };
+        Assert.Throws<OperationCanceledException>(() => PlateauLinkedDxfRefresh.Run(host, files,
+            PlateauLinkedDxfSource.Local, PlateauLinkedDxfPlacement.SiteShared, Frame, grids, CancellationToken.None, () => false));
+        Assert.Equal(path, Assert.Single(host.Model.Values).Path);
+        Assert.Equal(path, Assert.Single(Directory.GetFiles(folder)));
+        Assert.Equal(Content("a"), File.ReadAllText(path));
+    }
+
+    [Fact]
     public void A_cancellation_queued_before_the_revit_turn_changes_nothing()
     {
         var host = new FakeHost { ManagedFolder = folder };

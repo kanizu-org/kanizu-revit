@@ -1,13 +1,14 @@
-<!-- Part of SelectStep.svelte: selects whole grids by a radius around the project, only when asked. -->
+<!-- Part of AreaStep.svelte: selects whole grids by a radius around the project, only when asked. -->
 <script lang="ts">
   import type { RadiusOutcome, SelectionContextStatus, SourceType } from './types'
   import { t } from '$lib/i18n'
-  import { Button, Segmented } from '$lib/kit'
-  import { RADIUS_CHOICES_METERS, type RadiusMeters } from '$lib/plateau/radius'
+  import { Button, Segmented, Input, Field } from '$lib/kit'
+  import { maxRadius, validRadius, RADIUS_CHOICES_METERS, type RadiusMeters } from '$lib/plateau/radius'
 
   interface Props {
     /** Whether the host reported a project location for this project. */
     hasCentre: boolean
+    gsi: boolean
     fmt: (template: string, ...args: (string | number)[]) => string
     outcome: RadiusOutcome | null
     radiusMeters: RadiusMeters
@@ -16,7 +17,7 @@
     status: SelectionContextStatus
   }
 
-  let { hasCentre, fmt, outcome, radiusMeters = $bindable(), selectWithinRadius, source, status }: Props = $props()
+  let { hasCentre, gsi, fmt, outcome, radiusMeters = $bindable(), selectWithinRadius, source, status }: Props = $props()
 
   const distance = (meters: number) => (meters >= 1000 ? `${meters / 1000} km` : `${meters} m`)
   const usable = $derived(status === 'ready' && hasCentre)
@@ -64,7 +65,10 @@
   <h2 id="import-area-title" class="text-small font-medium text-foreground">{$t('Import.Selection.Area.Title', 'Select by radius')}</h2>
   <span class="text-small text-muted-foreground">{$t('Import.Selection.Area.RadiusLabel', 'Radius around the project base point')}</span>
   <Segmented fill {options} bind:value={radiusMeters} label={$t('Import.Selection.Area.RadiusLabel', 'Radius around the project base point')} />
-  <Button class="w-full" icon="crosshair" disabled={!usable} aria-describedby="import-area-help" onclick={selectWithinRadius}>
+  <Field id="area-radius" label={$t('Import.Flow2.Radius', 'Custom radius (m)')}>
+    <Input id="area-radius" type="number" min="50" max={String(maxRadius(gsi))} disabled={!usable} bind:value={radiusMeters} />
+  </Field>
+  <Button class="w-full" icon="crosshair" disabled={!usable || !validRadius(radiusMeters, gsi)} aria-describedby="import-area-help" onclick={selectWithinRadius}>
     {fmt($t('Import.Selection.Area.Action', 'Select within {0}'), distance(radiusMeters))}
   </Button>
   <p id="import-area-help" class="text-small text-muted-foreground">{help}</p>

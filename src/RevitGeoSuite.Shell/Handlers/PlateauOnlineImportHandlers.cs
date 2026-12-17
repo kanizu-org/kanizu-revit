@@ -573,6 +573,7 @@ public sealed class PlateauOnlineImportHandler : IRpcHandler
             progress.Report(new JobProgress { Phase = "preparing", Percent = 0, Message = "Resolving georeference…" });
             (PlateauImportReferenceContext referenceContext, string capturedDocumentId, Document capturedDocument) =
                 await ResolveReferenceContextAsync(coordinateTransformer, requestedDocumentId, ct).ConfigureAwait(false);
+            ctx.BindDocument(capturedDocumentId);
             ct.ThrowIfCancellationRequested();
 
             progress.Report(new JobProgress { Phase = "catalog", Percent = 10, Message = "Loading PLATEAU catalog…" });
@@ -594,7 +595,7 @@ public sealed class PlateauOnlineImportHandler : IRpcHandler
                     capturedDocumentId,
                     capturedDocument,
                     progress,
-                    ct).ConfigureAwait(false);
+                    ct, ctx.TryCommit).ConfigureAwait(false);
             }
 
             IDracoMeshDecoder dracoDecoder = new NativeDracoMeshDecoder();
@@ -656,7 +657,7 @@ public sealed class PlateauOnlineImportHandler : IRpcHandler
                 PlateauOnlineGeometryMode.Lod2Untextured,
                 capturedDocumentId,
                 capturedDocument,
-                ct).ConfigureAwait(false);
+                referenceContext, coordinateTransformer, ct, ctx.TryCommit).ConfigureAwait(false);
             int importedElements = areaResults.Sum(result => result.ImportedElements);
             int groups = areaResults.Sum(result => result.Groups);
             string[] warnings = areaResults.SelectMany(result => result.Warnings).ToArray();
@@ -738,7 +739,8 @@ public sealed class PlateauOnlineImportHandler : IRpcHandler
         string expectedDocumentId,
         Document expectedDocument,
         IProgress<JobProgress> progress,
-        CancellationToken ct)
+        CancellationToken ct,
+        Func<bool> tryCommit)
     {
         List<PlateauContextOutlinesDxfWriter.OutlineFeature> outlines = new List<PlateauContextOutlinesDxfWriter.OutlineFeature>();
         List<PlateauContextOutlinesDxfWriter.AreaFeature> areas = new List<PlateauContextOutlinesDxfWriter.AreaFeature>();
@@ -748,9 +750,7 @@ public sealed class PlateauOnlineImportHandler : IRpcHandler
         List<PlateauOnlineAreaFeatureSlice> slices = new List<PlateauOnlineAreaFeatureSlice>(selections.Count);
 
         // Linked linework needs a persistent folder next to the project: refuse before any download.
-        PlateauLinkedDxfTarget target = await RevitContext.Instance.InvokeWithExpectedDocumentAsync(
-            expectedDocumentId,
-            "PLATEAU Online basemap import",
+        PlateauLinkedDxfTarget target = await PlateauContextJobs.InvokeAsync(ct, expectedDocumentId,
             doc =>
             {
                 ct.ThrowIfCancellationRequested();
@@ -932,13 +932,12 @@ public sealed class PlateauOnlineImportHandler : IRpcHandler
         }
 
         progress.Report(new JobProgress { Phase = "importing", Percent = 92, Message = $"Linking {grids.Count} grid(s)…" });
-        PlateauLinkedDxfSummary summary = await RevitContext.Instance.InvokeWithExpectedDocumentAsync(
-            expectedDocumentId,
-            "PLATEAU Online basemap import",
+        PlateauLinkedDxfSummary summary = await PlateauContextJobs.InvokeAsync(ct, expectedDocumentId,
             doc =>
             {
                 ct.ThrowIfCancellationRequested();
-                return new PlateauLinkedDxfImporter().Refresh(doc, target, PlateauLinkedDxfSource.Online, grids, files, ct);
+                PlateauGroundImportHandler.EnsureSamePlacement(referenceContext, ResolveReference(doc, coordinateTransformer));
+                return new PlateauLinkedDxfImporter().Refresh(doc, target, PlateauLinkedDxfSource.Online, grids, files, ct, tryCommit);
             },
             expectedDocument).ConfigureAwait(false);
 
@@ -1171,30 +1170,21 @@ public sealed class PlateauOnlineImportHandler : IRpcHandler
             ?? Array.Empty<string>();
     }
 
+    private static PlateauImportReferenceContext? ResolveReference(Document doc, ICoordinateTransformer transformer) =>
+        PlateauImportTilesHandler.ResolveReference(doc, transformer, new ModuleStateStorage(), PlateauImportReferenceSource.CanonicalOrigin);
+
     private static async Task<(PlateauImportReferenceContext ReferenceContext, string DocumentId, Document Document)> ResolveReferenceContextAsync(
         CoordinateTransformer coordinateTransformer,
         string? requestedDocumentId,
         CancellationToken ct)
     {
         (PlateauImportReferenceContext? referenceContext, string documentId, Document document) =
-            await RevitContext.Instance.InvokeWithExpectedDocumentAsync(requestedDocumentId, "PLATEAU Online import", doc =>
-            {
-                ct.ThrowIfCancellationRequested();
-                GeoProjectInfoStorage geoStore = new GeoProjectInfoStorage();
-                ModuleStateStorage moduleStateStore = new ModuleStateStorage();
-                ProjectLocationReader reader = new ProjectLocationReader(geoStore, moduleStateStore: moduleStateStore);
-                CurrentProjectStateSummary currentState = reader.Read(doc);
-                RevitDocumentHandle handle = new RevitDocumentHandle(doc);
-                GeoProjectInfo? info = geoStore.Load(handle);
-                PlateauImportReferenceResolver resolver = new PlateauImportReferenceResolver(
-                    coordinateTransformer,
-                    new RevitPlateauImportLocalBasisProvider(doc));
-                return (resolver.Resolve(currentState, info, PlateauImportReferenceSource.CanonicalOrigin), DocumentIdentity.Create(doc), doc);
-            }).ConfigureAwait(false);
+            await PlateauContextJobs.InvokeAsync(ct, requestedDocumentId, doc =>
+                (ResolveReference(doc, coordinateTransformer), DocumentIdentity.Create(doc), doc)).ConfigureAwait(false);
 
         if (referenceContext is null)
         {
-            throw new InvalidOperationException(
+            throw new RpcFailureException(PlateauContextCodes.NotGeoreferenced,
                 "This project isn't georeferenced yet. Complete Georeference Setup before importing PLATEAU Online data.");
         }
 
@@ -1354,11 +1344,14 @@ public sealed class PlateauOnlineImportHandler : IRpcHandler
         PlateauOnlineGeometryMode mode,
         string expectedDocumentId,
         Document expectedDocument,
-        CancellationToken ct)
+        PlateauImportReferenceContext referenceContext,
+        ICoordinateTransformer coordinateTransformer,
+        CancellationToken ct,
+        Func<bool> tryCommit)
     {
-        return RevitContext.Instance.InvokeWithExpectedDocumentAsync(expectedDocumentId, "PLATEAU Online import", doc =>
+        return PlateauContextJobs.InvokeAsync(ct, expectedDocumentId, doc =>
         {
-            ct.ThrowIfCancellationRequested();
+            PlateauGroundImportHandler.EnsureSamePlacement(referenceContext, ResolveReference(doc, coordinateTransformer));
             // A failed tile can contain another part of a building present in the surviving tiles.
             IReadOnlyList<PlateauTilesImporterResult> imported = new PlateauTilesImporter().ImportAll(
                 doc,
@@ -1367,7 +1360,7 @@ public sealed class PlateauOnlineImportHandler : IRpcHandler
                 mode,
                 ct,
                 downloads.Select(download => download.DownloadWarnings.Length == 0).ToList(),
-                downloads.Select(download => download.Faces).ToList());
+                downloads.Select(download => download.Faces).ToList(), tryCommit);
             return downloads.Zip(imported, (download, result) => new PlateauOnlineImportAreaResult
             {
                 AreaCode = download.Area.Code,

@@ -135,7 +135,9 @@ public sealed class GsiGroundSamplerTests
     [InlineData(0, 10)]
     [InlineData(-5, 10)]
     [InlineData(double.NaN, 10)]
+    [InlineData(3000.01, 10)]
     [InlineData(3001, 10)]
+    [InlineData(5000, 10)]
     [InlineData(300, 0)]
     [InlineData(300, double.PositiveInfinity)]
     public async Task Out_of_bounds_requests_are_refused_before_any_request(double radius, double spacing)

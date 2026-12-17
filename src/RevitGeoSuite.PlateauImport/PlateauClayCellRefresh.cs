@@ -239,7 +239,7 @@ internal static class PlateauClayCellRefresh
     /// <summary>How far each fingerprint moment may differ from the manifest, relative to the cell's volume.</summary>
     internal const double MomentTolerance = 1e-7d;
 
-    public static PlateauClayRunResult Run(IPlateauClayCellHost host, PlateauClayCellPlan plan, ICollection<string> warnings, CancellationToken ct = default)
+    public static PlateauClayRunResult Run(IPlateauClayCellHost host, PlateauClayCellPlan plan, ICollection<string> warnings, CancellationToken ct = default, Func<bool>? tryCommit = null)
     {
         if (host is null) throw new ArgumentNullException(nameof(host));
         if (plan is null) throw new ArgumentNullException(nameof(plan));
@@ -349,6 +349,7 @@ internal static class PlateauClayCellRefresh
 
             // Recording the state takes time on a large model; a cancel that arrived meanwhile still rolls back.
             ct.ThrowIfCancellationRequested();
+            if (tryCommit?.Invoke() == false) throw new OperationCanceledException(ct);
             if (!host.AssimilateGroup())
             {
                 throw new InvalidOperationException("Revit rolled back the PLATEAU import, so nothing was changed.");

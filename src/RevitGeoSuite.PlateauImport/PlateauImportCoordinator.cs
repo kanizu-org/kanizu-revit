@@ -29,7 +29,8 @@ public sealed class PlateauImportCoordinator
         PlateauImportReferenceSource referenceSource,
         PlateauImportState? existingState,
         Action<int, int, string>? onProgress = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        Func<bool>? tryCommit = null)
     {
         RevitDocumentHandle handle = document as RevitDocumentHandle
             ?? throw new InvalidOperationException("PLATEAU import requires a RevitDocumentHandle.");
@@ -56,8 +57,8 @@ public sealed class PlateauImportCoordinator
         }
 
         return plan.GeometryImportMode == PlateauGeometryImportMode.DetailedDirectShape
-            ? ImportPerFeature(handle, revitDocument, plan, referenceSource, existingState, onProgress, ct)
-            : ImportClayCells(handle, revitDocument, plan, referenceSource, existingState, onProgress, ct);
+            ? ImportPerFeature(handle, revitDocument, plan, referenceSource, existingState, onProgress, ct, tryCommit)
+            : ImportClayCells(handle, revitDocument, plan, referenceSource, existingState, onProgress, ct, tryCommit);
     }
 
     internal static PlateauEmptyPlanKind ClassifyEmptyPlan(ContextImportPlan plan)
@@ -127,7 +128,8 @@ public sealed class PlateauImportCoordinator
         PlateauImportReferenceSource referenceSource,
         PlateauImportState? existingState,
         Action<int, int, string>? onProgress,
-        CancellationToken ct)
+        CancellationToken ct,
+        Func<bool>? tryCommit)
     {
         List<string> warnings = new List<string>(plan.WarningMessages ?? Array.Empty<string>());
         PlateauClayCellPlan cells = PlateauClayCellPlanner.Plan(plan, PlateauClayCellImporter.MinSegmentLengthFeet(revitDocument));
@@ -154,7 +156,7 @@ public sealed class PlateauImportCoordinator
         PlateauClayRunResult result;
         try
         {
-            result = PlateauClayCellRefresh.Run(host, cells, warnings, ct);
+            result = PlateauClayCellRefresh.Run(host, cells, warnings, ct, tryCommit);
         }
         catch (Exception ex) when (ex is not OperationCanceledException && ex is not InvalidOperationException)
         {
@@ -269,7 +271,8 @@ public sealed class PlateauImportCoordinator
         PlateauImportReferenceSource referenceSource,
         PlateauImportState? existingState,
         Action<int, int, string>? onProgress,
-        CancellationToken ct)
+        CancellationToken ct,
+        Func<bool>? tryCommit)
     {
         List<string> warnings = new List<string>(plan.WarningMessages ?? Array.Empty<string>());
         ContextImportPlan requested = plan;
@@ -286,6 +289,18 @@ public sealed class PlateauImportCoordinator
         using TransactionGroup transactionGroup = new TransactionGroup(revitDocument, "Import PLATEAU Context");
         transactionGroup.Start();
         try
+        {
+            return PlateauImportCommit.InGroup(Stage,
+                () => RequireCommitted(transactionGroup.Assimilate(), "Import PLATEAU Context"),
+                () => { if (transactionGroup.GetStatus() == TransactionStatus.Started) transactionGroup.RollBack(); },
+                ct, tryCommit);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            throw new InvalidOperationException("PLATEAU context import failed. " + ex.Message, ex);
+        }
+
+        PlateauImportResult Stage()
         {
             (int importedCount, int createdGroupCount, PlateauReplacementLedger ledger) = ImportPerFeatureScopes(revitDocument, plan, warnings, onProgress, ct);
 
@@ -307,9 +322,6 @@ public sealed class PlateauImportCoordinator
                 RequireCommitted(stateTransaction.Commit(), stateTransaction.GetName());
             }
 
-            ct.ThrowIfCancellationRequested();
-            RequireCommitted(transactionGroup.Assimilate(), "Import PLATEAU Context");
-
             return new PlateauImportResult
             {
                 ImportedElementCount = execution.ImportedElementCount,
@@ -319,25 +331,6 @@ public sealed class PlateauImportCoordinator
                 WarningMessages = execution.WarningMessages,
                 SummaryMessage = BuildSummaryMessage(plan, execution, referenceSource)
             };
-        }
-        catch (OperationCanceledException)
-        {
-            // Surface cancellation unchanged so the job layer reports "Cancelled", not a failure.
-            if (transactionGroup.GetStatus() == TransactionStatus.Started)
-            {
-                transactionGroup.RollBack();
-            }
-
-            throw;
-        }
-        catch (Exception ex)
-        {
-            if (transactionGroup.GetStatus() == TransactionStatus.Started)
-            {
-                transactionGroup.RollBack();
-            }
-
-            throw new InvalidOperationException("PLATEAU context import failed. Revit rolled back the transaction. " + ex.Message, ex);
         }
     }
 

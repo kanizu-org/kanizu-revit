@@ -7,7 +7,9 @@ export interface GeoPoint {
 }
 
 export const RADIUS_CHOICES_METERS = [250, 500, 1000] as const
-export type RadiusMeters = (typeof RADIUS_CHOICES_METERS)[number]
+export type RadiusMeters = number
+export const maxRadius = (gsi: boolean) => gsi ? 3000 : 5000
+export const validRadius = (meters: number, gsi: boolean) => Number.isFinite(meters) && meters >= 50 && meters <= maxRadius(gsi)
 export const DEFAULT_RADIUS_METERS: RadiusMeters = 250
 
 type XY = readonly [number, number]

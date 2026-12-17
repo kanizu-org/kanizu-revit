@@ -177,7 +177,7 @@ describe('Kanizu cache in the Local step', () => {
     }
     web.reply(web.next('georeference.getCurrentState'), { documentId: 'doc-a', documentTitle: 'Station A.rvt' })
     await flush()
-    await click(all<HTMLButtonElement>('ul button')[0])
+    if (!target.querySelector('#import-folder-path') && all('ul button').length) await click(all<HTMLButtonElement>('ul button')[0])
     web.reply(web.next('readiness.getStatus'), { status: 'Ready', statusMessage: '', findings: [], exportReadiness: { status: 'ready', statusMessage: '', statusTitle: 'Ready', items: [] } })
     await flush()
   }

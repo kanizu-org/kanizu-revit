@@ -6,9 +6,9 @@
   import { formatCrsLabel } from '$lib/georeference/coordinateFormat'
   import { hasProject, projectSnapshot } from '$lib/project/snapshot'
   import LeafletMap from '$lib/ui/LeafletMap.svelte'
-  import { readBuildingTileEvidence } from '$lib/plateau/buildingTiles'
+  import { countBuildingTiles, noSelectedGridHasBuildingTiles, readBuildingTileEvidence } from '$lib/plateau/buildingTiles'
   import { DEFAULT_RADIUS_METERS, selectCellsWithinRadius, type RadiusMeters } from '$lib/plateau/radius'
-  import { buildLocalImportRequest, readSelectionContext, type FeatureType, type SelectionContext, type SolidGeometry } from '$lib/plateau/selection'
+  import { listedFileSize, resolveSolidsChoice, readSelectionContext, type SelectionContext } from '$lib/plateau/selection'
   import { Banner, Button, Progress } from '$lib/kit'
   import { ionToken } from '$lib/settings/ionToken'
   import { BlockedNotice, StepBar, blocked, narrow, refreshReadiness, stepNumber, workflow } from '$lib/shell'
@@ -22,13 +22,12 @@
   import type { ShellImportPhase } from './shell/types'
   import TemplateReadinessBanner from './TemplateReadinessBanner.svelte'
   import ManageDrawer from './manage/ManageDrawer.svelte'
-  import { inspect, manageInventory } from './manage/manageJob'
+  import { inspect, manageInventory, manageJob } from './manage/manageJob'
   import type {
     PlateauOnlineArea,
     PlateauOnlineAreaGridSelection,
     PlateauOnlineCatalogResponse,
     PlateauOnlineGridsResponse,
-    PlateauOnlineImportResponse,
     PlateauOnlineSuggestion,
     PlateauCkanArea,
     PlateauCkanCatalogResponse,
@@ -36,7 +35,7 @@
     PlateauCkanDownloadResponse,
   } from '$lib/bridge/contracts.generated'
 
-  import type { SourceType, ImportState, OnlineBasemapCategory, RadiusOutcome, SelectionContextStatus } from './steps/types'
+  import type { SourceType, ImportState, RadiusOutcome, SelectionContextStatus } from './steps/types'
   import SourceChooser from './steps/SourceChooser.svelte'
   import TileSelectionOverlay from './steps/TileSelectionOverlay.svelte'
   import LocalOptions from './steps/LocalOptions.svelte'
@@ -46,8 +45,18 @@
   import OsmOptions from './steps/OsmOptions.svelte'
   import OnlineOptions from './steps/OnlineOptions.svelte'
   import ScanStep from './steps/ScanStep.svelte'
-  import SelectStep from './steps/SelectStep.svelte'
-  import ImportStep from './steps/ImportStep.svelte'
+  import AreaStep from './steps/AreaStep.svelte'
+  import DataStep from './steps/DataStep.svelte'
+  import ReviewStep from './steps/ReviewStep.svelte'
+  import ContextImportStep from './steps/ContextImportStep.svelte'
+  import BuildingTileCoverage from './steps/BuildingTileCoverage.svelte'
+  import SelectionReview from './steps/SelectionReview.svelte'
+  import { themesRead } from '$lib/plateau/coverage'
+  import { validRadius } from '$lib/plateau/radius'
+  import { importedMeshes, type Stamp } from '$lib/plateau/partitions'
+  import { applyPreset, type Preset } from '$lib/plateau/presets'
+  import { contextDraft, newDraft, seedRefreshFromManage, type ContextDraft } from '$lib/plateau/contextDraft'
+  import { buildRunPlan, contextJob, startContextImport } from '$lib/plateau/contextJob'
 
   /** One whole-file download: what is asked about on disk and what is then downloaded. */
   interface CkanDownloadRequest {
@@ -57,12 +66,6 @@
     destinationFolder: string
     resourceUrls: string[]
   }
-
-  const onlineBasemapCategoryOptions: { id: OnlineBasemapCategory; label: string; description: string }[] = [
-    { id: 'buildings', label: 'Buildings', description: 'Footprints from online 3D Tiles' },
-    { id: 'roads', label: 'Roads', description: 'Road areas and linework from MVT' },
-    { id: 'landuse', label: 'Land use', description: 'Land-use polygons from MVT' }
-  ]
 
   // Fills {0}/{1}/{2} placeholders in a localized template (keeps language-specific word order).
   function fmt(template: string, ...args: (string | number)[]): string {
@@ -76,26 +79,15 @@
   let scanProgress = $state<any>(null)
   let tiles = $state<any[]>([])
   let selectedTiles = $state<Set<string>>(new Set())
-  // 'solids' = 3D DirectShapes; 'dxf' = lightweight 2D CAD basemap; 'ground' = native Revit
-  // topography from the PLATEAU DEM (local source only for now).
-  let geometryMode = $state<'solids' | 'dxf' | 'ground'>('solids')
-  // Ground/terrain grid resolution in metres (used when geometryMode === 'ground').
-  let groundSpacingMeters = $state(10)
-  // Online terrain: radius (m) around the project to fetch, and an optional manual geoid
-  // undulation. Left empty, the backend uses the local EGM2008 value at every ground point.
-  const onlineGround = $derived(source === 'online' && geometryMode === 'ground')
-  const DEFAULT_GROUND_RADIUS_METERS = 600
-  let groundRadiusMeters = $state(DEFAULT_GROUND_RADIUS_METERS)
-  let groundGeoidOffsetMeters = $state<number | null>(null)
-  // Online terrain comes from PLATEAU terrain on Cesium ion unless the user picks the GSI elevation
-  // tiles, which need no ion account. Only the user changes it; a failed request never does.
-  let groundTerrainSource = $state<'plateau' | 'gsi'>('plateau')
-  let onlineBasemapCategories = $state<Set<OnlineBasemapCategory>>(new Set(['buildings', 'roads', 'landuse']))
-  let importing = $state(false)
-  let importProgress = $state<any>(null)
+  let options = $state(applyPreset('station', 'local'))
+  let preset = $state<Preset | null>('station')
+  let refresh = $state<ContextDraft['refresh']>()
+  let toolsOpen = $state(false)
   let error = $state<string | null>(null)
-  // The last import ended because the user cancelled it; `error` then holds what the host said about it.
-  let importCancelled = $state(false)
+  const importing = $derived(!!$contextJob?.running)
+  const choosing = $derived(step === 'select' || step === 'data' || step === 'review')
+  const onlineGround = $derived(!options.solids && !options.dxf && options.ground && options.terrain !== 'local')
+  const gsi = $derived(options.ground && options.terrain === 'gsi')
   let onlineCatalogLoading = $state(false)
   let onlineCatalogProgress = $state<any>(null)
   let onlineAreas = $state<PlateauOnlineArea[]>([])
@@ -104,7 +96,7 @@
   let onlineSuggestionViewKey = $state('')
   let onlineSearchText = $state('')
   let selectedOnlineAreaCodes = $state<Set<string>>(new Set())
-  let onlineDracoAvailable = $state(true)
+  let onlineDracoAvailable = $state(false)
   let onlineDracoMessage = $state('')
   let onlineGridLoading = $state(false)
   let onlineGridProgress = $state<any>(null)
@@ -166,7 +158,6 @@
   let osmImportCancel = $state<(() => void) | null>(null)
 
   let scanCancel = $state<(() => void) | null>(null)
-  let importCancel = $state<(() => void) | null>(null)
   let onlineCatalogCancel = $state<(() => void) | null>(null)
   let onlineGridCancel = $state<(() => void) | null>(null)
   let ckanCatalogCancel = $state<(() => void) | null>(null)
@@ -188,29 +179,36 @@
   let contextRequest = 0
   let radiusMeters = $state<RadiusMeters>(DEFAULT_RADIUS_METERS)
   let radiusOutcome = $state<RadiusOutcome | null>(null)
-  // The user's own changes to the local solids defaults: the first six reported categories checked,
-  // the themes added since unchecked, lightweight extrusion. A category in the set had its box flipped.
-  let uncheckedFeatureTypes = $state<Set<FeatureType>>(new Set())
-  let solidGeometry = $state<SolidGeometry | null>(null)
-  // True while the project is confirmed again before an import is sent.
   let submitting = $state(false)
   let disposed = false
-
-  // Keep a reference to the selection the user approved. A new selection during
-  // the asynchronous project check needs another press, including a mode change.
-  const submission = $derived({
-    step, source, folderPath, tiles, selectedTiles, geometryMode, uncheckedFeatureTypes,
-    selectionContext, solidGeometry, groundRadiusMeters, groundSpacingMeters,
-    groundGeoidOffsetMeters, groundTerrainSource, selectedOnlineAreaCodes, onlineBasemapCategories
+  const solidsChoice = $derived(resolveSolidsChoice(source === 'local' && options.solids ? selectionContext : null, options.unchecked, options.geometry))
+  const buildingTiles = $derived(source === 'online' && options.solids ? countBuildingTiles(tiles, selectedTiles) : null)
+  const noBuildingTiles = $derived(!!buildingTiles && noSelectedGridHasBuildingTiles(buildingTiles))
+  const read = $derived(source === 'local' ? [
+    ...(options.solids ? themesRead('solids', solidsChoice.featureTypes) : []),
+    ...(options.dxf ? themesRead('dxf', null) : []),
+    ...(options.ground && options.terrain === 'local' ? ['dem'] : [])
+  ] : [])
+  const projectCrs = $derived.by<string | null | undefined>(() => {
+    const snapshot = $projectSnapshot
+    if (!activeDocumentId || !hasProject(snapshot) || snapshot.documentId !== activeDocumentId) return undefined
+    return snapshot.crsEpsg != null ? formatCrsLabel(snapshot.crsEpsg, $t) : null
   })
+  const contextCrsMissing = $derived((source === 'local' || source === 'online') && projectCrs === null)
+  // A preset or guided refresh must not silently fall back to a legacy six-theme import.
+  const unavailableChoice = $derived(source === 'local' && options.solids && (preset !== null || refresh?.parsed.kind === 'clay')
+    && (!solidsChoice.featureTypes?.length || solidsChoice.geometry !== options.geometry))
+  const invalid = $derived(unavailableChoice || !onlineGround && (!selectedTiles.size || (source === 'online' && !buildOnlineAreaSelections().length))
+    || (source === 'online' && !onlineDracoAvailable && (options.solids || (options.dxf && options.categories.has('buildings'))))
+    || noBuildingTiles || solidsChoice.featureTypes?.length === 0
+    || (options.ground && (!(options.spacing >= 2 && options.spacing <= 100)
+      || (options.terrain !== 'local' && !validRadius(options.radius, gsi))
+      || (options.terrain === 'online' && (($ionToken.known && !$ionToken.hasToken) || (options.geoid != null && Math.abs(options.geoid) > 150)))))
+    || $blocked || contextCrsMissing || !!$manageJob?.running || importing)
 
   let mapRef = $state<LeafletMap | null>(null)
 
   onMount(() => {
-    const lastSource = localStorage.getItem('import.lastSource')
-    if (lastSource === 'local' || lastSource === 'online' || lastSource === 'osm' || lastSource === 'gis' || lastSource === 'unitfloors' || lastSource === 'vertical' || lastSource === 'shell') {
-      source = lastSource
-    }
     ckanDownloadFolder = localStorage.getItem('import.ckanDownloadFolder') ?? ''
 
     // A switch announced while the first read is still out is newer than that read.
@@ -241,37 +239,39 @@
     activeDocumentId = documentId
     resetCkanWork()
     cachedPackages.clear()
-    groundRadiusMeters = DEFAULT_GROUND_RADIUS_METERS
-    groundGeoidOffsetMeters = null
-    groundTerrainSource = 'plateau'
-    // A failed initial read can leave choices with no confirmed project.
-    // Obtain fresh choices once the project is known, even on the first event.
-    const initializing = !documentKnown && step !== 'select' && step !== 'import' && !onlineGridLoading
-    documentKnown = true
-    if (initializing) return
+    if (!documentKnown) {
+      documentKnown = true
+      if (documentId && $contextDraft.documentId === documentId && $contextDraft.sourceMode) {
+        restore($contextDraft)
+        void checkReadiness()
+        return
+      }
+      if (!choosing && step !== 'import' && !onlineGridLoading && !options.ground) return
+    }
     documentEpoch++
-
-    const cancelled = importing
-    if (importing) {
-      importCancel?.()
-      importCancel = null
-      importing = false
+    contextDraft.set(newDraft(documentId))
+    refresh = undefined
+    const cancelled = importing && step === 'import'
+    error = null
+    if (scanning) {
+      stopScan()
+      step = 'preflight'
     }
     if (onlineGridLoading) {
       stopOnlineGrids()
       selectedOnlineAreaCodes = new Set()
       step = 'preflight'
     }
-    if (step === 'import') {
-      importProgress = null
-      error = null
-      step = tiles.length > 0 ? 'select' : 'preflight'
-    }
+    if (step === 'import' || step === 'review') step = 'data'
+    // Only retain the source browser and its displayed candidates; no approved selection or settings.
+    preset = null
+    options = { ...applyPreset('station', 'local'), dxf: false, unchecked: new Set(), radius: 600,
+      terrain: source === 'online' ? 'online' : 'local',
+      solids: options.solids || options.dxf, ground: !options.solids && !options.dxf }
+    radiusMeters = DEFAULT_RADIUS_METERS
     // The catalog suggestion was worked out from the previous project's location.
     onlineSuggestion = null
     onlineSuggestionViewKey = ''
-    uncheckedFeatureTypes = new Set()
-    solidGeometry = null
     radiusOutcome = null
     if (selectedTiles.size > 0 || cancelled) {
       notice = cancelled
@@ -285,17 +285,61 @@
     loadTilesOnMap()
   }
 
-  function selectSource(type: SourceType) {
-    source = type
-    if (type) {
-      localStorage.setItem('import.lastSource', type)
-    }
-    if (type === 'online' && onlineAreas.length === 0) {
-      onlineCatalogAutoStarted = false
-    }
+  function restore(draft: ContextDraft) {
+    source = draft.sourceMode
+    step = draft.step
+    folderPath = draft.folderPath
+    selectedTiles = draft.selectedTiles
+    tiles = draft.tiles
+    selectedOnlineAreaCodes = draft.municipalities
+    onlineAreas = draft.areas
+    onlineDracoAvailable = draft.dracoAvailable
+    onlineDracoMessage = draft.dracoMessage
+    options = draft.options
+    preset = draft.preset
+    radiusMeters = draft.radiusMeters
+    refresh = draft.refresh
+    onlineCatalogAutoStarted = false
     error = null
-    step = 'preflight'
+  }
+
+  function guidedRefresh(id: string, entry: Stamp) {
+    if (busy || id !== activeDocumentId) return
+    const draft = seedRefreshFromManage(id, entry)
+    if (!draft) return
+    leaveLocalOptions()
+    restore(draft)
     void checkReadiness()
+  }
+
+  function selectSource(type: SourceType) {
+    if (busy) return
+    toolsOpen = false
+    leaveLocalOptions()
+    if (type === 'local' || type === 'online') {
+      restore(newDraft(activeDocumentId, type))
+    } else {
+      source = type
+      error = null
+      step = 'preflight'
+    }
+    void checkReadiness()
+  }
+
+  function choosePreset(id: Preset) {
+    if (source !== 'local' && source !== 'online') return
+    const dem = tiles.some(tile => selectedTiles.has(tile.id) && tile.themes?.includes('dem'))
+    options = applyPreset(id, source, dem, radiusMeters)
+    radiusMeters = options.radius
+    preset = id
+  }
+
+  function selectSeed() {
+    const part = refresh?.parsed
+    if (!part || part.kind === 'ground') return
+    if (tiles.some(tile => tile.id === part.meshId && (part.kind !== 'online' || tile.areaCodes.includes(part.areaCode)))) {
+      selectedTiles = new Set([part.meshId])
+    }
   }
 
   // The options open only after a fresh readiness check, never on a result from before.
@@ -308,6 +352,7 @@
   }
 
   function sourceTitle(): string {
+    if (!source) return $t('Import.SourceIntro', 'Select a source to begin importing context data into your Revit project.')
     if (source === 'local') return $t('Import.Step.Preflight', 'Local Folder')
     if (source === 'osm') return $t('Import.Source.OsmBuildings.Title', 'OSM Buildings')
     if (source === 'gis') return $t('Import.Source.Gis.Title', 'Local GIS files')
@@ -380,6 +425,7 @@
       scanning = false
       scanCancel = null
       step = 'select'
+      selectSeed()
       await tick()
       if (run === scanRun) loadTilesOnMap(true)
     } catch (err: any) {
@@ -418,7 +464,7 @@
   }
 
   function handleTileClick(event: CustomEvent<{ featureId: string }>) {
-    if (onlineGround) return
+    if (onlineGround || !choosing) return
     const tileId = event.detail.featureId
     if (selectedTiles.has(tileId)) {
       selectedTiles.delete(tileId)
@@ -430,7 +476,7 @@
   }
 
   function handleRectangleSelect(event: CustomEvent<{ featureIds: string[] }>) {
-    if (onlineGround) return
+    if (onlineGround || !choosing) return
     event.detail.featureIds.forEach(id => selectedTiles.add(id))
     selectedTiles = new Set(selectedTiles)
     loadTilesOnMap()
@@ -444,13 +490,6 @@
     selectedTiles = new Set(ids)
     radiusOutcome = { radiusMeters, count: ids.length, total: tiles.length }
     loadTilesOnMap()
-  }
-
-  function toggleFeatureType(code: FeatureType) {
-    const next = new Set(uncheckedFeatureTypes)
-    if (next.has(code)) next.delete(code)
-    else next.add(code)
-    uncheckedFeatureTypes = next
   }
 
   function selectAll() {
@@ -478,53 +517,6 @@
         return $t('Import.Selection.Error.InvalidChoices', 'Review the categories and geometry, then try again.')
       default:
         return null
-    }
-  }
-
-  async function startImport(documentId: string) {
-    if (selectedTiles.size === 0) {
-      error = $t('Import.Error.NoTiles', 'Please select at least one tile')
-      return
-    }
-    const mode = geometryMode === 'dxf' ? 'dxf' : 'solids'
-    const payload = buildLocalImportRequest({
-      path: folderPath,
-      tileIds: Array.from(selectedTiles),
-      mode,
-      documentId,
-      context: selectionContext,
-      unchecked: uncheckedFeatureTypes,
-      geometry: solidGeometry
-    })
-    if (payload.featureTypes?.length === 0) {
-      error = $t('Import.Selection.Options.CategoriesEmpty', 'Select at least one category to import.')
-      return
-    }
-
-    importing = true
-    error = null
-    importCancelled = false
-    importProgress = null
-    step = 'import'
-
-    const epoch = documentEpoch
-    const job = startJob<{ tilesImported: number; importedElements?: number; groups?: number; mode?: string; summary?: string; warnings?: string[] }>('plateau.importTiles', payload, {
-      onProgress: (p) => { if (epoch === documentEpoch) importProgress = p }
-    })
-    importCancel = job.cancel
-
-    try {
-      const result = await job.result
-      if (epoch !== documentEpoch) return
-      importProgress = { ...importProgress, complete: true, ...result }
-      importing = false
-    } catch (err: any) {
-      if (epoch !== documentEpoch) return
-      error = selectionRefusal(err) || err.message || $t('Import.Error.Failed', 'Import failed')
-      importCancelled = err instanceof JobCancelledError
-      importing = false
-    } finally {
-      if (epoch === documentEpoch) importCancel = null
     }
   }
 
@@ -558,112 +550,45 @@
     }
   }
 
-  /**
-   * Asks Revit which project is open right now. A project other than the one this page was working
-   * for is a switch: the selection is cleared and nothing is sent.
-   */
-  async function confirmProject(): Promise<string | null> {
-    const expected = activeDocumentId
-    try {
-      const state = await request('georeference.getCurrentState', {})
-      const current = state?.documentId || null
-      // A switch announced while the question was out already cleared the selection.
-      if (disposed || activeDocumentId !== expected) return null
-      setActiveDocument(current, state?.documentTitle ?? '')
-      return current && (expected === null || current === expected) ? current : null
-    } catch {
-      return null
-    }
+  function planFor(documentId: string) {
+    if (source !== 'local' && source !== 'online') throw new Error('source')
+    return buildRunPlan({ documentId, sourceMode: source, folderPath,
+      selectedTiles: onlineGround ? [] : [...selectedTiles], areaSelections: onlineGround ? [] : buildOnlineAreaSelections() }, options, selectionContext)
   }
 
-  // Dispatches the "select" step's primary button to the right import based on source + mode.
   async function runImport() {
-    if (submitting || importing) return
-    const reviewed = submission
+    if (busy || invalid || step !== 'review') return
     const epoch = documentEpoch
     submitting = true
     error = null
-    const documentId = await confirmProject()
-    submitting = false
-    if (disposed || epoch !== documentEpoch) return
-    if (reviewed !== submission) {
-      if (step === reviewed.step) error = $t('Import.Selection.Error.Changed', 'Review the new selection and start the import again.')
-      return
-    }
-    if (!documentId) {
-      if (!notice) error = $t('Import.Selection.Error.ProjectUnconfirmed', 'The active project could not be confirmed, so nothing was sent to Revit. Try again.')
-      return
-    }
-    notice = null
-
-    if (geometryMode === 'ground') {
-      void startGroundImport(documentId)
-    } else if (source === 'online') {
-      void startOnlineImport(documentId)
-    } else {
-      void startImport(documentId)
-    }
-  }
-
-  async function startGroundImport(documentId: string) {
-    // Local ground needs selected dem tiles; online terrain uses a radius around the project.
-    if (source === 'local' && selectedTiles.size === 0) {
-      error = $t('Import.Error.NoTiles', 'Please select at least one tile')
-      return
-    }
-
-    importing = true
-    error = null
-    importCancelled = false
-    importProgress = null
-    step = 'import'
-
-    // GSI heights are already elevations and need no ion account, so that request carries the extent
-    // and the project only: no folder, grids, ion token or geoid offset.
-    const gsi = source === 'online' && groundTerrainSource === 'gsi'
-    const payload = gsi
-      ? {
-          source: 'gsi',
-          radiusMeters: groundRadiusMeters,
-          gridSpacingMeters: groundSpacingMeters,
-          documentId
-        }
-      : source === 'online'
-      ? {
-          source: 'online',
-          radiusMeters: groundRadiusMeters,
-          gridSpacingMeters: groundSpacingMeters,
-          ...(typeof groundGeoidOffsetMeters === 'number' && Number.isFinite(groundGeoidOffsetMeters)
-            ? { geoidOffsetMeters: groundGeoidOffsetMeters }
-            : {}),
-          documentId
-        }
-      : {
-          source: 'local',
-          path: folderPath,
-          tileIds: Array.from(selectedTiles),
-          gridSpacingMeters: groundSpacingMeters,
-          documentId
-        }
-
-    const epoch = documentEpoch
-    const job = startJob<{ surfaceId?: number; pointCount?: number; replaced?: number; spacingMeters?: number; summary?: string; warnings?: string[] }>('plateau.importGround', payload, {
-      onProgress: (p) => { if (epoch === documentEpoch) importProgress = p }
-    })
-    importCancel = job.cancel
-
     try {
-      const result = await job.result
-      if (epoch !== documentEpoch) return
-      importProgress = { ...importProgress, complete: true, ...result }
-      importing = false
-    } catch (err: any) {
-      if (epoch !== documentEpoch) return
-      error = err.message || $t('Import.Error.GroundFailed', 'Ground import failed')
-      importCancelled = err instanceof JobCancelledError
-      importing = false
+      if (!activeDocumentId) {
+        const state = await request('georeference.getCurrentState', {})
+        if (epoch === documentEpoch && !disposed) setActiveDocument(state.documentId || null, state.documentTitle)
+        return
+      }
+      const plan = planFor(activeDocumentId)
+      await startContextImport(plan, {
+        observed: (id, title) => {
+          if (epoch === documentEpoch && !disposed && activeDocumentId !== id) setActiveDocument(id, title)
+        },
+        approve: () => {
+          if (disposed || epoch !== documentEpoch || step !== 'review') return false
+          if (invalid || JSON.stringify(planFor(plan.documentId)) !== JSON.stringify(plan)) {
+            step = 'data'
+            error = $t('Import.Selection.Error.Changed', 'Review the new selection and start the import again.')
+            return false
+          }
+          notice = null
+          step = 'import'
+          submitting = false
+          return true
+        }
+      })
+    } catch (err) {
+      if (epoch === documentEpoch) error = (err as Error).message
     } finally {
-      if (epoch === documentEpoch) importCancel = null
+      submitting = false
     }
   }
 
@@ -685,6 +610,7 @@
 
     try {
       const result = await job.result
+      if (onlineCatalogCancel !== job.cancel || step !== 'preflight') return
       onlineAreas = result.areas || []
       // The areas hold for any project; the suggestion only for the project it was worked out from.
       // The initial read can fail or arrive after the catalog. Bind the suggestion
@@ -701,13 +627,14 @@
       tiles = []
       selectedTiles = new Set()
     } catch (err: any) {
+      if (onlineCatalogCancel !== job.cancel) return
       error = err.message || $t('Import.Online.Error.Catalog', 'Failed to load PLATEAU online catalog')
     } finally {
-      onlineCatalogLoading = false
-      onlineCatalogCancel = null
+      if (onlineCatalogCancel === job.cancel) { onlineCatalogLoading = false; onlineCatalogCancel = null }
     }
 
-    const suggestionAreaCodes = getSuggestionAreaCodes(suggestionToLoad)
+    if (source !== 'online' || step !== 'preflight' || onlineGround) return
+    const suggestionAreaCodes = refresh?.parsed.kind === 'online' ? [refresh.parsed.areaCode] : getSuggestionAreaCodes(suggestionToLoad)
     if (suggestionAreaCodes.length > 0 && source === 'online') {
       await loadOnlineGrids(suggestionAreaCodes)
     }
@@ -770,6 +697,7 @@
       selectedOnlineAreaCodes = new Set(result.areaCodes?.length ? result.areaCodes : distinctAreaCodes)
       onlineGridLoading = false
       step = 'select'
+      selectSeed()
       await tick()
       loadTilesOnMap(true)
     } catch (err: any) {
@@ -787,85 +715,6 @@
     return `${label || gridId} · ${areaCodes.length}`
   }
 
-  function toggleOnlineBasemapCategory(category: OnlineBasemapCategory) {
-    const next = new Set(onlineBasemapCategories)
-    if (next.has(category)) {
-      if (next.size === 1) return
-      next.delete(category)
-    } else {
-      next.add(category)
-    }
-    onlineBasemapCategories = next
-  }
-
-  async function startOnlineImport(documentId: string) {
-    if (selectedOnlineAreaCodes.size === 0) {
-      error = $t('Import.Online.Error.NoArea', 'Please select a PLATEAU area')
-      return
-    }
-    if (selectedTiles.size === 0) {
-      error = $t('Import.Online.Error.NoGrids', 'Please select at least one PLATEAU grid')
-      return
-    }
-    const requiresDraco = geometryMode === 'solids' || onlineBasemapCategories.has('buildings')
-    if (requiresDraco && !onlineDracoAvailable) {
-      error = onlineDracoMessage || $t('Import.Online.DracoUnavailable', 'Draco mesh decoder is not available')
-      return
-    }
-
-    const areaSelections = buildOnlineAreaSelections()
-    if (areaSelections.length === 0) {
-      error = $t('Import.Online.Error.NoGrids', 'Please select at least one PLATEAU grid')
-      return
-    }
-
-    importing = true
-    error = null
-    importCancelled = false
-    importProgress = null
-    step = 'import'
-
-    const epoch = documentEpoch
-    const job = startJob<PlateauOnlineImportResponse>(
-      'plateau.onlineImport',
-      {
-        areaCode: areaSelections[0].areaCode,
-        areaCodes: areaSelections.map(selection => selection.areaCode),
-        gridIds: Array.from(selectedTiles),
-        areaSelections,
-        mode: geometryMode,
-        categories: geometryMode === 'dxf' ? Array.from(onlineBasemapCategories) : ['buildings'],
-        documentId
-      },
-      { onProgress: (p) => { if (epoch === documentEpoch) importProgress = p } }
-    )
-    importCancel = job.cancel
-
-    try {
-      const result = await job.result
-      if (epoch !== documentEpoch) return
-      importProgress = {
-        ...importProgress,
-        complete: true,
-        importedElements: result.importedElements,
-        groups: result.groups,
-        mode: result.mode,
-        summary: result.summary,
-        warnings: result.warnings || [],
-        areaLabel: result.areaLabel,
-        areaResults: result.areaResults || []
-      }
-      importing = false
-    } catch (err: any) {
-      if (epoch !== documentEpoch) return
-      error = err.message || $t('Import.Online.Error.Import', 'Online import failed')
-      importCancelled = err instanceof JobCancelledError
-      importing = false
-    } finally {
-      if (epoch === documentEpoch) importCancel = null
-    }
-  }
-
   function buildOnlineAreaSelections(): PlateauOnlineAreaGridSelection[] {
     return Array.from(selectedOnlineAreaCodes)
       .map(areaCode => ({
@@ -878,37 +727,28 @@
   }
 
   function goBack() {
-    if (step === 'preflight') {
-      onlineCatalogCancel?.()
-      onlineCatalogLoading = false
-      leaveLocalOptions()
-      step = 'source'
-      source = null
-    } else if (step === 'scan') {
+    if (step === 'preflight') resetImport()
+    else if (step === 'scan') {
       stopOnlineGrids()
       stopScan()
       step = 'preflight'
-    } else if (step === 'select') {
-      backToOptions()
-    } else if (step === 'import') {
+    } else if (step === 'review' || step === 'import') {
       error = null
-      importProgress = null
-      step = tiles.length > 0 ? 'select' : 'preflight'
-    }
+      step = 'data'
+    } else if (step === 'data' && tiles.length) step = 'select'
+    else backToOptions()
   }
 
-  // Dismiss the completion result and return to the source picker.
   function resetImport() {
-    importProgress = null
-    error = null
-    importing = false
-    tiles = []
-    selectedTiles = new Set()
-    selectedOnlineAreaCodes = new Set()
-    onlineGridLoading = false
-    onlineGridProgress = null
-    source = null
-    step = 'source'
+    if (importing || osmImporting) return
+    onlineCatalogCancel?.()
+    onlineCatalogCancel = null
+    onlineCatalogLoading = false
+    osmImportProgress = null
+    leaveLocalOptions()
+    const draft = newDraft(activeDocumentId)
+    contextDraft.set(draft)
+    restore(draft)
   }
 
   function backToOptions() {
@@ -916,13 +756,6 @@
     tiles = []
     selectedTiles = new Set()
     selectedOnlineAreaCodes = new Set()
-  }
-
-  // Runs the same import again with the same selection after a failure or a cancel.
-  function retryImport() {
-    error = null
-    importCancelled = false
-    void runImport()
   }
 
   // ─── Local "download from geospatial.jp" (CKAN) ────────────────────────────
@@ -1228,8 +1061,6 @@
   }
 
   let selectedCount = $derived(selectedTiles.size)
-  // Only what Revit reported. The number of selected or imported grids is not a number of objects.
-  let importedCount = $derived<number | null>(importProgress?.featuresImported ?? importProgress?.importedElements ?? null)
   let activeOnlineAreas = $derived(
     onlineAreas.filter(area => selectedOnlineAreaCodes.has(area.code))
   )
@@ -1358,7 +1189,7 @@
   // ─── Select step: project context ───────────────────────────────────────────
   // The context stays for the import that follows the selection, so a retry sends the same choices.
   $effect(() => {
-    const selecting = (step === 'select' || step === 'import') && (source === 'local' || source === 'online')
+    const selecting = (choosing || step === 'import') && (source === 'local' || source === 'online')
     const documentId = selecting ? activeDocumentId : null
     untrack(() => readContextFor(documentId))
   })
@@ -1390,15 +1221,6 @@
       })
   }
 
-  // The project coordinate system as the status bar names it, read from the frame's snapshot for this page's
-  // project only: undefined while no snapshot of it is read, null when the project has none.
-  const projectCrs = $derived.by<string | null | undefined>(() => {
-    const snapshot = $projectSnapshot
-    if (!activeDocumentId || !hasProject(snapshot) || snapshot.documentId !== activeDocumentId) return undefined
-    return snapshot.crsEpsg != null ? formatCrsLabel(snapshot.crsEpsg, $t) : null
-  })
-  const contextCrsMissing = $derived((source === 'local' || source === 'online') && projectCrs === null)
-
   // What the radius found holds only for the grids and the radius it was asked about.
   $effect(() => {
     void tiles
@@ -1411,16 +1233,28 @@
   // Online ground samples a separate extent. Keep the grid selection for
   // switching back to buildings or DXF, with no active grid layer on terrain.
   $effect(() => {
-    if (!mapRef || source !== 'online' || step !== 'select') return
+    if (!mapRef || !choosing) return
     if (onlineGround) mapRef.clearFeatureSelectionOverlay()
     else untrack(() => loadTilesOnMap())
+  })
+
+  const inventory = $derived($manageInventory.kind === 'ready' && $manageInventory.inventory.documentId === activeDocumentId ? $manageInventory.inventory : null)
+  const importedTiles = $derived.by(() => {
+    if (!inventory || !choosing || onlineGround) return []
+    const ids = importedMeshes(inventory.entries)
+    return tiles.filter(tile => ids.has(tile.id) && ['Polygon', 'MultiPolygon'].includes(tile.geometry?.type))
+  })
+  $effect(() => {
+    if (!mapRef) return
+    if (!importedTiles.length) mapRef.clearImportedOverlay()
+    else mapRef.showImportedOverlay({ type: 'FeatureCollection', features: importedTiles.map(tile => ({ type: 'Feature', geometry: tile.geometry })) })
   })
 
   // The footprint, the project base point and the radius ring are context on the map: drawn only
   // from what the host reported, never clickable, and gone when there is nothing to report.
   $effect(() => {
     if (!mapRef) return
-    const context = step === 'select' ? selectionContext : null
+    const context = choosing ? selectionContext : null
     const centre = context?.centre ?? null
 
     if (context?.footprint) mapRef.showContextOutline(context.footprint)
@@ -1433,7 +1267,7 @@
         title: $t('Import.Selection.Map.ProjectBasePoint', 'Project base point'),
         kind: 'projectBasePoint'
       }])
-      if (onlineGround) mapRef.clearRadiusRing()
+      if (onlineGround || !validRadius(radiusMeters, gsi)) mapRef.clearRadiusRing()
       else mapRef.showRadiusRing(centre.latitude, centre.longitude, radiusMeters)
     } else {
       mapRef.clearReferenceMarkers()
@@ -1480,9 +1314,9 @@
       { id: 'import', label: $t('Import.Flow.Import', 'Import') }
     ]
     return [
-      { id: 'preflight', label: source === 'online' ? $t('Import.Flow.Area', 'Choose area') : $t('Import.Flow.Data', 'Choose data') },
-      { id: 'scan', label: source === 'online' ? $t('Import.Flow.LoadGrids', 'Load grids') : $t('Import.Flow.Scan', 'Scan folder') },
-      { id: 'select', label: source === 'online' ? $t('Import.Online.SelectGrids', 'Select Grids') : $t('Import.Step.Select', 'Select Tiles') },
+      { id: 'area', label: $t('Import.Flow2.Area', 'Area') },
+      { id: 'data', label: $t('Import.Flow2.Data', 'Data') },
+      { id: 'review', label: $t('Import.Selection.Review.Title', 'Review') },
       { id: 'import', label: $t('Import.Flow.Import', 'Import') }
     ]
   })
@@ -1491,54 +1325,55 @@
   const flowCurrent = $derived(
     isTool ? (toolPhase === 'options' ? 'preflight' : 'import')
       : source === 'osm' ? (osmImporting || osmImportProgress?.complete ? 'import' : 'preflight')
-      : step
+      : step === 'import' || step === 'data' || step === 'review' ? step : 'area'
   )
   // Every step before the current one is done; the last step is done once its job finished.
   const flowCompleted = $derived.by(() => {
     const index = flowSteps.findIndex((s) => s.id === flowCurrent)
     const done = new Set(flowSteps.slice(0, Math.max(0, index)).map((s) => s.id))
-    const finished = isTool ? toolPhase === 'done' : source === 'osm' ? !!osmImportProgress?.complete : !!importProgress?.complete
+    const finished = isTool ? toolPhase === 'done' : source === 'osm' ? !!osmImportProgress?.complete : step === 'import' && $contextJob?.outcomes.every(o => o.status === 'succeeded')
     if (finished) done.add('import')
     return done
   })
   const flowStep = $derived(flowSteps.find((s) => s.id === flowCurrent) ?? flowSteps[0])
-  const busy = $derived(scanning || importing || onlineGridLoading || osmImporting || gisPhase === 'running' || floorsPhase === 'running' || verticalPhase === 'running' || shellPhase === 'running')
+  const busy = $derived(scanning || submitting || !!$manageJob?.running || ckanDownloading || ckanMesh.busy || importing
+    || onlineGridLoading || osmImporting || gisPhase === 'running' || floorsPhase === 'running'
+    || verticalPhase === 'running' || shellPhase === 'running')
+  const switchingBlocked = $derived(busy || ckanCatalogLoading || onlineCatalogLoading)
 
   // Only steps already passed can be opened from the sidebar, and not while a job runs.
   function openStep(id: string) {
-    if (busy || isTool || source === 'osm') return
+    if (switchingBlocked || isTool || source === 'osm') return
     const target = flowSteps.findIndex((s) => s.id === id)
-    const current = flowSteps.findIndex((s) => s.id === step)
+    const current = flowSteps.findIndex((s) => s.id === flowCurrent)
     if (target < 0 || target >= current) return
-    if (id === 'preflight') backToOptions()
-    else if (id === 'select') goBack()
+    if (id === 'area') step = tiles.length ? 'select' : 'preflight'
+    else if (id === 'data' || id === 'review') step = id
   }
 
   $effect(() => {
-    workflow.set(
-      step === 'source' || !source
-        ? null
-        : {
-            route: '/context',
-            steps: flowSteps,
-            current: flowCurrent,
-            completed: flowCompleted,
-            onStep: openStep
-          }
-    )
+    workflow.set({ route: '/context', steps: flowSteps, current: flowCurrent, completed: flowCompleted, onStep: openStep })
+  })
+  $effect(() => {
+    if (source !== 'local' && source !== 'online') return
+    contextDraft.set({ sourceMode: source, step: step === 'scan' ? 'preflight' : step, documentId: activeDocumentId,
+      folderPath, selectedTiles, tiles, municipalities: selectedOnlineAreaCodes, areas: onlineAreas,
+      dracoAvailable: onlineDracoAvailable, dracoMessage: onlineDracoMessage, options, preset, refresh, radiusMeters })
   })
   onDestroy(() => {
     disposed = true
     contextRequest++
     documentEpoch++
     stopOnlineGrids()
+    onlineCatalogCancel?.()
+    onlineCatalogCancel = null
     leaveLocalOptions()
     workflow.set(null)
   })
 
   const showMap = $derived(
-    (source === 'local' && (step === 'scan' || step === 'select' || step === 'import'))
-      || (source === 'online' && onlineAreas.length > 0 && (step === 'preflight' || step === 'scan' || step === 'select' || step === 'import'))
+    (source === 'local' && (step === 'scan' || choosing || step === 'import'))
+      || (source === 'online' && onlineAreas.length > 0 && (step === 'preflight' || step === 'scan' || choosing || step === 'import'))
   )
   const canGoBack = $derived(step !== 'source' && step !== 'import' && !importing && !(isTool && toolPhase !== 'options') && !osmImporting)
   let inspectorOpen = $state(true)
@@ -1546,7 +1381,7 @@
   // Manage lists the PLATEAU context already in the project. It opens only when asked, from the
   // PLATEAU source and selection views, and leaves the selection and the import controls as they are.
   let manageOpen = $state(false)
-  const canManage = $derived((source === 'local' || source === 'online') && (step === 'preflight' || step === 'select'))
+  const canManage = $derived(!source || ((source === 'local' || source === 'online') && (step === 'preflight' || choosing)))
   $effect(() => {
     const { state, documentId, revision, title } = $projectSnapshot
     if (canManage && state === 'active' && documentId && documentId === activeDocumentId) {
@@ -1563,14 +1398,24 @@
     <Banner tone="danger" onclose={() => (error = null)} closeLabel={$t('Common.Dismiss', 'Dismiss')}>{error}</Banner>
   {/if}
 
-  {#if canManage}
-    <div class="flex items-center justify-between gap-2">
-      <span id="import-manage-hint" class="min-w-0 text-small text-muted-foreground">{$t('Import.Manage.EntryHint', 'PLATEAU context in this project')}</span>
-      <Button size="sm" icon="layers" aria-describedby="import-manage-hint" aria-haspopup="dialog" onclick={() => (manageOpen = true)}>{$t('Import.Manage.Open', 'Manage')}{$manageInventory.kind === 'ready' ? ` (${$manageInventory.inventory.entries.length})` : ''}</Button>
-    </div>
+  <div class="flex flex-wrap items-center justify-between gap-2">
+    <Button size="sm" disabled={switchingBlocked} aria-expanded={toolsOpen} onclick={() => toolsOpen = !toolsOpen}>{$t('Import.Flow2.Tools', 'Other tools…')}</Button>
+    {#if canManage}
+      <span id="import-manage-hint" class="sr-only">{$t('Import.Manage.EntryHint', 'PLATEAU context in this project')}</span>
+      <Button size="sm" icon="layers" disabled={busy && !$manageJob?.running} aria-describedby="import-manage-hint" aria-haspopup="dialog" onclick={() => (manageOpen = true)}>{$t('Import.Manage.Open', 'Manage')}{$manageInventory.kind === 'ready' ? ` (${$manageInventory.inventory.entries.length})` : ''}</Button>
+    {/if}
+  </div>
+  {#if toolsOpen && !switchingBlocked}<SourceChooser tools {selectSource} />{/if}
+  {#if refresh && (step === 'preflight' || step === 'select')}
+    <Banner tone="info" title={$t('Import.Flow2.Guided', 'Guided re-import')}>
+      <code>{refresh.partition}</code>
+      {#if refresh.parsed.kind === 'ground'}{$t('Import.Flow2.GroundNote', 'Revit does not store the previous terrain source, radius or spacing. Choose them again.')}
+      {:else}{$t('Import.Flow2.SeedNote', 'Confirm the area, local folder if applicable, and options. Previous settings are not stored.')}{/if}
+    </Banner>
   {/if}
-
-  {#if step === 'preflight'}
+  {#if step === 'source'}
+    <SourceChooser {selectSource} />
+  {:else if step === 'preflight'}
     {#if !readinessChecked}
       <Progress label={$t('Problems.Checking', 'Checking the project…')} />
     {:else}
@@ -1661,6 +1506,15 @@
         {/if}
         <StationShellImportTool bind:this={shellImportToolRef} bind:phase={shellPhase} onhome={resetImport} />
       {:else}
+        <Button disabled={busy} onclick={() => {
+          onlineCatalogCancel?.()
+          onlineCatalogCancel = null
+          onlineCatalogLoading = false
+          onlineCatalogAutoStarted = false
+          options = { ...options, solids: false, dxf: false, ground: true, terrain: 'gsi' }
+          preset = null
+          step = 'data'
+        }}>{$t('Import.Flow2.TerrainOnly', 'Terrain only · no grids needed')}</Button>
         <OnlineOptions
           {activeOnlineAreas}
           {filteredOnlineAreas}
@@ -1683,39 +1537,34 @@
     {/if}
   {:else if step === 'scan'}
     <ScanStep {onlineGridCancel} {onlineGridLoading} {onlineGridProgress} {scanCancel} {scanProgress} {scanning} {source} />
-  {:else if step === 'select'}
-    <SelectStep
-      {activeOnlineAreas}
-      context={selectionContext}
-      {contextStatus}
-      {fmt}
-      {folderPath}
-      bind:geometryMode
-      bind:groundGeoidOffsetMeters
-      bind:groundRadiusMeters
-      bind:groundSpacingMeters
-      bind:groundTerrainSource
-      {onlineBasemapCategories}
-      {onlineBasemapCategoryOptions}
-      {projectCrs}
-      projectTitle={activeDocumentId ? activeDocumentTitle || activeDocumentId : ''}
-      bind:radiusMeters
-      {radiusOutcome}
-      {removeOnlineArea}
-      {runImport}
-      selectGeometry={(geometry) => (solidGeometry = geometry)}
-      {selectWithinRadius}
-      {selectedTiles}
-      {solidGeometry}
-      {source}
-      {submitting}
-      {tiles}
-      {toggleFeatureType}
-      {toggleOnlineBasemapCategory}
-      {uncheckedFeatureTypes}
-    />
-  {:else if step === 'import'}
-    <ImportStep cancelled={importCancelled} {error} {fmt} {goBack} {importCancel} {importProgress} {importedCount} {importing} {resetImport} {retryImport} />
+  {:else if choosing && (source === 'local' || source === 'online')}
+    <AreaStep {activeOnlineAreas} context={selectionContext} {contextStatus} {fmt} {folderPath} {projectCrs}
+      projectTitle={activeDocumentId ? activeDocumentTitle || activeDocumentId : ''} bind:radiusMeters {radiusOutcome}
+      {removeOnlineArea} {selectWithinRadius} {selectedTiles} {source} {tiles} {onlineGround} {gsi} />
+    {#if importedTiles.length}<p class="text-small text-muted-foreground"><span class="mr-1 inline-block w-6 border-t-2 border-dotted"></span>{$t('Import.Flow2.Imported', 'Imported')}</p>{/if}
+    {#if step === 'select'}
+      <Button variant="primary" disabled={busy} onclick={() => step = 'data'}>{$t('Import.Flow2.Data', 'Data')}</Button>
+    {:else}
+      {#snippet settings()}
+        <DataStep source={source === 'online' ? 'online' : 'local'} bind:options bind:preset {choosePreset} context={selectionContext} {solidsChoice}
+          dracoAvailable={onlineDracoAvailable} dracoMessage={onlineDracoMessage} />
+      {/snippet}
+      {#if step === 'data'}{@render settings()}
+      {:else}<details><summary class="cursor-pointer">{$t('Import.Flow2.Data', 'Data')}</summary>{@render settings()}</details>{/if}
+      {#if unavailableChoice}<p class="text-warning-text">{$t('Import.Flow2.Unavailable', 'Check that the project supports the selected categories and geometry before continuing.')}</p>{/if}
+      {#if buildingTiles}<BuildingTileCoverage blocked={noBuildingTiles} counts={buildingTiles} {fmt} />{/if}
+      {#if !onlineGround}<SelectionReview {fmt} ground={options.ground && options.terrain === 'local'} {read} {selectedTiles} {source} {tiles} />{/if}
+      {#if step === 'data'}
+        <Button variant="primary" disabled={invalid} aria-describedby={noBuildingTiles ? 'import-building-tiles-blocked' : options.dxf ? 'import-dxf-note' : undefined}
+          onclick={() => step = 'review'}>{$t('Import.Selection.Review.Title', 'Review')}</Button>
+      {:else}
+        <ReviewStep {source} {options} selected={onlineGround ? [] : [...selectedTiles]} bytes={listedFileSize(tiles, selectedTiles).bytes}
+          reduceArea={() => { selectedTiles = new Set([...selectedTiles].slice(0, 1)); loadTilesOnMap() }} usePlan={() => choosePreset('plan')}
+          {runImport} disabled={invalid} {submitting} />
+      {/if}
+    {/if}
+  {:else if step === 'import' && activeDocumentId}
+    <ContextImportStep documentId={activeDocumentId} {fmt} {goBack} {resetImport} />
   {/if}
 {/snippet}
 
@@ -1727,15 +1576,7 @@
   {/if}
 {/snippet}
 
-{#if step === 'source'}
-  <!-- Home: one row per source on the sheet; the map appears once there is something to show. -->
-  <section class="flex h-full min-h-0 flex-col">
-    <StepBar title={$t('Import.Sidebar.Title', 'Import PLATEAU')} promise={$t('Import.SourceIntro', 'Select a source to begin importing context data into your Revit project.')} />
-    <div class="min-h-0 flex-1 overflow-auto px-5 pb-5">
-      <SourceChooser {selectSource} />
-    </div>
-  </section>
-{:else if showMap}
+{#if showMap}
   <div class="relative flex h-full min-h-0">
     <div class="relative min-w-0 flex-1">
       <LeafletMap
@@ -1744,7 +1585,7 @@
         on:overlayRectangleSelect={handleRectangleSelect}
         on:areaClick={handleAreaClick}
       />
-      {#if step === 'select' && tiles.length > 0 && !onlineGround}
+      {#if choosing && tiles.length > 0 && !onlineGround}
         <TileSelectionOverlay {fmt} {selectAll} {selectNone} {selectedCount} {source} {tiles} />
       {/if}
       {#if $narrow && !inspectorOpen}
@@ -1756,7 +1597,7 @@
 
     {#if !$narrow || inspectorOpen}
       <aside
-        class="flex w-[300px] shrink-0 flex-col border-l border-border bg-card {$narrow ? 'absolute inset-y-0 right-0 z-[1100] shadow-lg' : ''}"
+        class="flex w-[300px] max-w-full shrink-0 flex-col border-l border-border bg-card {$narrow ? 'absolute inset-y-0 right-0 z-[1100] shadow-lg' : ''}"
         aria-label={sourceTitle()}
       >
         <StepBar compact={showMap} title={flowStep.label} step={stepNumber({ steps: flowSteps, current: flowCurrent })} of={flowSteps.length} promise={sourceTitle()}>
@@ -1786,4 +1627,4 @@
   </section>
 {/if}
 
-<ManageDrawer bind:open={manageOpen} {fmt} />
+<ManageDrawer bind:open={manageOpen} {fmt} onrefresh={guidedRefresh} />

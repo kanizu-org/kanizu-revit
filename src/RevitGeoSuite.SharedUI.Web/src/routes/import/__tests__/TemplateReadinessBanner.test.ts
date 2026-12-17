@@ -483,7 +483,9 @@ describe('TemplateReadinessBanner', () => {
     cleanupInstance = () => unmount(instance)
     flushSync()
 
-    // Select "Unit floors from GIS" on ImportRoute home.
+    Array.from(target.querySelectorAll('button')).find(b => b.textContent?.includes('Other tools'))!.click()
+    await flush()
+    // Select "Unit floors from GIS" in the secondary switcher.
     const unitFloorsBtn = Array.from(target.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
       b.textContent?.includes('Unit floors from GIS')
     )

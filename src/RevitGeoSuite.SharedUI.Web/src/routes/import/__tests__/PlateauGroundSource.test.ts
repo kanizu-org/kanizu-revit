@@ -14,6 +14,7 @@ vi.hoisted(() => {
   })
 })
 
+import { answerStage, openSingleOutput, throughReview } from './contextNavigation'
 import type { MockLanguage } from '$lib/bridge/mock/strings'
 import { hostStrings, installWebView, type WebView } from '$lib/project/__tests__/webview'
 
@@ -105,7 +106,7 @@ describe('online ground terrain source', () => {
     await flush()
   }
   async function confirmProject(documentId: string | null = 'doc-a', documentTitle = 'Station A.rvt') {
-    web.reply(web.next('georeference.getCurrentState'), { documentId, documentTitle })
+    answerStage(web, documentId, documentTitle)
     await flush()
   }
   async function switchProject(documentId: string, documentTitle = '') {
@@ -147,6 +148,7 @@ describe('online ground terrain source', () => {
     await type('import-folder-path', FOLDER)
     await click(all<HTMLButtonElement>('button').filter((b) => !b.disabled).at(-2)!)
     await finishJob('plateau.scanFolder', { tiles: TILES })
+    await openSingleOutput(target, flush)
   }
 
   /** Online catalog, one area, its grids loaded: the page is on the Select step. */
@@ -157,6 +159,7 @@ describe('online ground terrain source', () => {
     await finishJob('plateau.onlineCatalog', { areaCount: 1, datasetCount: 1, dracoAvailable: true, dracoMessage: '', documentId: failedRead ? '' : 'doc-a', suggestion: null, areas: [ONLINE_AREA] })
     await click(button(/Synthetic City \(99101\)/))
     await finishJob('plateau.onlineGrids', { areaCode: '99101', areaCodes: ['99101'], areaLabel: 'Synthetic City', areaLabels: ['Synthetic City'], datasetLod: '2', datasetTexture: false, gridCount: ONLINE_GRIDS.length, grids: ONLINE_GRIDS })
+    await openSingleOutput(target, flush)
   }
 
   /** The online source on the ground output: the terrain source control is in view. */
@@ -165,6 +168,7 @@ describe('online ground terrain source', () => {
     await click(button(labels[language].ground))
   }
   async function importGround(documentId: string, language: MockLanguage = 'english') {
+    await throughReview(target, flush)
     await click(button(labels[language].importGround))
     await confirmProject(documentId)
   }
@@ -214,7 +218,7 @@ describe('online ground terrain source', () => {
 
       expect(web.posted).toHaveLength(posted)
       expect(actions()).toEqual([])
-      expect(button('Import Ground').disabled).toBe(false)
+      expect(button('Review').disabled).toBe(false)
     })
 
     it('names the group, ties the explanation to it and follows the arrow keys', async () => {
@@ -248,6 +252,7 @@ describe('online ground terrain source', () => {
       await openOnlineGround()
       await click(button(labels.english.gsi))
 
+      await throughReview(target, flush)
       await click(button('Import Ground'))
       expect(sent('plateau.importGround')).toEqual([])
       await confirmProject('doc-a')
@@ -311,6 +316,7 @@ describe('online ground terrain source', () => {
 
     it('asks for another press when the source changes while the project is being confirmed', async () => {
       await openOnlineGround()
+      await throughReview(target, flush)
       await click(button('Import Ground'))
       await click(button(labels.english.gsi))
       await confirmProject('doc-a')
@@ -340,6 +346,7 @@ describe('online ground terrain source', () => {
       await click(button(labels.english.dxf))
       fireMapEvent('overlayClick', { featureId: 'c00' })
       await flush()
+      await throughReview(target, flush)
       await click(button(/^Import 2D Basemap$/))
       await confirmProject('doc-a')
 

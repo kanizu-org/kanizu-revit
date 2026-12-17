@@ -11,6 +11,8 @@ namespace RevitGeoSuite.PlateauImport;
 public static class PlateauContextCodes
 {
     public const string NoProject = "PLATEAU_CONTEXT_NO_PROJECT";
+    public const string NotGeoreferenced = "PLATEAU_CONTEXT_NOT_GEOREFERENCED";
+    public const string DocumentChanged = "PLATEAU_CONTEXT_DOCUMENT_CHANGED";
     public const string Stale = "PLATEAU_CONTEXT_STALE";
     public const string Busy = "PLATEAU_CONTEXT_BUSY";
     public const string ReadOnly = "PLATEAU_CONTEXT_READ_ONLY";

@@ -530,6 +530,18 @@ public sealed class PlateauGroundRefreshTests
         Assert.Equal(PlateauGroundOutcome.Replaced, Run(host, Grid(lift: 2)).Outcome);
     }
 
+    [Fact]
+    public void Commit_refusal_rolls_back_staged_ground()
+    {
+        var host = new FakeHost();
+        var before = host.Snapshot();
+        Assert.Throws<OperationCanceledException>(() => PlateauGroundRefresh.Run(host,
+            PlateauGroundPlan.Create(Grid(), NoGaps), new List<string>(), CancellationToken.None, () => false));
+        Assert.DoesNotContain("commit", host.Log);
+        Assert.Equal("rollback", host.Log.Last());
+        host.AssertModelEquals(before);
+    }
+
     public static IEnumerable<object[]> LateCancellationPoints()
     {
         foreach (string point in new[] { "create", "protections" })

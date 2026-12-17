@@ -12,8 +12,6 @@ using RevitGeoSuite.Core.Plateau.Gsi;
 using RevitGeoSuite.Core.Plateau.Terrain;
 using RevitGeoSuite.Core.Plateau.Tiles3D;
 using RevitGeoSuite.PlateauImport;
-using RevitGeoSuite.RevitInterop;
-using RevitGeoSuite.RevitInterop.GeoPlacement;
 using RevitGeoSuite.RevitInterop.Storage;
 using RevitGeoSuite.SharedUI.Shell;
 using RevitGeoSuite.SharedUI.Web.Contracts;
@@ -97,15 +95,16 @@ public sealed class PlateauGroundImportHandler : IRpcHandler
             // 1) Resolve the georeference anchor on the Revit API thread and bind the job to this document.
             progress.Report(new JobProgress { Phase = "preparing", Percent = 0, Message = "Resolving georeference…" });
             (PlateauImportReferenceContext? referenceContext, string capturedDocumentId, Document capturedDocument) =
-                await RevitContext.Instance.InvokeWithExpectedDocumentAsync(requestedDocumentId, "PLATEAU ground import", doc =>
+                await PlateauContextJobs.InvokeAsync(ct, requestedDocumentId, doc =>
                 {
                     ct.ThrowIfCancellationRequested();
                     return (ResolveReference(doc, transformer), DocumentIdentity.Create(doc), doc);
                 }).ConfigureAwait(false);
 
+            ctx.BindDocument(capturedDocumentId);
             if (referenceContext is null)
             {
-                throw new InvalidOperationException(
+                throw new RpcFailureException(PlateauContextCodes.NotGeoreferenced,
                     "This project isn't georeferenced yet. Complete Georeference Setup (CRS + Project Base Point) before importing ground.");
             }
 
@@ -214,18 +213,12 @@ public sealed class PlateauGroundImportHandler : IRpcHandler
             //    An incomplete DEM source is refused there before the model is read; see DemSampler.Gaps.
             IReadOnlyList<string> sourceGaps = sampler.Gaps;
             progress.Report(new JobProgress { Phase = "importing", Percent = 88, Message = $"Building the toposolid from {ground.PointCount:N0} points…" });
-            PlateauTopographyImporter.TopographyImportResult result = await RevitContext.Instance.InvokeWithExpectedDocumentAsync(
-                capturedDocumentId,
-                "PLATEAU ground import",
+            PlateauTopographyImporter.TopographyImportResult result = await PlateauContextJobs.InvokeAsync(ct, capturedDocumentId,
                 doc => RunStage("topography", () =>
                 {
                     ct.ThrowIfCancellationRequested();
-                    if (isGsi)
-                    {
-                        EnsureSamePlacement(referenceContext, ResolveReference(doc, transformer));
-                    }
-
-                    return new PlateauTopographyImporter().Import(doc, ground.Points, sourceGaps, warnings, ct);
+                    EnsureSamePlacement(referenceContext, ResolveReference(doc, transformer));
+                    return new PlateauTopographyImporter().Import(doc, ground.Points, sourceGaps, warnings, ct, ctx.TryCommit);
                 }),
                 capturedDocument).ConfigureAwait(false);
 
@@ -302,22 +295,13 @@ public sealed class PlateauGroundImportHandler : IRpcHandler
         string? change = PlateauGroundPlacement.Change(built, current);
         if (change is not null)
         {
-            throw new PlateauGroundRefusedException(
-                $"The ground was not imported because {change} while GSI elevation was loading. The model is unchanged. Import the ground again.");
+            throw new RpcFailureException(current is null ? PlateauContextCodes.NotGeoreferenced : PlateauContextCodes.Stale,
+                $"Import stopped because {change} while loading data. The model is unchanged by this stage. Review the area and try again.");
         }
     }
 
-    private static PlateauImportReferenceContext? ResolveReference(Document doc, CoordinateTransformer transformer)
-    {
-        var geoStore = new GeoProjectInfoStorage();
-        var moduleStateStore = new ModuleStateStorage();
-        var reader = new ProjectLocationReader(geoStore, moduleStateStore: moduleStateStore);
-        var currentState = reader.Read(doc);
-        var handle = new RevitDocumentHandle(doc);
-        var info = geoStore.Load(handle);
-        var resolver = new PlateauImportReferenceResolver(transformer, new RevitPlateauImportLocalBasisProvider(doc));
-        return resolver.Resolve(currentState, info, PlateauImportReferenceSource.WorkingProjectBasePoint);
-    }
+    private static PlateauImportReferenceContext? ResolveReference(Document doc, CoordinateTransformer transformer) =>
+        PlateauImportTilesHandler.ResolveReference(doc, transformer, new ModuleStateStorage());
 
     internal static PlateauFolderScanResult ScanLocalGroundFolder(
         string folderPath,
@@ -336,7 +320,7 @@ public sealed class PlateauGroundImportHandler : IRpcHandler
 
     // Tags failures with the stage and the first RevitGeoSuite stack frame so a low-context CLR
     // message (e.g. "Array dimensions exceeded supported range") still pinpoints where it threw.
-    private static T RunStage<T>(string stage, Func<T> work)
+    internal static T RunStage<T>(string stage, Func<T> work)
     {
         try
         {
@@ -346,6 +330,7 @@ public sealed class PlateauGroundImportHandler : IRpcHandler
         {
             throw;
         }
+        catch (RpcFailureException) { throw; }
         catch (PlateauGroundRefusedException)
         {
             // Already a complete, user-facing reason, and the model is unchanged.
@@ -361,7 +346,7 @@ public sealed class PlateauGroundImportHandler : IRpcHandler
         }
     }
 
-    private static async Task<T> RunStageAsync<T>(string stage, Func<Task<T>> work)
+    internal static async Task<T> RunStageAsync<T>(string stage, Func<Task<T>> work)
     {
         try
         {
@@ -371,6 +356,7 @@ public sealed class PlateauGroundImportHandler : IRpcHandler
         {
             throw;
         }
+        catch (RpcFailureException) { throw; }
         catch (GsiDemException)
         {
             // Already a complete, user-facing reason, and nothing was changed.

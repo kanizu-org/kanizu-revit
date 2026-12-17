@@ -88,7 +88,8 @@ public sealed class PlateauTilesImporter
         PlateauOnlineGeometryMode mode,
         CancellationToken cancellationToken = default,
         IReadOnlyList<bool>? sourceIsComplete = null,
-        IReadOnlyList<PlateauOnlinePreparedFaces?>? preparedFaces = null)
+        IReadOnlyList<PlateauOnlinePreparedFaces?>? preparedFaces = null,
+        Func<bool>? tryCommit = null)
     {
         if (document is null) throw new ArgumentNullException(nameof(document));
         if (datasets is null) throw new ArgumentNullException(nameof(datasets));
@@ -105,7 +106,7 @@ public sealed class PlateauTilesImporter
         EnsureImportableDocument(document);
         using TransactionGroup importGroup = new TransactionGroup(document, undoName);
         importGroup.Start();
-        try
+        return PlateauImportCommit.InGroup(() =>
         {
             List<PlateauTilesImporterResult> results = new List<PlateauTilesImporterResult>(datasets.Count);
             for (int i = 0; i < datasets.Count; i++)
@@ -114,19 +115,10 @@ public sealed class PlateauTilesImporter
                 results.Add(Import(document, datasets[i], mode, cancellationToken, sourceIsComplete?[i] ?? true, preparedFaces?[i]));
             }
 
-            cancellationToken.ThrowIfCancellationRequested();
-            RequireCommitted(importGroup.Assimilate(), undoName);
             return results;
-        }
-        catch
-        {
-            if (importGroup.GetStatus() == TransactionStatus.Started)
-            {
-                importGroup.RollBack();
-            }
-
-            throw;
-        }
+        }, () => RequireCommitted(importGroup.Assimilate(), undoName),
+            () => { if (importGroup.GetStatus() == TransactionStatus.Started) importGroup.RollBack(); },
+            cancellationToken, tryCommit);
     }
 
     public PlateauTilesImporterResult Import(
@@ -143,7 +135,8 @@ public sealed class PlateauTilesImporter
         PlateauOnlineGeometryMode mode,
         CancellationToken cancellationToken,
         bool sourceIsComplete = true,
-        PlateauOnlinePreparedFaces? preparedFaces = null)
+        PlateauOnlinePreparedFaces? preparedFaces = null,
+        Func<bool>? tryCommit = null)
     {
         if (document is null) throw new ArgumentNullException(nameof(document));
         if (buildings is null) throw new ArgumentNullException(nameof(buildings));
@@ -198,7 +191,7 @@ public sealed class PlateauTilesImporter
 
             using TransactionGroup transactionGroup = new TransactionGroup(document, "Import PLATEAU Online");
             transactionGroup.Start();
-            try
+            return PlateauImportCommit.InGroup(() =>
             {
                 HashSet<string> existingGroupNames = GetExistingGroupNames(document);
                 ElementId categoryId = ResolveCategoryId(document, warnings);
@@ -242,19 +235,10 @@ public sealed class PlateauTilesImporter
 
                 staging.AddWarnings(warnings);
 
-                cancellationToken.ThrowIfCancellationRequested();
-                RequireCommitted(transactionGroup.Assimilate(), "Import PLATEAU Online");
                 return new PlateauTilesImporterResult(importedCount, groupCount, warnings);
-            }
-            catch
-            {
-                if (transactionGroup.GetStatus() == TransactionStatus.Started)
-                {
-                    transactionGroup.RollBack();
-                }
-
-                throw;
-            }
+            }, () => RequireCommitted(transactionGroup.Assimilate(), "Import PLATEAU Online"),
+                () => { if (transactionGroup.GetStatus() == TransactionStatus.Started) transactionGroup.RollBack(); },
+                cancellationToken, tryCommit);
         }
 
         // Caller already owns an active transaction (e.g. legacy handler wrapper): perform the same

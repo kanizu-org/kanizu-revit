@@ -34,7 +34,8 @@ public sealed class PlateauTopographyImporter
         IReadOnlyList<ContextShapePoint3D> points,
         IReadOnlyCollection<string> sourceGaps,
         IReadOnlyCollection<string>? initialWarnings,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Func<bool>? tryCommit = null)
     {
         if (document is null) throw new ArgumentNullException(nameof(document));
         if (points is null) throw new ArgumentNullException(nameof(points));
@@ -51,7 +52,7 @@ public sealed class PlateauTopographyImporter
 
         PlateauGroundPlan plan = PlateauGroundPlan.Create(points, sourceGaps);
         List<string> warnings = new List<string>(initialWarnings ?? Array.Empty<string>());
-        PlateauGroundRefreshResult result = PlateauGroundRefresh.Run(new RevitGroundHost(document), plan, warnings, cancellationToken);
+        PlateauGroundRefreshResult result = PlateauGroundRefresh.Run(new RevitGroundHost(document), plan, warnings, cancellationToken, tryCommit);
         return new TopographyImportResult(
             new ElementId(result.ElementId),
             points.Count,

@@ -14,6 +14,7 @@ vi.hoisted(() => {
   })
 })
 
+import { answerStage, openSingleOutput, throughReview } from './contextNavigation'
 import type { MockLanguage } from '$lib/bridge/mock/strings'
 import { activeProject, hostStrings, installWebView, type WebView } from '$lib/project/__tests__/webview'
 import type { MapCall } from './MapStub.svelte'
@@ -171,7 +172,8 @@ describe('Manage PLATEAU context', () => {
   }
 
   async function chooseSource(index: number) {
-    await click(all<HTMLButtonElement>('ul button')[index])
+    if (index >= 2) await click(button('Other tools…'))
+    await click(all<HTMLButtonElement>('ul button')[index >= 2 ? index - 2 : index])
     web.reply(web.next('readiness.getStatus'), { status: 'Ready', statusMessage: '', findings: [], exportReadiness: { status: 'ready', statusMessage: '', statusTitle: 'Ready', items: [] } })
     await flush()
   }
@@ -191,6 +193,7 @@ describe('Manage PLATEAU context', () => {
     await flush()
     await click(all<HTMLButtonElement>('button').filter((b) => !b.disabled).at(-2)!)
     await finishJob('plateau.scanFolder', { tiles: TILES })
+    await openSingleOutput(target, flush)
     web.reply(web.next('plateau.selectionContext'), { documentId: 'doc-a', featureTypes: ['Building'], geometryModes: ['LightweightExtrusion'] })
     await flush()
   }
@@ -202,10 +205,39 @@ describe('Manage PLATEAU context', () => {
   }
 
   // ─── Entry points ─────────────────────────────────────────────────────────
+  describe('guided refresh', () => {
+    it.each([
+      ['local', 'sidewalk', '53394611/200m/-1_2', 'local', 'solids'],
+      ['local', 'dxf', 'grid:53394611|shared', 'local', 'dxf'],
+      ['online', 'dxf', 'grid:53394611-13101|shared', 'online', 'dxf'],
+      ['terrain', 'ground', 'project', 'online', 'ground']
+    ] as const)('seeds %s %s from the partition without starting an import', async (contextId, layer, partition, source, output) => {
+      await openLocalOptions()
+      const link = layer === 'dxf'
+      const item = { ...entry('seed', contextId, layer, partition, 1, 'original'),
+        representation: link ? 'linked-dxf' : layer === 'ground' ? 'ground' : 'embedded', linkStatus: link ? 'loaded' : null,
+        isProtected: false, protectionReasons: [], supportedActions: ['select', 'refresh', 'remove'] }
+      await openInventory(inventory('doc-a', 7, [item]))
+      await click(inDrawer('Refresh'))
+      expect(isOpen()).toBe(false)
+      expect(target.textContent).toContain('Guided re-import')
+      const { contextDraft } = await import('$lib/plateau/contextDraft')
+      const { get } = await import('svelte/store')
+      const draft = get(contextDraft)
+      expect(draft.sourceMode).toBe(source)
+      expect(draft.options[output]).toBe(true)
+      expect(draft.folderPath).toBe('')
+      expect([...draft.selectedTiles]).toEqual(layer === 'ground' ? [] : ['53394611'])
+      if (contextId === 'online') expect([...draft.municipalities]).toEqual(['13101'])
+      if (layer === 'ground') expect(target.textContent).toContain('does not store the previous terrain source')
+      expect(posted(['plateau.importTiles', 'plateau.onlineImport', 'plateau.importGround'])).toEqual([])
+    })
+  })
+
   describe('entry points', () => {
     it('offers Manage on the PLATEAU source views and nowhere it does not belong', async () => {
       await openImport()
-      expect(hasButton('Manage')).toBe(false)
+      expect(hasButton('Manage')).toBe(true)
 
       await chooseSource(0)
       expect(hasButton('Manage')).toBe(true)
@@ -231,6 +263,7 @@ describe('Manage PLATEAU context', () => {
       expect(hasButton('Manage')).toBe(false)
 
       await finishJob('plateau.scanFolder', { tiles: TILES })
+      await openSingleOutput(target, flush)
       expect(hasButton('Manage')).toBe(true)
       expect(posted(MANAGE_METHODS)).toEqual([])
 
@@ -238,8 +271,9 @@ describe('Manage PLATEAU context', () => {
       await flush()
       fireMapEvent('overlayClick', { featureId: 'c00' })
       await flush()
+      await throughReview(target, flush)
       await click(button('Import Selected Tiles'))
-      web.reply(web.next('georeference.getCurrentState'), { documentId: 'doc-a', documentTitle: 'Station A.rvt' })
+      answerStage(web, 'doc-a', 'Station A.rvt')
       await flush()
       expect(sent('plateau.importTiles')).toHaveLength(1)
       expect(hasButton('Manage')).toBe(false)
@@ -348,7 +382,7 @@ describe('Manage PLATEAU context', () => {
 
       expect(selectedOnMap()).toEqual(['c10'])
       expect(all('[role="radio"][aria-checked="true"]').map((radio) => radio.textContent?.trim()).some((label) => label?.startsWith('2D basemap (DXF)'))).toBe(true)
-      expect(button('Import 2D Basemap').disabled).toBe(false)
+      expect(button('Review').disabled).toBe(false)
       expect(sent('plateau.selectionContext')).toHaveLength(1)
       expect(posted(ACTIONS)).toEqual(['plateau.scanFolder'])
     })
