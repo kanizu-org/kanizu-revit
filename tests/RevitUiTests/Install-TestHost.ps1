@@ -12,8 +12,9 @@
   another PC, never a manifest, and a Revit started by hand never loads the test host.
 
   The manifest names the loader, which is the DLL Revit's "Always Load" answer covers. The loader is
-  copied only when it is missing or its FileVersion changed, so a test host rebuild never brings the
-  prompt back. Even when loaded, it stays inert (no pipe, no event hooks, no DevTools port) unless
+  copied only when it is missing or its bytes differ from the fresh build (SHA-256), so a test host
+  rebuild never brings the prompt back, while a loader built for another framework is always
+  replaced. Even when loaded, it stays inert (no pipe, no event hooks, no DevTools port) unless
   that Revit was started with REVITGEOSUITE_UITEST=1. -Uninstall removes it.
 
   Earlier versions left the manifest at the top of Addins\<year> for good and the DLLs in
@@ -70,17 +71,22 @@ foreach ($file in 'RevitGeoSuite.TestHost.dll', 'Newtonsoft.Json.dll') {
     Copy-Item (Join-Path $repo "bin\Tests\RevitGeoSuite.TestHost\$file") $Target -Force
 }
 
-# Revit remembers "Always Load" for the DLL the manifest names. Leave an installed loader of the
-# same FileVersion untouched, byte for byte, so the answer Daniel gave once keeps holding.
+# Revit remembers "Always Load" for the DLL the manifest names. The loader builds deterministically,
+# so leave an installed loader with the same bytes untouched and the answer Daniel gave once keeps
+# holding. Compare content, not FileVersion: the net48 and net10.0-windows loaders share 1.0.0.0.
 $builtLoader = Join-Path $repo 'bin\Tests\RevitGeoSuite.TestHost.Loader\RevitGeoSuite.TestHost.Loader.dll'
 $loader = Join-Path $Target 'RevitGeoSuite.TestHost.Loader.dll'
-$newVersion = (Get-Item $builtLoader).VersionInfo.FileVersion
-$oldVersion = if (Test-Path $loader) { (Get-Item $loader).VersionInfo.FileVersion } else { $null }
-if ($oldVersion -eq $newVersion) {
-    Write-Host "Loader $newVersion already installed and left as it is: Revit will not ask again."
+$newHash = (Get-FileHash -LiteralPath $builtLoader -Algorithm SHA256).Hash
+$oldHash = if (Test-Path -LiteralPath $loader) { (Get-FileHash -LiteralPath $loader -Algorithm SHA256).Hash } else { $null }
+if ($oldHash -eq $newHash) {
+    Write-Host "Loader $newHash already installed and left as it is: Revit will not ask again."
 } else {
-    Copy-Item $builtLoader $Target -Force
-    Write-Host "Installed loader $newVersion (was $(if ($oldVersion) { $oldVersion } else { 'none' })). At the next Run-UiTests.ps1 -StartRevit, choose Always Load for ""RevitGeoSuite test host"" once."
+    try {
+        Copy-Item -LiteralPath $builtLoader -Destination $loader -Force
+    } catch {
+        throw "Could not replace $loader with the Revit $RevitYear loader (is a Revit still holding it?): $($_.Exception.Message)"
+    }
+    Write-Host "Installed loader $newHash (was $(if ($oldHash) { $oldHash } else { 'none' })). At the next Run-UiTests.ps1 -StartRevit, choose Always Load for ""RevitGeoSuite test host"" once."
 }
 
 $template = Get-Content (Join-Path $PSScriptRoot 'RevitGeoSuite.TestHost\RevitGeoSuite.TestHost.addin.template') -Raw

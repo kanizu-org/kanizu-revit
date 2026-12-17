@@ -49,6 +49,22 @@ public sealed class TestHostInstallerTests
         Assert.Matches(@"foreach \(\$file in 'RevitGeoSuite\.TestHost\.dll', 'Newtonsoft\.Json\.dll'\)", script);
     }
 
+    [Fact]
+    public void Install_test_host_replaces_an_installed_loader_unless_its_bytes_match_the_fresh_build()
+    {
+        string script = Script();
+
+        // The net48 (2024) and net10.0-windows (2027) loaders both carry FileVersion 1.0.0.0, so a
+        // FileVersion match would keep the other framework's loader beside this year's test host.
+        Match skip = Regex.Match(script, @"\r?\nif \((?<condition>[^)]*)\) \{\s*Write-Host ""Loader [^\r\n]*already installed");
+        Assert.True(skip.Success, "Install-TestHost.ps1 no longer decides in one place whether to keep the installed loader.");
+        Assert.Equal("$oldHash -eq $newHash", skip.Groups["condition"].Value);
+        Assert.Matches(@"\$newHash = \(Get-FileHash -LiteralPath \$builtLoader -Algorithm SHA256\)\.Hash", script);
+        Assert.Matches(@"\$oldHash = if \(Test-Path -LiteralPath \$loader\) \{ \(Get-FileHash -LiteralPath \$loader -Algorithm SHA256\)\.Hash \}", script);
+        Assert.DoesNotContain("FileVersion", script.Substring(skip.Index), StringComparison.Ordinal);
+        Assert.Matches(@"Copy-Item -LiteralPath \$builtLoader -Destination \$loader -Force", script);
+    }
+
     private static string Script() =>
         File.ReadAllText(TestPaths.GetRepoPath(Path.Combine("tests", "RevitUiTests", "Install-TestHost.ps1")));
 }
