@@ -78,4 +78,26 @@ public sealed class Tiles3DGeometryExtractorTests
         Assert.Equal(-1d, metadata.MaxZMeters);
         Assert.Equal(2d, metadata.HeightMeters);
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Triangle_keeps_an_upward_face_upward_through_a_mirroring_transform(bool mirrored)
+    {
+        // Counter-clockwise seen from above, so the face points up. Mirroring x makes it clockwise.
+        double sign = mirrored ? -1d : 1d;
+        var color = new Tiles3DMaterialColor(10, 20, 30, 255);
+
+        Tiles3DTriangle triangle = Tiles3DGeometryExtractor.Triangle(
+            new Tiles3DPoint(0d, 0d, 0d),
+            new Tiles3DPoint(sign * 1d, 0d, 0d),
+            new Tiles3DPoint(0d, 1d, 0d),
+            color,
+            mirrored);
+
+        double normalZ = ((triangle.B.X - triangle.A.X) * (triangle.C.Y - triangle.A.Y))
+            - ((triangle.B.Y - triangle.A.Y) * (triangle.C.X - triangle.A.X));
+        Assert.True(normalZ > 0d, $"normal z {normalZ}");
+        Assert.Equal(color, triangle.MaterialColor);
+    }
 }

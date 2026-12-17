@@ -165,6 +165,19 @@ public sealed class AddinManifestGuardTests
     }
 
     [Fact]
+    public void Inno_setup_never_asks_a_question_in_a_silent_install()
+    {
+        string iss = File.ReadAllText(TestPaths.GetRepoPath(Path.Combine("install", "RevitGeoSuite.iss")));
+        string code = iss.Substring(iss.IndexOf("[Code]", StringComparison.Ordinal));
+
+        // /SILENT and /VERYSILENT installs have no one to answer a message box, so each one sits behind the guard.
+        Assert.Contains("MsgBox(", code, StringComparison.Ordinal);
+        Assert.Equal(
+            Regex.Matches(code, @"\bMsgBox\(").Count,
+            Regex.Matches(code, @"if not WizardSilent\(\) and [^\n]*then\s+begin\s+if MsgBox\(").Count);
+    }
+
+    [Fact]
     public void Inno_setup_refuses_mismatched_dist_revit_year()
     {
         string iss = File.ReadAllText(TestPaths.GetRepoPath(Path.Combine("install", "RevitGeoSuite.iss")));

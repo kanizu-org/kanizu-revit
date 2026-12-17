@@ -13,6 +13,14 @@ from kanizu_gis.standards import hex_to_rgb, normalize, parse_whole_number, rgb_
 FAMILY_CATEGORIES = [DB.BuiltInCategory.OST_GenericModel, DB.BuiltInCategory.OST_SpecialityEquipment]
 
 
+def commit(transaction):
+    """Commits, or raises when Revit did not (it rolled back an error it could not resolve, or the
+    user cancelled a failure dialog), so a caller never reports writes that did not land."""
+    status = transaction.Commit()
+    if status != DB.TransactionStatus.Committed:
+        raise RuntimeError(u"Revit did not commit '%s' (%s)." % (transaction.GetName(), status))
+
+
 def id_value(element_id):
     value = getattr(element_id, "Value", None)
     return int(value if value is not None else element_id.IntegerValue)
@@ -226,7 +234,7 @@ def apply_parameter_changes(doc, changes, log):
             else:
                 parameter.Set(change.new)
             written += 1
-        transaction.Commit()
+        commit(transaction)
         return written
     except Exception:
         if transaction.HasStarted() and not transaction.HasEnded():
@@ -395,7 +403,7 @@ def apply_setup(doc, standard, plan, log):
         if plan.sets_version:
             set_standard_version(doc, plan.version_to)
             log("gis_standard_version = %s" % plan.version_to)
-        transaction.Commit()
+        commit(transaction)
     except Exception:
         if transaction.HasStarted() and not transaction.HasEnded():
             transaction.RollBack()
@@ -422,7 +430,7 @@ def apply_proposals(doc, standard, proposals, log, echo_floor_ids=None):
         if echo_floor_ids:
             clear_floor_categories(doc, echo_floor_ids)
             log("Cleared the repeated category of %d floors" % len(echo_floor_ids))
-        transaction.Commit()
+        commit(transaction)
     except Exception:
         if transaction.HasStarted() and not transaction.HasEnded():
             transaction.RollBack()
@@ -528,7 +536,7 @@ def apply_drift_changes(doc, changes, log):
                 parameter.Set(change.new)
             set_values[target] = change.new
             written += 1
-        transaction.Commit()
+        commit(transaction)
         return written
     except Exception:
         if transaction.HasStarted() and not transaction.HasEnded():

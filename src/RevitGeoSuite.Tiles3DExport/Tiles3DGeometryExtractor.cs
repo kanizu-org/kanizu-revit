@@ -1049,19 +1049,25 @@ public sealed class Tiles3DGeometryExtractor
             return;
         }
 
+        bool mirrored = transform.HasReflection;
         for (int triangleIndex = 0; triangleIndex < mesh.NumTriangles; triangleIndex++)
         {
             MeshTriangle triangle = mesh.get_Triangle(triangleIndex);
-            XYZ a = transform.OfPoint(triangle.get_Vertex(0));
-            XYZ b = transform.OfPoint(triangle.get_Vertex(1));
-            XYZ c = transform.OfPoint(triangle.get_Vertex(2));
-            triangles.Add(new Tiles3DTriangle(
-                frame.ToLocalMeters(a),
-                frame.ToLocalMeters(b),
-                frame.ToLocalMeters(c),
-                materialColor));
+            triangles.Add(Triangle(
+                frame.ToLocalMeters(transform.OfPoint(triangle.get_Vertex(0))),
+                frame.ToLocalMeters(transform.OfPoint(triangle.get_Vertex(1))),
+                frame.ToLocalMeters(transform.OfPoint(triangle.get_Vertex(2))),
+                materialColor,
+                mirrored));
         }
     }
+
+    /// <summary>
+    /// A triangle whose front face stays outside. A mirroring transform (a mirrored link) reverses
+    /// the winding of every triangle it moves, so swapping two vertices turns the faces out again.
+    /// </summary>
+    internal static Tiles3DTriangle Triangle(Tiles3DPoint a, Tiles3DPoint b, Tiles3DPoint c, Tiles3DMaterialColor? materialColor, bool mirrored) =>
+        mirrored ? new Tiles3DTriangle(a, c, b, materialColor) : new Tiles3DTriangle(a, b, c, materialColor);
 
     private sealed class MaterialColorResolver
     {

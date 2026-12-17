@@ -64,7 +64,9 @@ foreach ($name in 'RevitGeoSuite.TestHost', 'RevitGeoSuite.TestHost.Loader') {
 }
 
 New-Item -ItemType Directory -Force -Path $Target | Out-Null
-Copy-Item (Join-Path $repo 'bin\Tests\RevitGeoSuite.TestHost\RevitGeoSuite.TestHost.dll') $Target -Force
+foreach ($file in 'RevitGeoSuite.TestHost.dll', 'Newtonsoft.Json.dll') {
+    Copy-Item (Join-Path $repo "bin\Tests\RevitGeoSuite.TestHost\$file") $Target -Force
+}
 
 # Revit remembers "Always Load" for the DLL the manifest names. Leave an installed loader of the
 # same FileVersion untouched, byte for byte, so the answer Daniel gave once keeps holding.

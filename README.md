@@ -146,7 +146,7 @@ msbuild RevitGeoSuite.sln /p:Configuration=Release
 
 # Or open RevitGeoSuite.sln in Visual Studio and build
 
-# Revit 2027 (.NET 10): the add-in and its tests, without the Revit 2024 UI test tools
+# Revit 2027 (.NET 10): the add-in, its tests and the UI test host, without the UI test runner
 dotnet build RevitGeoSuite.AddIn.slnf -c Release -p:RevitYear=2027
 ```
 

@@ -9,11 +9,13 @@ namespace RevitGeoSuite.Tiles3DExport;
 /// Moves every vertex from plane-grid metres into the anchor's true east-north-up frame.
 /// </summary>
 /// <remarks>
-/// Revit's shared coordinates are plane-grid metres: their north is grid north and their
-/// distances carry the projection's scale. The tileset's transform is east-north-up at the anchor,
-/// so writing grid metres into it as they are twists the model by the meridian convergence
-/// (about 0.04 degrees at Tokyo Station, 0.2 m at 300 m) and stretches it by the scale (3 cm at
-/// 300 m), and leaves out the earth's curvature (7 mm at 300 m).
+/// Revit's shared coordinates are plane-grid metres: their distances carry the projection's scale,
+/// and their north is grid north, or true north when the model's north reference says so. True
+/// north offsets are first turned onto the grid by the meridian convergence at the anchor, as
+/// Kanizu does for the same model (<c>ground_to_grid_jgd</c>). The tileset's transform is
+/// east-north-up at the anchor, so writing grid metres into it as they are twists the model by the
+/// meridian convergence (about 0.04 degrees at Tokyo Station, 0.2 m at 300 m) and stretches it by
+/// the scale (3 cm at 300 m), and leaves out the earth's curvature (7 mm at 300 m).
 /// <para>
 /// This takes each vertex the whole way instead: grid easting and northing through the
 /// projection's own inverse to latitude and longitude, its height above the ellipsoid, to ECEF,
@@ -46,6 +48,7 @@ public sealed class Tiles3DExactPlacement
             context.AnchorElevationMeters);
         double originEasting = context.AnchorProjectedCoordinate.Easting;
         double originNorthing = context.AnchorProjectedCoordinate.Northing;
+        double gridRotation = GridRotationRadians(context);
 
         // A vertex is shared by several triangles; place each distinct one once.
         var placed = new Dictionary<(double X, double Y, double Z), Tiles3DPoint>();
@@ -54,8 +57,9 @@ public sealed class Tiles3DExactPlacement
             var key = (point.X, point.Y, point.Z);
             if (!placed.TryGetValue(key, out Tiles3DPoint result))
             {
+                (double gridEast, double gridNorth) = ToGrid(point.X, point.Y, gridRotation);
                 GeographicCoordinate geographic = coordinateTransformer.Unproject(
-                    new ProjectedCoordinate(originEasting + point.X, originNorthing + point.Y),
+                    new ProjectedCoordinate(originEasting + gridEast, originNorthing + gridNorth),
                     context.ProjectCrs);
                 result = frame.ToLocal(geographic.Latitude, geographic.Longitude, context.AnchorElevationMeters + point.Z);
                 placed[key] = result;
@@ -76,6 +80,35 @@ public sealed class Tiles3DExactPlacement
 
         package.BoundingBox = BuildBoundingBox(package.Meshes);
         package.UsedExactPlacement = true;
+    }
+
+    /// <summary>
+    /// The angle that turns the model's shared east/north offsets onto the grid: zero for grid north,
+    /// the meridian convergence at the anchor for true north.
+    /// </summary>
+    internal static double GridRotationRadians(Tiles3DExportReferenceContext context)
+    {
+        if (context.NorthReference != NorthReference.TrueNorth)
+        {
+            return 0d;
+        }
+
+        int epsg = context.ProjectCrs.EpsgCode;
+        if (!JapanGeodesyMath.IsJapanPlaneRectangularEpsg(epsg))
+        {
+            throw new InvalidOperationException(
+                $"The model points to true north, which 3D Tiles placement turns onto the grid only in a Japan Plane Rectangular CRS; EPSG:{epsg} is not one.");
+        }
+
+        return JapanGeodesyMath.ComputeMeridianConvergenceRadians(context.AnchorLatitude, context.AnchorLongitude, epsg);
+    }
+
+    /// <summary>Turns a shared east/north offset by <paramref name="radians"/> onto the grid.</summary>
+    internal static (double East, double North) ToGrid(double east, double north, double radians)
+    {
+        double cos = Math.Cos(radians);
+        double sin = Math.Sin(radians);
+        return ((cos * east) - (sin * north), (sin * east) + (cos * north));
     }
 
     private static double[] BuildBoundingBox(IReadOnlyList<Tiles3DMeshPrimitive> meshes)

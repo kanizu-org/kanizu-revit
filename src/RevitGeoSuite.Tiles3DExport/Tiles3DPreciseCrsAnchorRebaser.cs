@@ -27,12 +27,13 @@ public sealed class Tiles3DPreciseCrsAnchorRebaser
         double cy = package.BoundingBox[1];
         double cz = package.BoundingBox[2];
 
-        // Compute the centroid's true CRS projected coordinates.
-        // Local EW/NS meters correspond directly to CRS easting/northing differences because
-        // Revit's shared coordinate system is aligned to the project CRS.
+        // Compute the centroid's true CRS projected coordinates. Shared east/north metres are
+        // grid metres, turned by the meridian convergence when the model points to true north.
+        double gridRotation = Tiles3DExactPlacement.GridRotationRadians(package.ReferenceContext);
+        (double gridEast, double gridNorth) = Tiles3DExactPlacement.ToGrid(cx, cy, gridRotation);
         ProjectedCoordinate centroidProjected = new ProjectedCoordinate(
-            package.ReferenceContext.AnchorProjectedCoordinate.Easting + cx,
-            package.ReferenceContext.AnchorProjectedCoordinate.Northing + cy);
+            package.ReferenceContext.AnchorProjectedCoordinate.Easting + gridEast,
+            package.ReferenceContext.AnchorProjectedCoordinate.Northing + gridNorth);
 
         // Unproject through the real Transverse Mercator inverse to get true WGS84 lat/lon.
         GeographicCoordinate centroidGeo = coordinateTransformer.Unproject(

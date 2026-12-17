@@ -48,18 +48,51 @@ public sealed class Tiles3DExactPlacementTests
         Assert.True(package.UsedExactPlacement);
     }
 
-    [Fact]
-    public void Grid_north_turns_into_true_north_at_tokyo_station()
+    [Theory]
+    [InlineData(null)]
+    [InlineData(NorthReference.GridNorth)]
+    public void Grid_north_turns_into_true_north_at_tokyo_station(NorthReference? northReference)
     {
         // 300 m grid north of the anchor lies about 0.2 m west of true north there.
         Tiles3DExportPackage package = Package(6677, -5995.185, -35367.23, 35.6812, 139.7671, 40d,
             new List<Tiles3DPoint> { new Tiles3DPoint(0d, 300d, 0d) });
+        package.ReferenceContext.NorthReference = northReference;
 
         new Tiles3DExactPlacement(new CoordinateTransformer(new CrsRegistry())).Place(package);
 
         Tiles3DPoint placed = package.Meshes[0].Triangles[0].A;
         Assert.InRange(placed.X, -0.25d, -0.15d);
         Assert.InRange(placed.Y, 300.0d, 300.06d);
+    }
+
+    [Fact]
+    public void A_true_north_model_keeps_true_north_at_tokyo_station()
+    {
+        // The shared north already is true north, so 300 m north stays due north.
+        Tiles3DExportPackage package = Package(6677, -5995.185, -35367.23, 35.6812, 139.7671, 40d,
+            new List<Tiles3DPoint> { new Tiles3DPoint(0d, 300d, 0d), new Tiles3DPoint(300d, 0d, 0d) });
+        package.ReferenceContext.NorthReference = NorthReference.TrueNorth;
+
+        new Tiles3DExactPlacement(new CoordinateTransformer(new CrsRegistry())).Place(package);
+
+        Tiles3DPoint north = package.Meshes[0].Triangles[0].A;
+        Tiles3DPoint east = package.Meshes[1].Triangles[0].A;
+        Assert.InRange(north.X, -0.01d, 0.01d);
+        Assert.InRange(north.Y, 300.0d, 300.06d);
+        Assert.InRange(east.X, 300.0d, 300.06d);
+        Assert.InRange(east.Y, -0.02d, 0.02d);
+    }
+
+    [Fact]
+    public void A_true_north_model_outside_the_japan_plane_zones_is_refused()
+    {
+        Tiles3DExportPackage package = Package(32654, 386000d, 3949000d, 35.6812, 139.7671, 40d,
+            new List<Tiles3DPoint> { new Tiles3DPoint(0d, 300d, 0d) });
+        package.ReferenceContext.NorthReference = NorthReference.TrueNorth;
+
+        var error = Assert.Throws<InvalidOperationException>(
+            () => new Tiles3DExactPlacement(new CoordinateTransformer(new CrsRegistry())).Place(package));
+        Assert.Contains("EPSG:32654", error.Message);
     }
 
     [Fact]

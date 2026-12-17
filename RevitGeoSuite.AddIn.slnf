@@ -30,7 +30,9 @@
       "tests\\RevitGeoSuite.SharedUI.Tests\\RevitGeoSuite.SharedUI.Tests.csproj",
       "tests\\RevitGeoSuite.Tiles3DExport.Tests\\RevitGeoSuite.Tiles3DExport.Tests.csproj",
       "tests\\RevitGeoSuite.Validation.Tests\\RevitGeoSuite.Validation.Tests.csproj",
-      "tests\\RevitGeoSuite.Verticals.Tests\\RevitGeoSuite.Verticals.Tests.csproj"
+      "tests\\RevitGeoSuite.Verticals.Tests\\RevitGeoSuite.Verticals.Tests.csproj",
+      "tests\\RevitUiTests\\RevitGeoSuite.TestHost.Loader\\RevitGeoSuite.TestHost.Loader.csproj",
+      "tests\\RevitUiTests\\RevitGeoSuite.TestHost\\RevitGeoSuite.TestHost.csproj"
     ]
   }
 }
