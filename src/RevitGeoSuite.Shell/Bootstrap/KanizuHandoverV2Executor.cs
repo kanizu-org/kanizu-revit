@@ -14,6 +14,7 @@ using RevitGeoSuite.FloorPlanExport.Core.VerticalImport;
 using RevitGeoSuite.RevitInterop.Storage;
 using NtsGeometry = NetTopologySuite.Geometries.Geometry;
 using RevitTransaction = Autodesk.Revit.DB.Transaction;
+using static RevitGeoSuite.Shell.Bootstrap.KanizuBootstrapSyncCoordinator;
 
 namespace RevitGeoSuite.Shell.Bootstrap;
 
@@ -86,7 +87,7 @@ internal static class KanizuHandoverV2Executor
         ProjectedHandoverTransform transform,
         IReadOnlyList<PersistedBootstrapLevelBinding> manifestLevelBindings,
         KanizuSyncBindingStorePayload workingBindings,
-        HandoverFrameRevision frame)
+        HandoverFrameRevision frame, bool allowPlannedDeletions, bool hasEstablishedStreamIdentity)
     {
         return ProjectedHandoverV2Planner.PlanAll(
             documents,
@@ -96,17 +97,44 @@ internal static class KanizuHandoverV2Executor
             ReadTargetLevels(doc, manifestLevelBindings),
             workingBindings,
             CreateLiveResolver(doc),
-            frame);
+            frame, allowPlannedDeletions, hasEstablishedStreamIdentity, allowBlockedDeletionPreview: false);
     }
 
-    /// <param name="allowedDeletionUniqueIds">
-    /// Every <c>UniqueId</c> any v2 plan of this run replaces. A deletion that takes anything else with it fails.
-    /// </param>
+    public static GlobalV2DeletionResult ExecuteGlobalDeletions(Document doc, IReadOnlyList<ProjectedHandoverV2Plan> plans,
+        KanizuSyncBindingStorePayload? workingBindings)
+    {
+        if (plans.Count == 0) return new GlobalV2DeletionResult(Array.Empty<HandoverV2DeletionTarget>());
+        using var session = new DeletionSession(doc);
+        return ProjectedHandoverV2DeletionExecutor.ExecuteGlobalDeletionTransaction(session, plans, workingBindings!);
+    }
+
+    public static void CaptureAppliedElementDigests(Document doc, KanizuSyncBindingStorePayload bindings,
+        HashSet<(string Schema, string SyncKey)> mutatedKeys, string? stationUuid, string modelId)
+    {
+        foreach (var (schema, key) in mutatedKeys)
+        {
+            var entry = bindings.FindBinding(stationUuid, modelId, key);
+            if (entry is null || entry.Schema != schema)
+                throw new InvalidOperationException($"Missing v2 binding after build: {key}.");
+            entry.AppliedElementHashes = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (string uid in entry.GetAllBoundUniqueIds())
+            {
+                string? digest = KanizuElementDigestSampler.TryComputeDigest(doc.GetElement(uid));
+                if (!ProjectedHandoverV2ElementDigest.IsCurrentVersion(digest))
+                {
+                    entry.AppliedElementHashes.Clear();
+                    break;
+                }
+                entry.AppliedElementHashes.Add(uid, digest!);
+            }
+        }
+    }
+
     public static HandoverV2ExecutionSummary Execute(
         Document doc,
         ProjectedHandoverV2Plan plan,
         KanizuSyncBindingStorePayload workingBindings,
-        ISet<string> allowedDeletionUniqueIds)
+        GlobalV2DeletionResult globalDeletions)
     {
         if (doc is null)
         {
@@ -134,24 +162,11 @@ internal static class KanizuHandoverV2Executor
         Dictionary<string, IReadOnlyList<string>> linkedUidsByKey = new(StringComparer.Ordinal);
         int failedCount = 0;
 
-        // 1. Delete previously owned elements marked for Update (openings before walls to prevent double-delete).
-        List<PlannedProjectedV2Element> elementsToDelete = plan.Elements
-            .Where(e => e.Action == ProjectedV2ElementAction.Update && e.PreviousUniqueIdsToDelete.Count > 0)
-            .OrderBy(e => DeleteOrder(e.Kind))
-            .ToList();
-
-        if (elementsToDelete.Count > 0)
+        Dictionary<string, IReadOnlyList<string>> deletedUniqueIdsByKey = new(StringComparer.Ordinal);
+        foreach (var deletion in globalDeletions.Deleted.Where(d => d.Schema == v2Doc.Schema))
         {
-            RunVerifiedTransaction(doc, $"Kanizu v2: Remove updated {handoverLabel} elements", () =>
-            {
-                foreach (PlannedProjectedV2Element item in elementsToDelete)
-                {
-                    foreach (string prevUid in item.PreviousUniqueIdsToDelete)
-                    {
-                        DeleteOwnedElement(doc, ownerAppId, item.SyncKey, prevUid, allowedDeletionUniqueIds);
-                    }
-                }
-            });
+            outcomeItems.Add((deletion.SyncKey, deletion.Kind, "Delete", "Deleted", string.Empty, null));
+            deletedUniqueIdsByKey.Add(deletion.SyncKey, deletion.UniqueIds);
         }
 
         if (v2Doc.IsStationShell)
@@ -185,7 +200,7 @@ internal static class KanizuHandoverV2Executor
             failedCount,
             outcomeItems,
             uid => !string.IsNullOrWhiteSpace(uid) && doc.GetElement(uid.Trim()) is Element el && el.IsValidObject,
-            linkedUidsByKey);
+            linkedUidsByKey, deletedUniqueIdsByKey);
 
         workingBindings.UpsertStreamState(new KanizuSyncStreamState
         {
@@ -1422,7 +1437,7 @@ internal static class KanizuHandoverV2Executor
                 return false;
             }
 
-            SilentStairsFailurePreprocessor preprocessor = new();
+            StrictDeletionFailurePreprocessor preprocessor = new();
             scope.Commit(preprocessor);
             if (preprocessor.HasError)
             {
@@ -1965,72 +1980,70 @@ internal static class KanizuHandoverV2Executor
             element.UniqueId));
     }
 
-    private static void DeleteOwnedElement(
-        Document doc,
-        string ownerAppId,
-        string syncKey,
-        string uniqueId,
-        ISet<string> allowedDeletionUniqueIds)
+    private sealed class DeletionSession : IHandoverV2DeletionSession, IDisposable
     {
-        if (string.IsNullOrWhiteSpace(uniqueId))
-        {
-            throw new InvalidOperationException(
-                $"Refusing to delete v2 element '{syncKey}': stored binding has a blank UniqueId.");
-        }
+        private readonly Document doc;
+        private RevitTransaction tx = null!;
 
-        string uid = uniqueId.Trim();
-        Element? elem = doc.GetElement(uid);
-        if (elem is null || !elem.IsValidObject)
-        {
-            // Already removed together with its host earlier in this run; preflight planned that cascade.
-            return;
-        }
+        public DeletionSession(Document doc) => this.doc = doc;
+        public void Dispose() => tx?.Dispose();
 
-        LiveRevitElementDescriptor desc = KanizuBootstrapSyncCoordinator.DescribeLiveElement(elem);
-        if (!ProjectedHandoverV2Planner.IsOwnedByKanizuSync(desc, ownerAppId, syncKey, out string? reason))
+        private static HandoverV2TransactionStatus Status(TransactionStatus status) => status switch
         {
-            throw new InvalidOperationException(
-                $"Refusing to delete v2 element '{syncKey}' (UniqueId '{uid}'): {reason}.");
-        }
+            TransactionStatus.Started => HandoverV2TransactionStatus.Started,
+            TransactionStatus.Committed => HandoverV2TransactionStatus.Committed,
+            TransactionStatus.RolledBack => HandoverV2TransactionStatus.RolledBack,
+            TransactionStatus.Pending => HandoverV2TransactionStatus.Pending,
+            _ => HandoverV2TransactionStatus.Error,
+        };
 
-        // Revit invalidates the host and its deleted dependents as soon as Delete returns.
-        ElementId hostId = elem.Id;
-        Dictionary<ElementId, (string UniqueId, bool RequiresApproval)> dependents = new();
-        foreach (ElementId depId in elem.GetDependentElements(null))
+        public HandoverV2TransactionStatus Start(string transactionName)
         {
-            if (depId != hostId && doc.GetElement(depId) is Element dep && dep.IsValidObject)
+            tx = new RevitTransaction(doc, transactionName);
+            TransactionStatus startStatus = tx.Start();
+            if (startStatus == TransactionStatus.Started)
             {
-                dependents[depId] = (dep.UniqueId, KanizuBootstrapSyncCoordinator.RequiresDeletionApproval(dep));
+                FailureHandlingOptions fho = tx.GetFailureHandlingOptions();
+                fho.SetForcedModalHandling(true);
+                fho.SetClearAfterRollback(true);
+                fho.SetFailuresPreprocessor(new StrictDeletionFailurePreprocessor());
+                tx.SetFailureHandlingOptions(fho);
             }
+            return Status(startStatus);
         }
 
-        ICollection<ElementId> deleted = doc.Delete(hostId);
-        foreach (ElementId deletedId in deleted)
+        public HandoverV2TransactionStatus GetStatus() => Status(tx.GetStatus());
+        public HandoverV2TransactionStatus Commit() => Status(tx.Commit());
+        public HandoverV2TransactionStatus RollBack() => Status(tx.RollBack());
+        public bool ElementExists(string uniqueId) => doc.GetElement(uniqueId) is { IsValidObject: true };
+
+        public void VerifyPreDeleteSafety(string ownerAppId, string syncKey, string uniqueId, string? expectedDigest, bool requireUneditedCheck)
         {
-            if (deletedId == hostId)
-            {
-                continue;
-            }
-
-            if (!dependents.TryGetValue(deletedId, out var info))
-            {
-                throw new KanizuBootstrapPreflightException(
-                    "BS-SYNC-CASCADE-UNEXPECTED",
-                    $"Deleting v2 element '{syncKey}' (UniqueId '{uid}') also deleted element #{deletedId.Value}, which Revit did not report as a dependent.");
-            }
-
-            if (info.RequiresApproval && !allowedDeletionUniqueIds.Contains(info.UniqueId))
-            {
-                throw new KanizuBootstrapPreflightException(
-                    "BS-SYNC-CASCADE-SCOPE",
-                    $"Deleting v2 element '{syncKey}' (UniqueId '{uid}') also deleted '{info.UniqueId}', which this sync does not replace.");
-            }
+            if (string.IsNullOrWhiteSpace(uniqueId) || doc.GetElement(uniqueId) is not { IsValidObject: true } elem)
+                throw new KanizuBootstrapPreflightException("BS-SYNC-DELETE-MISSING", $"Missing deletion target '{syncKey}' ({uniqueId}).");
+            var live = DescribeLiveElement(elem);
+            if (!ProjectedHandoverV2Planner.IsOwnedByKanizuSync(live, ownerAppId, syncKey, out string? reason))
+                throw new KanizuBootstrapPreflightException("BS-SYNC-OWNERSHIP", $"Cannot delete '{syncKey}': {reason}.");
+            if (requireUneditedCheck && (live.IsWorksharedBlocked || doc.IsWorkshared || live.IsPinned || live.IsInGroup
+                || live.IsInDesignOption || !ProjectedHandoverV2ElementDigest.IsCurrentVersion(expectedDigest)
+                || expectedDigest != live.LiveElementDigest))
+                throw new KanizuBootstrapPreflightException("BS-HO-PLAN-DRIFT", $"Deletion target '{syncKey}' is no longer eligible.");
         }
 
-        if (doc.GetElement(uid) is Element survivor && survivor.IsValidObject)
+        public HandoverV2DeleteCallResult DeleteElement(string ownerAppId, string syncKey, string uniqueId, ISet<string> allowedDeletionUniqueIds)
         {
-            throw new InvalidOperationException(
-                $"v2 element '{syncKey}' (UniqueId '{uid}') still exists after deletion.");
+            Element elem = doc.GetElement(uniqueId);
+            ElementId hostId = elem.Id;
+            var dependents = ClassifyDeletionDependents(doc, elem);
+            List<string> removed = new(), unexpected = new(), unauthorized = new();
+            foreach (ElementId deletedId in doc.Delete(hostId))
+            {
+                if (deletedId == hostId) continue;
+                if (!dependents.TryGetValue(deletedId, out var info)) unexpected.Add(deletedId.Value.ToString(CultureInfo.InvariantCulture));
+                else if (info.RequiresApproval && !allowedDeletionUniqueIds.Contains(info.UniqueId)) unauthorized.Add(info.UniqueId);
+                else removed.Add(info.UniqueId);
+            }
+            return new HandoverV2DeleteCallResult(removed, unexpected, unauthorized, ElementExists(uniqueId));
         }
     }
 
@@ -2403,51 +2416,7 @@ internal static class KanizuHandoverV2Executor
         return null;
     }
 
-    private static void RunVerifiedTransaction(Document doc, string name, Action body)
-    {
-        using RevitTransaction tx = new(doc, name);
-        if (tx.Start() != TransactionStatus.Started)
-        {
-            throw new InvalidOperationException($"Revit failed to start transaction '{name}'.");
-        }
-
-        try
-        {
-            body();
-            TransactionStatus status = tx.Commit();
-            if (status != TransactionStatus.Committed)
-            {
-                throw new InvalidOperationException($"Revit did not commit transaction '{name}' (status: {status}).");
-            }
-        }
-        catch
-        {
-            if (tx.GetStatus() == TransactionStatus.Started)
-            {
-                tx.RollBack();
-            }
-
-            throw;
-        }
-    }
-
-    private static int DeleteOrder(string kind) => kind switch
-    {
-        "opening" => 0,
-        "void" => 1,
-        "gate" => 2,
-        "locker" => 3,
-        "tactile" => 4,
-        "track" => 5,
-        "wall" => 6,
-        "slab" => 7,
-        "assembly" => 8,
-        "escalator" => 9,
-        "shaft" => 10,
-        _ => 20,
-    };
-
-    private sealed class SilentStairsFailurePreprocessor : IFailuresPreprocessor
+    private sealed class StrictDeletionFailurePreprocessor : IFailuresPreprocessor
     {
         public bool HasError { get; private set; }
 

@@ -5,6 +5,8 @@ using Autodesk.Revit.DB;
 using Newtonsoft.Json.Linq;
 using RevitGeoSuite.FloorPlanExport.Core.Bootstrap;
 using RevitGeoSuite.FloorPlanExport.Core.StarterKit;
+using RevitGeoSuite.RevitInterop;
+using RevitGeoSuite.RevitInterop.Storage;
 using RevitGeoSuite.SharedUI.Localization;
 using RevitGeoSuite.SharedUI.Shell;
 using RevitGeoSuite.SharedUI.Web.Contracts;
@@ -37,11 +39,31 @@ public sealed class BootstrapSyncInspectHandler : IRpcHandler
 
         BootstrapReviewIssued issued = await BootstrapReview.Refusing(() => BootstrapReview.Flow().InspectAsync(manifestPath, options, binding))
             .ConfigureAwait(false);
+        var plans = issued.Plan.V2HandoverPlans;
+        string LevelName(string uid) => issued.Plan.Levels.FirstOrDefault(l => l.MatchedLevelUniqueId == uid)?.Name ?? string.Empty;
         return BootstrapSyncHandlers.Summary(issued.Plan, new BootstrapSyncInspectResponse
         {
-            PlanId = issued.Reviewed.PlanId,
-            DocumentId = issued.Reviewed.Binding.DocumentId,
-            Revision = issued.Reviewed.Binding.Revision,
+            PlanId = issued.PlanId,
+            DocumentId = issued.Binding.DocumentId,
+            Revision = issued.Binding.Revision,
+            AllowPlannedDeletions = options.AllowPlannedDeletions,
+            RequiresPlannedDeletionsToApply = issued.Plan.RequiresPlannedDeletionsToApply,
+            ApplyBlockedReason = issued.CanApply ? null : UiLocalizer.Instance.Get("Sync.Review.Deletions.BlockedCascade"),
+            EligibleDeleteCount = plans.Sum(p => p.EligibleDeleteCount),
+            EligibleDeleteElementCount = plans.Sum(p => p.EligibleDeleteElementCount),
+            PlannedDeleteCount = plans.Sum(p => p.DeleteCount),
+            PlannedDeleteElementCount = plans.Sum(p => p.DeleteElementCount),
+            EligibleDeletions = plans.SelectMany(p => p.EligibleDeletions).Select(d => new BootstrapSyncDeletionItem
+            {
+                SyncKey = d.SyncKey, Schema = d.Schema, Kind = d.Kind, DiagnosticId = d.DiagnosticId,
+                LevelName = LevelName(d.LevelUniqueId), ElementCount = d.PhysicalElementCount,
+            }).ToArray(),
+            PreservedOmittedItems = plans.SelectMany(p => p.PreservedOmittedElements).Select(d => new BootstrapSyncPreservedItem
+            {
+                SyncKey = d.SyncKey, Schema = d.Schema, Kind = d.Kind, DiagnosticId = d.DiagnosticId,
+                LevelName = LevelName(d.LevelUniqueId), ElementCount = d.LiveRevitUniqueIds.Count,
+                ReasonCode = d.ReasonCode, ReasonDetail = d.ReasonDetail,
+            }).ToArray(),
             LegacyFilesForCleanup = issued.Plan.LegacyFilesForCleanup.ToArray(),
         });
     }
@@ -50,7 +72,7 @@ public sealed class BootstrapSyncInspectHandler : IRpcHandler
     {
         "dxfOutputDirectory", "includeSiteMapDxf", "includeFloorGdbDxfs", "includeContextBuildings3D",
         "includeShellImport", "includeVerticalImport", "allowProjectAdoption", "allowCrsChange",
-        "allowLevelMetadataOverwrite", "allowReanchor", "contextBuildingsMaxRadiusMeters",
+        "allowLevelMetadataOverwrite", "allowReanchor", "allowPlannedDeletions", "contextBuildingsMaxRadiusMeters",
         "contextBuildingsMinAreaSqMeters", "contextBuildingsMaxCount",
     };
 
@@ -74,6 +96,7 @@ public sealed class BootstrapSyncInspectHandler : IRpcHandler
         else
         {
             options.AllowProjectAdoption = request?.Value<bool?>("allowProjectAdoption") ?? false;
+            options.AllowPlannedDeletions = request?.Value<bool?>("allowPlannedDeletions") ?? false;
             options.AllowCrsChange = request?.Value<bool?>("allowCrsChange") ?? false;
             options.AllowLevelMetadataOverwrite = request?.Value<bool?>("allowLevelMetadataOverwrite") ?? false;
             options.AllowReanchor = request?.Value<bool?>("allowReanchor") ?? false;
@@ -327,9 +350,12 @@ internal static class BootstrapReview
             KanizuBootstrapSyncPlanner.PreviewSyncIntoOpenDocument(
                 loaded,
                 options,
-                KanizuBootstrapSyncCoordinator.ReadExistingDocumentState(document));
+                KanizuBootstrapSyncCoordinator.ReadExistingDocumentState(document),
+                new KanizuSyncStorage().Load(new RevitDocumentHandle(document)),
+                KanizuHandoverV2Executor.CreateLiveResolver(document));
 
-        public KanizuBootstrapSyncResult Execute(Document document, LoadedKanizuBootstrap loaded, KanizuBootstrapSyncOptions options)
+        public KanizuBootstrapSyncResult Execute(Document document, LoadedKanizuBootstrap loaded, KanizuBootstrapSyncOptions options,
+            string? expectedReviewedV2PlanFingerprint)
         {
             string documentId = DocumentIdentity.Create(document);
             try
@@ -339,7 +365,8 @@ internal static class BootstrapReview
                     loaded,
                     options,
                     openDocument: document,
-                    closeCreatedDocumentAfterSave: false);
+                    closeCreatedDocumentAfterSave: false,
+                    expectedReviewedV2PlanFingerprint: expectedReviewedV2PlanFingerprint);
                 ProjectObserver.Instance.RecordOutcome(documentId, new ProjectOutcome
                 {
                     Kind = "bootstrapSync",

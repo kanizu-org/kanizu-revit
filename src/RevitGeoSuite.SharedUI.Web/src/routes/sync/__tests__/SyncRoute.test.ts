@@ -44,6 +44,17 @@ function plan(documentId = 'doc-a', revision = 7, planId = 'plan-1') {
   }
 }
 
+function omissions(enabled = false, blocked = false) {
+  const item = { kind: 'void', schema: 'kanizu.vertical-circulation', syncKey: 'void:cut', levelName: '1F', elementCount: 2, diagnosticId: 'cut' }
+  return {
+    ...plan('doc-a', 7, blocked ? '' : enabled ? 'on' : 'off'),
+    requiresPlannedDeletionsToApply: blocked, allowPlannedDeletions: enabled,
+    eligibleDeleteCount: 1, eligibleDeleteElementCount: 2, eligibleDeletions: [item],
+    plannedDeleteCount: enabled ? 1 : 0, plannedDeleteElementCount: enabled ? 2 : 0,
+    preservedOmittedItems: [{ ...item, syncKey: 'void:kept', reasonCode: 'pinned', reasonDetail: 'kept: pinned' }]
+  }
+}
+
 function runResult() {
   return {
     succeeded: true,
@@ -190,6 +201,120 @@ describe('SyncRoute', () => {
   })
 
   describe('Receive', () => {
+    const toggle = (target: HTMLElement) => target.querySelector<HTMLInputElement>('[data-testid="receive-allow-planned-deletions"]')
+    async function toggleAndInspect(target: HTMLElement) {
+      toggle(target)!.click()
+      await flush()
+      expect(button(target, /^Apply to this project$/)).toBeUndefined()
+      web.reply(web.next('project.getSnapshot'), activeProject())
+      await flush()
+      return web.next('bootstrapSync.inspect')
+    }
+
+    it.each([false, true])('reviews omitted items before applying with fresh consent (blocked: %s)', async blocked => {
+      const target = await mountRoute('#/sync/receive')
+      await chooseBundle(target)
+      const inspect = await pressReview(target)
+      expect(inspect.payload).not.toHaveProperty('allowPlannedDeletions')
+      web.reply(inspect, omissions(false, blocked))
+      await flush()
+      expect(toggle(target)!.checked).toBe(false)
+      const eligible = target.querySelector('[data-testid="receive-planned-deletions"]')!
+      expect(eligible.textContent).toContain('1 item(s), 2 Revit element(s)')
+      expect(eligible.textContent).toContain(blocked ? 'An updated host element' : 'Omitted Kanizu items listed below will be kept')
+      expect(eligible.textContent).toContain('void:cut')
+      expect(eligible.textContent).not.toContain('void:kept')
+      expect(eligible.querySelector('details')!.open).toBe(blocked)
+      const kept = target.querySelector('[data-testid="receive-preserved-omitted"]')!
+      expect(kept.textContent).toContain('void:kept')
+      expect(kept.textContent).toContain('Pinned, grouped')
+      expect(kept.textContent).toContain('will not be deleted')
+      expect(!!button(target, /^Apply to this project$/)).toBe(!blocked)
+      const on = await toggleAndInspect(target)
+      expect(on.payload).toMatchObject({ documentId: 'doc-a', revision: 7, allowPlannedDeletions: true })
+      web.reply(on, omissions(true))
+      await flush()
+      expect(toggle(target)!.checked).toBe(true)
+      expect(target.querySelector('[data-testid="receive-authorized"]')!.textContent).toContain('Delete 1 unmodified')
+      button(target, /^Apply to this project$/)!.click()
+      await flush()
+      const run = web.next('bootstrapSync.run')
+      expect(run.payload).toMatchObject({ allowPlannedDeletions: true, planId: 'on' })
+      web.reply(run, { ...runResult(), shellElementsDeleted: 0, verticalElementsDeleted: 1, shellRevitElementsDeleted: 0, verticalRevitElementsDeleted: 2 })
+      await flush()
+      expect(target.textContent).toContain('Vertical deleted')
+      expect(target.textContent).toContain('Applied with your authorization')
+      expect(target.textContent).toContain('Delete 1 unmodified Kanizu-owned item(s) (2 Revit element(s))')
+    })
+
+    it.each(['uncheck', 'zero eligible'])('uses the third, clean OFF review after %s', async scenario => {
+      const target = await mountRoute('#/sync/receive')
+      await chooseBundle(target)
+      web.reply(await pressReview(target), omissions())
+      await flush()
+      const on = await toggleAndInspect(target)
+      web.reply(on, scenario === 'uncheck' ? omissions(true) : { ...omissions(true), eligibleDeleteCount: 0 })
+      await flush()
+      if (scenario === 'uncheck') toggle(target)!.click()
+      await flush()
+      web.reply(web.next('project.getSnapshot'), activeProject())
+      await flush()
+      const off = web.next('bootstrapSync.inspect')
+      expect(off.payload).not.toHaveProperty('allowPlannedDeletions')
+      web.reply(off, { ...omissions(), planId: 'third', eligibleDeleteCount: 0, eligibleDeletions: [] })
+      await flush()
+      expect(toggle(target)).toBeNull()
+      expect(target.querySelector('[data-testid="receive-preserved-omitted"]')).not.toBeNull()
+      button(target, /^Apply to this project$/)!.click()
+      await flush()
+      const run = web.next('bootstrapSync.run')
+      expect(run.payload).toMatchObject({ planId: 'third' })
+      expect(run.payload).not.toHaveProperty('allowPlannedDeletions')
+    })
+
+    it('binds deletion-only consent to the original revision before sending inspect', async () => {
+      const target = await mountRoute('#/sync/receive')
+      await chooseBundle(target)
+      web.reply(await pressReview(target), omissions())
+      await flush()
+      toggle(target)!.click()
+      await flush()
+      web.reply(web.next('project.getSnapshot'), activeProject('doc-a', 8))
+      await flush()
+      expect(web.sent('bootstrapSync.inspect')).toHaveLength(1)
+      expect((await pressReview(target, activeProject('doc-a', 8))).payload).not.toHaveProperty('allowPlannedDeletions')
+    })
+
+    it.each(['part', 'gate', 'refused', 'failed', 'bundle', 'document', 'revision'])('drops deletion consent on %s change or failure', async scenario => {
+      const target = await mountRoute('#/sync/receive')
+      if (scenario === 'gate') await grantReanchor(target)
+      else await chooseBundle(target)
+      web.reply(await pressReview(target), omissions())
+      await flush()
+      const on = await toggleAndInspect(target)
+      if (scenario === 'refused' || scenario === 'failed') web.fail(on, scenario === 'refused' ? 'BOOTSTRAP_REVIEW_STALE' : 'HANDLER_ERROR', 'refused')
+      else web.reply(on, omissions(true))
+      await flush()
+      let snapshot = activeProject()
+      if (scenario === 'part') target.querySelector<HTMLInputElement>('[data-testid="receive-panel"] input')!.click()
+      if (scenario === 'gate') target.querySelector<HTMLInputElement>('[data-testid="receive-gate"] input')!.click()
+      if (scenario === 'bundle') {
+        button(target, /^Change$/)!.click()
+        await flush()
+        web.reply(web.next('dialog.openFile'), { path: BUNDLE })
+      }
+      if (scenario === 'document' || scenario === 'revision') {
+        if (scenario === 'document') web.event('document.changed', { documentId: 'doc-b', documentTitle: 'Other.rvt' })
+        else web.event('project.changed', { documentId: 'doc-a', revision: 8 })
+        await flush()
+        snapshot = activeProject(scenario === 'document' ? 'doc-b' : 'doc-a', 8)
+        web.reply(web.next('project.getSnapshot'), snapshot)
+      }
+      await flush()
+      expect(button(target, /^Apply to this project$/)).toBeUndefined()
+      expect((await pressReview(target, snapshot)).payload).not.toHaveProperty('allowPlannedDeletions')
+    })
+
     it('shows the destination, existing and incoming values and every action before Apply, then applies the reviewed plan once', async () => {
       const target = await mountRoute('#/sync')
       expect(button(target, /^Review$/)!.disabled).toBe(true)
@@ -978,10 +1103,12 @@ describe('SyncRoute', () => {
     await flush()
     web.reply(web.next('project.getSnapshot'), activeProject())
     await flush()
-    web.reply(web.next('bootstrapSync.inspect'), plan())
+    web.reply(web.next('bootstrapSync.inspect'), omissions())
     await flush()
 
     const review = target.querySelector('[data-testid="receive-review"]')!
+    expect(review.textContent).toContain('Kanizu 管理項目 1 件（Revit 要素 2 個）を削除する')
+    expect(review.textContent).toContain('ピン固定・グループ・デザインオプション内')
     expect(review.textContent).toContain('適用先')
     expect(review.querySelector('[data-row="station"]')!.textContent).toContain('東サンプル (st-2)')
     expect(review.textContent).toContain('共有座標を更新します')

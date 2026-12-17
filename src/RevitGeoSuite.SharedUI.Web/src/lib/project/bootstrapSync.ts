@@ -64,9 +64,14 @@ function fromError(err: unknown): ReviewOutcome<never> {
 }
 
 /** Whether `review` still describes the project on screen: same document, same revision. */
-export function isReviewCurrent(review: BootstrapReview | null | undefined): boolean {
+export function isPreviewCurrent(review: BootstrapReview): boolean {
   const shown = get(projectSnapshot)
-  return !!review && review.planId === pendingId && hasProject(shown) && shown.documentId === review.documentId && shown.revision === review.revision
+  return hasProject(shown) && shown.documentId === review.documentId && shown.revision === review.revision &&
+    (review.plan.requiresPlannedDeletionsToApply ? pendingId === null : !!review.planId && review.planId === pendingId)
+}
+
+export function isReviewCurrent(review: BootstrapReview | null | undefined): boolean {
+  return !!review?.planId && !review.plan.requiresPlannedDeletionsToApply && isPreviewCurrent(review)
 }
 
 /**
@@ -97,10 +102,10 @@ export async function reviewBootstrapSync(
     const shown = get(projectSnapshot)
     if (mine !== generation || shown.documentId !== plan.documentId || shown.revision !== plan.revision ||
         snapshot.documentId !== plan.documentId || snapshot.revision !== plan.revision) return { kind: 'superseded' }
-    pendingId = plan.planId
+    pendingId = plan.requiresPlannedDeletionsToApply ? null : plan.planId || null
     return {
       kind: 'ok',
-      value: { planId: plan.planId, documentId: plan.documentId, revision: plan.revision, options: requested, plan }
+      value: { planId: pendingId ?? '', documentId: plan.documentId, revision: plan.revision, options: requested, plan }
     }
   } catch (err) {
     const shown = get(projectSnapshot)
@@ -115,7 +120,7 @@ export async function applyBootstrapSync(
   current: BootstrapSyncOptions
 ): Promise<ReviewOutcome<BootstrapSyncRunResponse>> {
   if (get(projectSnapshot).documentId !== review.documentId) return refused('BOOTSTRAP_DOCUMENT_CHANGED')
-  if (pendingId !== review.planId) return refused('BOOTSTRAP_PLAN_EXPIRED')
+  if (!review.planId || review.plan.requiresPlannedDeletionsToApply || pendingId !== review.planId) return refused('BOOTSTRAP_PLAN_EXPIRED')
   if (!isReviewCurrent(review) || !sameOptions(review.options, current)) {
     pendingId = null
     return refused('BOOTSTRAP_REVIEW_STALE')

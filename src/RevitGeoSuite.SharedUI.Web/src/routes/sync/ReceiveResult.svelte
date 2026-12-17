@@ -6,7 +6,7 @@
   import { format } from '$lib/shell'
   import { GATES, type Gate } from '$lib/project/receive'
 
-  let { result, authorized = [], title }: { result: BootstrapSyncRunResponse; authorized?: Gate[]; title?: string } = $props()
+  let { result, authorized = [], deletions = false, title }: { result: BootstrapSyncRunResponse; authorized?: Gate[]; deletions?: boolean; title?: string } = $props()
 
   const figures = $derived([
     { label: $t('Sync.Result.LevelsCreated', 'Levels created'), value: result.levelsCreated },
@@ -16,7 +16,9 @@
     { label: $t('Sync.Result.DxfReloaded', 'DXF links reloaded'), value: result.dxfLinksReloaded },
     { label: $t('Sync.Result.Shell', 'Shell elements'), value: result.shellElementsCreated + result.shellElementsUpdated },
     { label: $t('Sync.Result.Vertical', 'Vertical elements'), value: result.verticalElementsCreated + result.verticalElementsUpdated },
-    { label: $t('Sync.Result.Context', 'Context buildings'), value: result.contextBuildingsExtruded }
+    { label: $t('Sync.Result.Context', 'Context buildings'), value: result.contextBuildingsExtruded },
+    ...((result.shellElementsDeleted ?? 0) > 0 ? [{ label: $t('Sync.Result.ShellDeleted', 'Shell deleted'), value: result.shellElementsDeleted }] : []),
+    ...((result.verticalElementsDeleted ?? 0) > 0 ? [{ label: $t('Sync.Result.VerticalDeleted', 'Vertical deleted'), value: result.verticalElementsDeleted }] : [])
   ])
 
   // Revit names each step's status itself. Known words get a tone; anything else shows as reported.
@@ -38,9 +40,13 @@
 
   <SummaryStrip items={figures} />
 
-  {#if authorized.length > 0}
+  {#if authorized.length > 0 || deletions}
     <Banner tone="info" title={$t('Sync.Result.Authorized', 'Applied with your authorization')}>
       <ul class="ml-4 list-disc">
+        {#if deletions}
+          <li>{format($t('Sync.Review.Deletions.Authorized', 'Delete {0} unmodified Kanizu-owned item(s) ({1} Revit element(s)) removed from Kanizu'),
+            result.shellElementsDeleted + result.verticalElementsDeleted, result.shellRevitElementsDeleted + result.verticalRevitElementsDeleted)}</li>
+        {/if}
         {#each authorized as gate (gate.flag)}<li>{$t(GATES[gate.flag].key, GATES[gate.flag].fallback)}</li>{/each}
       </ul>
     </Banner>

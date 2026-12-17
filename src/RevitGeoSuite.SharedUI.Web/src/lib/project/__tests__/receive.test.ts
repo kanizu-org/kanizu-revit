@@ -1,9 +1,29 @@
 import { describe, expect, it } from 'vitest'
-import { ALL_PARTS, actionLabel, comparisonRows, contextNote, countByAction, gateFromRefusal, gatesInScope, receiveOptions, withGate, type Gate, type GateScope } from '../receive'
+import { ALL_PARTS, actionLabel, comparisonRows, contextNote, countByAction, gateFromRefusal, gatesInScope, preservationReasonLabel, receiveOptions, withGate, type Gate, type GateScope } from '../receive'
 
 const t = (_key: string, fallback?: string) => fallback ?? ''
 
 describe('receive authorizations', () => {
+  it('opts in only for an explicit boolean true', () => {
+    expect(receiveOptions('m', ALL_PARTS, [], false)).not.toHaveProperty('allowPlannedDeletions')
+    expect(receiveOptions('m', ALL_PARTS, [], true)).toHaveProperty('allowPlannedDeletions', true)
+  })
+
+  it('groups all preservation reasons and retains unfamiliar codes', () => {
+    const groups = {
+      Scope: ['incomplete-scope'], Stream: ['missing-stream-baseline', 'unverified-stream-identity', 'ambiguous-stream-identity'],
+      Sequence: ['non-monotonic-seq'], Suppressed: ['suppressed'], RevitLevel: ['revit-stewarded-level'],
+      OutOfScopeKind: ['out-of-scope-kind'], Missing: ['already-missing', 'partial-composite-missing'],
+      Ownership: ['ownership-mismatch', 'ambiguous-binding-identity', 'binding-kind-mismatch'], Workshared: ['workshared-document'],
+      Protected: ['pinned', 'in-group', 'in-design-option'], UnverifiedEdit: ['unverified-edit-state'], UserModified: ['user-modified'],
+      HasDependent: ['has-active-dependent', 'has-protected-dependent']
+    }
+    for (const [group, codes] of Object.entries(groups)) {
+      for (const code of codes) expect(preservationReasonLabel(code, key => key)).toBe(`Sync.Review.Preserved.Reason.${group}`)
+    }
+    expect(preservationReasonLabel('future', t)).toBe('future')
+  })
+
   it.each([
     ["Populated document has no bound stationUuid; adopting station 'A' (u) requires explicit AllowProjectAdoption authorization.", 'allowProjectAdoption'],
     ['Existing document projected CRS EPSG:6677 differs from manifest EPSG:6676. Changing projected CRS requires explicit AllowCrsChange authorization.', 'allowCrsChange'],

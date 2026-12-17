@@ -90,7 +90,7 @@ export function gatesInScope(gates: Gate[], heldFor: GateScope | null, now: Gate
 }
 
 /** The options for inspect and run. Only granted authorizations are sent; an absent one is refused by Revit. */
-export function receiveOptions(manifestPath: string, parts: ReceiveParts, gates: Gate[]): BootstrapSyncOptions {
+export function receiveOptions(manifestPath: string, parts: ReceiveParts, gates: Gate[], allowPlannedDeletions = false): BootstrapSyncOptions {
   const options: BootstrapSyncOptions = {
     manifestPath,
     includeSiteMapDxf: parts.siteMap,
@@ -100,7 +100,29 @@ export function receiveOptions(manifestPath: string, parts: ReceiveParts, gates:
     includeVerticalImport: parts.vertical
   }
   for (const gate of gates) if (gate.granted) options[gate.flag] = true
+  if (allowPlannedDeletions === true) options.allowPlannedDeletions = true
   return options
+}
+
+export function preservationReasonLabel(reasonCode: string, t: Translate): string {
+  switch (reasonCode) {
+    case 'incomplete-scope': return t('Sync.Review.Preserved.Reason.Scope', 'Partial handover scope')
+    case 'missing-stream-baseline': case 'unverified-stream-identity': case 'ambiguous-stream-identity':
+      return t('Sync.Review.Preserved.Reason.Stream', 'Stream identity or baseline cannot be verified')
+    case 'non-monotonic-seq': return t('Sync.Review.Preserved.Reason.Sequence', 'Bundle sequence is not newer than last sync')
+    case 'suppressed': return t('Sync.Review.Preserved.Reason.Suppressed', 'Suppressed in handover')
+    case 'revit-stewarded-level': return t('Sync.Review.Preserved.Reason.RevitLevel', 'Revit-managed level')
+    case 'out-of-scope-kind': return t('Sync.Review.Preserved.Reason.OutOfScopeKind', 'Element kind outside bundle scope')
+    case 'already-missing': case 'partial-composite-missing': return t('Sync.Review.Preserved.Reason.Missing', 'Missing or incomplete in Revit')
+    case 'ownership-mismatch': case 'ambiguous-binding-identity': case 'binding-kind-mismatch':
+      return t('Sync.Review.Preserved.Reason.Ownership', 'Ownership or binding cannot be verified')
+    case 'workshared-document': return t('Sync.Review.Preserved.Reason.Workshared', 'Protected in workshared model')
+    case 'pinned': case 'in-group': case 'in-design-option': return t('Sync.Review.Preserved.Reason.Protected', 'Pinned, grouped, or in a design option')
+    case 'unverified-edit-state': return t('Sync.Review.Preserved.Reason.UnverifiedEdit', 'Edit state cannot be verified')
+    case 'user-modified': return t('Sync.Review.Preserved.Reason.UserModified', 'Modified in Revit since last sync')
+    case 'has-active-dependent': case 'has-protected-dependent': return t('Sync.Review.Preserved.Reason.HasDependent', 'Has active or protected dependent elements')
+    default: return reasonCode
+  }
 }
 
 const ACTIONS: Record<string, [string, string]> = {

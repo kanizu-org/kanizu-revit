@@ -27,10 +27,20 @@ public sealed class LiveRevitElementDescriptor
         string? gisRevitKey = null,
         string? kanizuOwnerApplicationId = null,
         string? kanizuOwnerLinkKey = null,
-        IReadOnlyList<string>? dependentUniqueIds = null)
+        IReadOnlyList<string>? dependentUniqueIds = null,
+        bool isPinned = false,
+        bool isInGroup = false,
+        bool isInDesignOption = false,
+        bool isWorksharedBlocked = false,
+        string? liveElementDigest = null)
     {
         UniqueId = uniqueId ?? string.Empty;
         DependentUniqueIds = dependentUniqueIds ?? Array.Empty<string>();
+        IsPinned = isPinned;
+        IsInGroup = isInGroup;
+        IsInDesignOption = isInDesignOption;
+        IsWorksharedBlocked = isWorksharedBlocked;
+        LiveElementDigest = liveElementDigest;
         ElementClass = elementClass ?? string.Empty;
         CategoryName = string.IsNullOrWhiteSpace(categoryName) ? null : categoryName!.Trim();
         DirectShapeApplicationId = string.IsNullOrWhiteSpace(directShapeApplicationId) ? null : directShapeApplicationId!.Trim();
@@ -75,6 +85,11 @@ public sealed class LiveRevitElementDescriptor
     /// including hosted openings, railings, tags and other annotations. Internal sketches are excluded.
     /// </summary>
     public IReadOnlyList<string> DependentUniqueIds { get; }
+    public bool IsPinned { get; }
+    public bool IsInGroup { get; }
+    public bool IsInDesignOption { get; }
+    public bool IsWorksharedBlocked { get; }
+    public string? LiveElementDigest { get; }
 }
 
 /// <summary>Outcome of resolving model-owned or read-only migrated legacy v1 handover linkage.</summary>

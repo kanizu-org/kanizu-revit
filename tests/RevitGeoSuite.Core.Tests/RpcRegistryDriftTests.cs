@@ -436,9 +436,11 @@ public sealed class RpcRegistryDriftTests
         {
             ManifestPath = @"C:\station\kanizu-bootstrap.json",
             IncludeContextBuildings3D = true,
+            AllowPlannedDeletions = true,
             ContextBuildingsMaxCount = 300,
         }, wireSettings));
         Assert.Contains("manifestPath", bootstrapReqJson.Properties().Select(p => p.Name));
+        Assert.True(bootstrapReqJson.Value<bool>("allowPlannedDeletions"));
         Assert.Contains("includeContextBuildings3D", bootstrapReqJson.Properties().Select(p => p.Name));
         Assert.Contains("contextBuildingsMaxCount", bootstrapReqJson.Properties().Select(p => p.Name));
 
@@ -454,9 +456,10 @@ public sealed class RpcRegistryDriftTests
         Assert.Equal(
             new[]
             {
-                "anchorRevision", "contextBuildings3D", "coordinateAction", "documentId", "dxfOutputDirectory",
-                "floorGdbDxfs", "legacyFilesForCleanup", "levels", "modelId", "northReference",
-                "orderedSteps", "planId", "projectEpsg", "revision", "shellImportAction", "siteMapDxf", "stationId",
+                "allowPlannedDeletions", "anchorRevision", "applyBlockedReason", "contextBuildings3D", "coordinateAction", "documentId", "dxfOutputDirectory",
+                "eligibleDeleteCount", "eligibleDeleteElementCount", "eligibleDeletions", "floorGdbDxfs", "legacyFilesForCleanup", "levels", "modelId", "northReference",
+                "orderedSteps", "planId", "plannedDeleteCount", "plannedDeleteElementCount", "preservedOmittedItems", "projectEpsg",
+                "requiresPlannedDeletionsToApply", "revision", "shellImportAction", "siteMapDxf", "stationId",
                 "stationName", "stationNameJa", "stationUuid", "verticalDatumEpsg",
                 "verticalImportAction", "warnings",
             },
@@ -474,10 +477,9 @@ public sealed class RpcRegistryDriftTests
         Assert.NotNull(preview["templateSeed"]!["isProvisional"]);
         string bootstrapHandlersText = File.ReadAllText(TestPaths.GetRepoPath(
             Path.Combine("src", "RevitGeoSuite.Shell", "Handlers", "BootstrapSyncHandlers.cs")));
-        foreach (string reviewKey in new[] { "PlanId", "DocumentId", "Revision" })
-        {
-            Assert.Matches(@"\b" + reviewKey + @"\s*=\s*issued\.Reviewed\.", bootstrapHandlersText);
-        }
+        Assert.Contains("PlanId = issued.PlanId", bootstrapHandlersText);
+        Assert.Contains("DocumentId = issued.Binding.DocumentId", bootstrapHandlersText);
+        Assert.Contains("Revision = issued.Binding.Revision", bootstrapHandlersText);
 
         // 5c. Review binding on the request, and the project snapshot with nulls kept for unavailable data.
         JObject reviewedRunJson = JObject.Parse(JsonConvert.SerializeObject(new BootstrapSyncRequest

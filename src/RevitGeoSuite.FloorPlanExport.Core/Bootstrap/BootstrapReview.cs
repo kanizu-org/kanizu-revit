@@ -6,6 +6,7 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Threading.Tasks;
 using Newtonsoft.Json;
+using RevitGeoSuite.FloorPlanExport.Core.Handover;
 using RevitGeoSuite.FloorPlanExport.Core.ShellImport;
 using RevitGeoSuite.FloorPlanExport.Core.VerticalImport;
 
@@ -325,8 +326,10 @@ public sealed class ReviewedBootstrapPlan
         BootstrapReviewBinding binding,
         LoadedKanizuBootstrap loaded,
         KanizuBootstrapSyncOptions options,
-        IReadOnlyList<BootstrapInputStamp> inputs)
+        IReadOnlyList<BootstrapInputStamp> inputs,
+        string? v2PlanFingerprint)
     {
+        V2PlanFingerprint = v2PlanFingerprint;
         PlanId = planId;
         Binding = binding;
         Loaded = loaded;
@@ -342,6 +345,8 @@ public sealed class ReviewedBootstrapPlan
     public LoadedKanizuBootstrap Loaded { get; }
 
     public string OptionsFingerprint { get; }
+
+    public string? V2PlanFingerprint { get; }
 
     public IReadOnlyList<BootstrapInputStamp> Inputs { get; }
 
@@ -476,7 +481,8 @@ public sealed class ProjectReviewLedger
         BootstrapReviewBinding binding,
         LoadedKanizuBootstrap loaded,
         KanizuBootstrapSyncOptions options,
-        IReadOnlyList<BootstrapInputStamp> inputs)
+        IReadOnlyList<BootstrapInputStamp> inputs,
+        string? v2PlanFingerprint = null)
     {
         lock (gate)
         {
@@ -487,7 +493,7 @@ public sealed class ProjectReviewLedger
             }
 
             RetireLocked(BootstrapReviewFailure.PlanExpired);
-            pending = new ReviewedBootstrapPlan(newPlanId(), binding, loaded, options, inputs);
+            pending = new ReviewedBootstrapPlan(newPlanId(), binding, loaded, options, inputs, v2PlanFingerprint);
             return pending;
         }
     }
@@ -606,19 +612,23 @@ public interface IBootstrapReviewHost<TDocument, TResult>
     KanizuBootstrapSyncPlan Plan(TDocument document, LoadedKanizuBootstrap loaded, KanizuBootstrapSyncOptions options);
 
     /// <summary>The mutation. Called only after every review check passed, with the reviewed inputs.</summary>
-    TResult Execute(TDocument document, LoadedKanizuBootstrap loaded, KanizuBootstrapSyncOptions options);
+    TResult Execute(TDocument document, LoadedKanizuBootstrap loaded, KanizuBootstrapSyncOptions options, string? expectedReviewedV2PlanFingerprint);
 }
 
 /// <summary>A reviewed plan and the plan summary the user saw.</summary>
 public sealed class BootstrapReviewIssued
 {
-    public BootstrapReviewIssued(ReviewedBootstrapPlan reviewed, KanizuBootstrapSyncPlan plan)
+    public BootstrapReviewIssued(ReviewedBootstrapPlan? reviewed, BootstrapReviewBinding binding, KanizuBootstrapSyncPlan plan)
     {
+        Binding = binding;
         Reviewed = reviewed;
         Plan = plan;
     }
 
-    public ReviewedBootstrapPlan Reviewed { get; }
+    public ReviewedBootstrapPlan? Reviewed { get; }
+    public BootstrapReviewBinding Binding { get; }
+    public bool CanApply => Reviewed is not null;
+    public string PlanId => Reviewed?.PlanId ?? string.Empty;
 
     public KanizuBootstrapSyncPlan Plan { get; }
 }
@@ -700,7 +710,11 @@ public sealed class BootstrapReviewFlow<TDocument, TResult>
             .Concat(BootstrapInputFingerprint.Capture(BootstrapInputFingerprint.DestinationsOf(plan)))
             .ToArray();
 
-        return new BootstrapReviewIssued(ledger.Issue(inspection, binding, loaded, reviewedOptions, reviewed), plan);
+        if (plan.RequiresPlannedDeletionsToApply)
+            return new BootstrapReviewIssued(null, binding, plan);
+
+        string? fingerprint = plan.V2HandoverPlans.Count == 0 ? null : ProjectedHandoverV2Planner.ComputePlanFingerprint(plan.V2HandoverPlans);
+        return new BootstrapReviewIssued(ledger.Issue(inspection, binding, loaded, reviewedOptions, reviewed, fingerprint), binding, plan);
     }
 
     /// <summary>
@@ -732,7 +746,7 @@ public sealed class BootstrapReviewFlow<TDocument, TResult>
 
                 using (inputs!.Activate())
                 {
-                    return host.Execute(document, plan.Loaded, plan.CopyOptions());
+                    return host.Execute(document, plan.Loaded, plan.CopyOptions(), plan.V2PlanFingerprint);
                 }
             }
             finally

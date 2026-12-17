@@ -143,7 +143,10 @@ public static class KanizuBootstrapHandoverPreflight
         string? modelId,
         IReadOnlyList<ExistingBootstrapLevelSnapshot> existingLevels,
         KanizuSyncBindingStorePayload? existingBindings,
-        Func<string, LiveRevitElementDescriptor?> resolveLiveElementByUniqueId)
+        Func<string, LiveRevitElementDescriptor?> resolveLiveElementByUniqueId,
+        bool allowPlannedDeletions = false,
+        bool hasEstablishedStreamIdentity = true,
+        bool allowBlockedDeletionPreview = false)
     {
         if (plan is null)
         {
@@ -169,7 +172,7 @@ public static class KanizuBootstrapHandoverPreflight
             ProjectedHandoverV2Planner.PredictTargetLevels(plan.Levels, existingLevels),
             existingBindings,
             resolveLiveElementByUniqueId,
-            plan.HandoverFrame);
+            plan.HandoverFrame, allowPlannedDeletions, hasEstablishedStreamIdentity, allowBlockedDeletionPreview);
     }
 
     /// <summary>
@@ -267,7 +270,8 @@ public static class KanizuBootstrapHandoverPreflight
         int failedCount,
         IEnumerable<(string Id, string Kind, string Action, string Status, string Message, string? UniqueId)>? items,
         Func<string, bool>? elementExistsByUniqueId,
-        IReadOnlyDictionary<string, IReadOnlyList<string>>? linkedUniqueIdsByItemId)
+        IReadOnlyDictionary<string, IReadOnlyList<string>>? linkedUniqueIdsByItemId,
+        IReadOnlyDictionary<string, IReadOnlyList<string>>? deletedUniqueIdsByItemId = null)
     {
         List<string> errors = new();
 
@@ -283,6 +287,13 @@ public static class KanizuBootstrapHandoverPreflight
                 if (string.Equals(status, "Failed", StringComparison.OrdinalIgnoreCase))
                 {
                     errors.Add($"{kind} '{id}' failed: {msg}");
+                }
+                else if (string.Equals(status, "Deleted", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (elementExistsByUniqueId is null || deletedUniqueIdsByItemId is null
+                        || !deletedUniqueIdsByItemId.TryGetValue(id, out var deleted) || deleted.Count == 0
+                        || deleted.Any(uid => string.IsNullOrWhiteSpace(uid) || elementExistsByUniqueId(uid)))
+                        errors.Add($"{kind} '{id}' could not be verified as fully deleted");
                 }
                 else if (string.Equals(status, "Skipped", StringComparison.OrdinalIgnoreCase))
                 {
