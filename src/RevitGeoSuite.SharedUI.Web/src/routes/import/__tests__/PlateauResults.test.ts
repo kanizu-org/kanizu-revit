@@ -14,6 +14,7 @@ vi.hoisted(() => {
   })
 })
 
+import { answerStage, openSingleOutput, throughReview } from './contextNavigation'
 import type { MockLanguage } from '$lib/bridge/mock/strings'
 import { hostStrings, installWebView, type WebView } from '$lib/project/__tests__/webview'
 
@@ -96,7 +97,7 @@ describe('PLATEAU results and project-bound terrain values', () => {
     await flush()
   }
   async function confirmProject(documentId: string | null = 'doc-a', documentTitle = 'Station A.rvt') {
-    web.reply(web.next('georeference.getCurrentState'), { documentId, documentTitle })
+    answerStage(web, documentId, documentTitle)
     await flush()
   }
   async function switchProject(documentId: string, documentTitle = '') {
@@ -141,11 +142,13 @@ describe('PLATEAU results and project-bound terrain values', () => {
     await flush()
     await click(all<HTMLButtonElement>('button').filter((b) => !b.disabled).at(-2)!)
     await finishJob('plateau.scanFolder', { tiles: TILES })
+    await openSingleOutput(target, flush)
   }
 
   async function loadOnlineGrids() {
     await click(button(/Synthetic City \(99101\)/))
     await finishJob('plateau.onlineGrids', { areaCode: '99101', areaCodes: ['99101'], areaLabel: 'Synthetic City', areaLabels: ['Synthetic City'], datasetLod: '2', datasetTexture: false, gridCount: ONLINE_GRIDS.length, grids: ONLINE_GRIDS })
+    await openSingleOutput(target, flush)
   }
 
   /** Online catalog, one area, its grids loaded: the page is on the Select step. */
@@ -172,6 +175,7 @@ describe('PLATEAU results and project-bound terrain values', () => {
       fireMapEvent('overlayClick', { featureId: 'c00' })
       await flush()
     }
+    await throughReview(target, flush)
     await click(button(mode === 'dxf' ? l.importDxf : l.importGround))
     await confirmProject('doc-a')
     const method = mode === 'ground' ? 'plateau.importGround' : source === 'online' ? 'plateau.onlineImport' : 'plateau.importTiles'
@@ -235,6 +239,7 @@ describe('PLATEAU results and project-bound terrain values', () => {
       await openLocalSelection()
       fireMapEvent('overlayClick', { featureId: 'c00' })
       await flush()
+      await throughReview(target, flush)
       await click(button('Import Selected Tiles'))
       await confirmProject('doc-a')
       await finishJob('plateau.importTiles', { tilesImported: 2, importedElements: 1596, groups: 2, mode: 'solids', summary: 'Synthetic host summary for solids.', warnings: [] })
@@ -288,14 +293,14 @@ describe('PLATEAU results and project-bound terrain values', () => {
       expect(region.textContent).toContain(note.legacy)
       expect(region.querySelector('button, input, select, a, [role="radio"], [role="checkbox"], [role="dialog"]')).toBeNull()
       expect(target.querySelector('[role="dialog"]')).toBeNull()
-      expect(button(l.importDxf).getAttribute('aria-describedby')).toBe('import-dxf-note')
+      expect(button(language === 'english' ? 'Review' : '確認').getAttribute('aria-describedby')).toBe('import-dxf-note')
       // Only the online basemap layers, which were there before, come with the DXF output.
       expect(controls()).toBe(before + (source === 'online' ? 3 : 0))
       expect(web.posted.filter((message) => /import|download/i.test(message.method))).toEqual([])
 
       await click(button(l.ground))
       expect(target.querySelector('#import-dxf-note')).toBeNull()
-      expect(button(l.importGround).getAttribute('aria-describedby')).toBeNull()
+      expect(button(language === 'english' ? 'Review' : '確認').getAttribute('aria-describedby')).toBeNull()
       await click(button(l.solids))
       expect(target.querySelector('#import-dxf-note')).toBeNull()
     })
@@ -318,6 +323,7 @@ describe('PLATEAU results and project-bound terrain values', () => {
       expect(terrain()).toEqual(EDITED)
     }
     async function importGround(documentId: string) {
+      await throughReview(target, flush)
       await click(button('Import Ground'))
       await confirmProject(documentId)
     }
@@ -369,9 +375,11 @@ describe('PLATEAU results and project-bound terrain values', () => {
       await openOnlineGround(true)
       await edit()
       await click(button('Back'))
+      await click(button('Back'))
 
       await switchProject('doc-a', 'Station A.rvt')
       await loadOnlineGrids()
+      await click(button(labels.english.ground))
 
       expect(terrain()).toEqual(DEFAULTS)
       expectNoAreaRadius()

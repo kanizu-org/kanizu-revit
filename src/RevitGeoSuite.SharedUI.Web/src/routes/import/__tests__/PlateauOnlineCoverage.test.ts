@@ -14,6 +14,7 @@ vi.hoisted(() => {
   })
 })
 
+import { answerStage, openSingleOutput, throughReview } from './contextNavigation'
 import type { MockLanguage } from '$lib/bridge/mock/strings'
 import { hostStrings, installWebView, type WebView } from '$lib/project/__tests__/webview'
 import type { MapCall } from './MapStub.svelte'
@@ -135,7 +136,7 @@ describe('online building tile coverage', () => {
     await flush()
   }
   async function confirmProject(documentId: string | null = 'doc-a', documentTitle = 'Station A.rvt') {
-    web.reply(web.next('georeference.getCurrentState'), { documentId, documentTitle })
+    answerStage(web, documentId, documentTitle)
     await flush()
   }
   async function answerContext(documentId = 'doc-a') {
@@ -194,6 +195,7 @@ describe('online building tile coverage', () => {
     await openOnlineCatalog(language)
     await click(button(/Synthetic City \(99101\)/))
     await finishJob('plateau.onlineGrids', gridsReply(grids))
+    await openSingleOutput(target, flush)
   }
 
   /** Two municipalities suggested for a project on their border, their grids loaded together. */
@@ -212,6 +214,7 @@ describe('online building tile coverage', () => {
     })
     expect(sent('plateau.onlineGrids')).toEqual([{ areaCode: CITY, areaCodes: [CITY, TOWN] }])
     await finishJob('plateau.onlineGrids', gridsReply(grids, [CITY, TOWN]))
+    await openSingleOutput(target, flush)
   }
 
   /** Local folder, scanned: the page is on the Select step. */
@@ -224,6 +227,7 @@ describe('online building tile coverage', () => {
     await flush()
     await click(all<HTMLButtonElement>('button').filter((b) => !b.disabled).at(-2)!)
     await finishJob('plateau.scanFolder', { tiles: CELLS })
+    await openSingleOutput(target, flush)
   }
 
   const solidsRequest = (gridIds: string[]) => ({ areaCode: CITY, areaCodes: [CITY], gridIds, areaSelections: [{ areaCode: CITY, gridIds }], mode: 'solids', categories: ['buildings'], documentId: 'doc-a' })
@@ -293,7 +297,7 @@ describe('online building tile coverage', () => {
       expect(section()).toBeNull()
       await clickCell('c01')
       expect(section()).toBeNull()
-      expect(button('Import Selected Tiles').disabled).toBe(false)
+      expect(button('Review').disabled).toBe(false)
     })
   })
 
@@ -306,7 +310,8 @@ describe('online building tile coverage', () => {
       await clickCell('c01')
       await clickCell('c11')
       expect(counts()).toEqual([0, 0, 2])
-      expect(button('Import Selected Grids').disabled).toBe(false)
+      expect(button('Review').disabled).toBe(false)
+      await throughReview(target, flush)
       await click(button('Import Selected Grids'))
       await confirmProject('doc-a')
       expect(sent('plateau.onlineImport')).toEqual([solidsRequest(['c01', 'c11'])])
@@ -327,7 +332,7 @@ describe('online building tile coverage', () => {
 
       await clickCell('c01')
       expect(counts()).toEqual([0, 0, 1])
-      expect(button('Import Selected Grids').disabled).toBe(false)
+      expect(button('Review').disabled).toBe(false)
       expect(text()).not.toContain(BLOCKED)
     })
   })
@@ -343,7 +348,7 @@ describe('online building tile coverage', () => {
       const blocked = target.querySelector<HTMLElement>('#import-building-tiles-blocked')!
       expect(blocked.textContent?.trim()).toBe(BLOCKED)
       expect(section()!.contains(blocked)).toBe(true)
-      const importButton = button('Import Selected Grids')
+      const importButton = button('Review')
       expect(importButton.disabled).toBe(true)
       expect(importButton.getAttribute('aria-describedby')).toBe('import-building-tiles-blocked')
 
@@ -361,7 +366,8 @@ describe('online building tile coverage', () => {
       await click(button(DXF))
 
       expect(text()).not.toContain(BLOCKED)
-      expect(button('Import 2D Basemap').disabled).toBe(false)
+      expect(button('Review').disabled).toBe(false)
+      await throughReview(target, flush)
       await click(button('Import 2D Basemap'))
       await confirmProject('doc-a')
       expect(sent('plateau.onlineImport')).toEqual([
@@ -375,7 +381,8 @@ describe('online building tile coverage', () => {
       await click(button(GROUND))
 
       expect(text()).not.toContain(BLOCKED)
-      expect(button('Import Ground').disabled).toBe(false)
+      expect(button('Review').disabled).toBe(false)
+      await throughReview(target, flush)
       await click(button('Import Ground'))
       await confirmProject('doc-a')
       expect(sent('plateau.importGround')).toEqual([{ source: 'online', radiusMeters: 600, gridSpacingMeters: 10, documentId: 'doc-a' }])
@@ -387,20 +394,21 @@ describe('online building tile coverage', () => {
       await click(button(SOLIDS))
       // The grid selection is the one made before the ground import.
       expect(selectedOnMap()).toEqual(['c01'])
-      expect(button('Import Selected Grids').disabled).toBe(true)
+      expect(button('Review').disabled).toBe(true)
     })
 
     it('imports a grid that is not known, and every selected grid with it', async () => {
       await openOnlineSelection()
       await clickCell('c01')
-      expect(button('Import Selected Grids').disabled).toBe(true)
+      expect(button('Review').disabled).toBe(true)
 
       await clickCell('c10')
       expect(counts()).toEqual([0, 1, 1])
       expect(text()).not.toContain(BLOCKED)
-      expect(button('Import Selected Grids').disabled).toBe(false)
-      expect(button('Import Selected Grids').getAttribute('aria-describedby')).toBeNull()
+      expect(button('Review').disabled).toBe(false)
+      expect(button('Review').getAttribute('aria-describedby')).toBeNull()
 
+      await throughReview(target, flush)
       await click(button('Import Selected Grids'))
       await confirmProject('doc-a')
       // The grid with no building tile is still sent: the page drops nothing from the selection.
@@ -430,7 +438,7 @@ describe('online building tile coverage', () => {
       expect(text()).toContain('The 250 m circle touches 2 of 4 grids.')
       expect(counts()).toEqual([0, 2, 0])
       expect(text()).toContain(BLOCKED)
-      expect(button('Import Selected Grids').disabled).toBe(true)
+      expect(button('Review').disabled).toBe(true)
       expect(actions()).toEqual([])
 
       // Another radius changes nothing until the operator asks.
@@ -450,7 +458,7 @@ describe('online building tile coverage', () => {
       await clickCell('c00')
       await clickCell('c10')
       expect(counts()).toEqual([1, 0, 1])
-      expect(button('Import Selected Grids').disabled).toBe(false)
+      expect(button('Review').disabled).toBe(false)
 
       await click(target.querySelector<HTMLButtonElement>('button[aria-label="Remove: Synthetic City (99101)"]')!)
 
@@ -458,7 +466,7 @@ describe('online building tile coverage', () => {
       expect(selectedOnMap()).toEqual(['c00', 'c10'])
       expect(counts()).toEqual([0, 2, 0])
       expect(text()).toContain(BLOCKED)
-      expect(button('Import Selected Grids').disabled).toBe(true)
+      expect(button('Review').disabled).toBe(true)
 
       await clickCell('c00')
       await clickCell('c10')
@@ -470,7 +478,7 @@ describe('online building tile coverage', () => {
     it('forgets the evidence when the project changes', async () => {
       await openOnlineSelection()
       await clickCell('c01')
-      expect(button('Import Selected Grids').disabled).toBe(true)
+      expect(button('Review').disabled).toBe(true)
 
       web.event('document.changed', { documentId: 'doc-b', documentTitle: 'Station B.rvt' })
       await flush()
@@ -482,7 +490,7 @@ describe('online building tile coverage', () => {
 
       await clickCell('c01')
       expect(counts()).toEqual([0, 0, 1])
-      expect(button('Import Selected Grids').disabled).toBe(false)
+      expect(button('Review').disabled).toBe(false)
       expect(actions()).toEqual([])
     })
 
@@ -491,21 +499,26 @@ describe('online building tile coverage', () => {
       expect(counts()).toEqual([1, 2, 1])
 
       await click(button('Back'))
+      await click(button('Back'))
       await click(button(/Synthetic City \(99101\)/))
       await finishJob('plateau.onlineGrids', gridsReply(PLAIN_GRIDS))
+      await openSingleOutput(target, flush)
 
       expect(counts()).toEqual([0, 0, 4])
       await clickCell('c01')
-      expect(button('Import Selected Grids').disabled).toBe(false)
+      expect(button('Review').disabled).toBe(false)
     })
 
     it('forgets the evidence when the catalog is loaded again', async () => {
       await openOnlineSelection()
       await click(button('Back'))
       await click(button('Back'))
+      await click(button('Back'))
       await chooseSource(1)
+      await finishJob('plateau.onlineCatalog', { dracoAvailable: true, documentId: 'doc-a', areas: [area(CITY)] })
       await click(button(/Synthetic City \(99101\)/))
       await finishJob('plateau.onlineGrids', gridsReply([grid('c00', [CITY], unknown(CITY)), grid('c01', [CITY], present(CITY))]))
+      await openSingleOutput(target, flush)
 
       expect(cellsOnMap()).toEqual(['c00', 'c01'])
       expect(counts()).toEqual([1, 0, 1])
@@ -527,16 +540,18 @@ describe('online building tile coverage', () => {
       web.event('job.completed', { jobId: current, result: gridsReply(CITY_GRIDS) })
       await flush()
       await flush()
+      await openSingleOutput(target, flush)
       expect(counts()).toEqual([1, 2, 1])
 
       await clickCell('c00')
-      expect(button('Import Selected Grids').disabled).toBe(false)
+      expect(button('Review').disabled).toBe(false)
     })
 
     it('sends nothing when the output changes to building solids while the project is being confirmed', async () => {
       await openOnlineSelection()
       await clickCell('c01')
       await click(button(DXF))
+      await throughReview(target, flush)
       await click(button('Import 2D Basemap'))
       await click(button(SOLIDS))
       await confirmProject('doc-a')
@@ -544,7 +559,7 @@ describe('online building tile coverage', () => {
       expect(sent('plateau.onlineImport')).toEqual([])
       expect(text()).toContain('Review the new selection and start the import again.')
       expect(text()).toContain(BLOCKED)
-      expect(button('Import Selected Grids').disabled).toBe(true)
+      expect(button('Review').disabled).toBe(true)
       expect(selectedOnMap()).toEqual(['c01'])
     })
 
@@ -552,13 +567,14 @@ describe('online building tile coverage', () => {
       await openOnlineSelection()
       await clickCell('c00')
       await clickCell('c01')
+      await throughReview(target, flush)
       await click(button('Import Selected Grids'))
       await clickCell('c00')
       await confirmProject('doc-a')
 
       expect(sent('plateau.onlineImport')).toEqual([])
       expect(text()).toContain('Review the new selection and start the import again.')
-      expect(button('Import Selected Grids').disabled).toBe(true)
+      expect(button('Review').disabled).toBe(true)
       expect(selectedOnMap()).toEqual(['c01'])
     })
   })
@@ -579,7 +595,7 @@ describe('online building tile coverage', () => {
       expect(target.querySelector('#import-building-tiles-blocked')?.textContent?.trim()).toBe(
         '選択中のメッシュはすべて、建物タイルがないことが確認されています。そのため、この選択から取り込める建物ソリッドはありません。別のメッシュを選択するか、2Dベースマップまたは地形を選択してください。選択内容は変更していません。'
       )
-      expect(button('選択したメッシュを取込').disabled).toBe(true)
+      expect(button('確認').disabled).toBe(true)
     })
   })
 })

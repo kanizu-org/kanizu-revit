@@ -1,4 +1,4 @@
-<!-- Part of ImportRoute.svelte: the Import home, one row per source. -->
+<!-- The two PLATEAU sources or the five secondary tools. -->
 <script lang="ts">
   import type { SourceType } from './types'
   import { t } from '$lib/i18n'
@@ -6,9 +6,10 @@
 
   interface Props {
     selectSource: (type: SourceType) => void
+    tools?: boolean
   }
 
-  let { selectSource }: Props = $props()
+  let { selectSource, tools = false }: Props = $props()
 
   const sources = $derived<{ id: Exclude<SourceType, null>; icon: IconName; title: string; description: string }[]>([
     {
@@ -57,7 +58,7 @@
 </script>
 
 <ul class="flex max-w-[640px] flex-col overflow-hidden rounded-card border border-border bg-card">
-  {#each sources as source (source.id)}
+  {#each tools ? sources.slice(2) : sources.slice(0, 2) as source (source.id)}
     <li class="border-b border-border last:border-b-0">
       <button type="button" class="flex w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-accent" onclick={() => selectSource(source.id)}>
         <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-control bg-muted text-foreground">

@@ -773,7 +773,7 @@ export function responses(scenario: MockScenario): Record<string, unknown | ((pa
       ...p, legacyCount: 0, entries: [{
         entryId: 'mock-link', contextId: 'local', layer: 'dxf', partition: 'grid:53394611|shared', count: 1,
         status: 'original', representation: 'linked-dxf', linkStatus: 'loaded', lod: null, isProtected: false,
-        protectionReasons: [], supportedActions: ['select', 'reload', 'remove']
+        protectionReasons: [], supportedActions: ['select', 'reload', 'refresh', 'remove']
       }]
     }),
     'plateau.context.select': (p: { documentId: string; revision: number }) => ({ ...p, selectedCount: 1 }),
@@ -819,7 +819,7 @@ export function responses(scenario: MockScenario): Record<string, unknown | ((pa
         type: 'Polygon',
         coordinates: [[[139.6989, 35.6892], [139.7001, 35.6892], [139.7001, 35.6898], [139.6989, 35.6898], [139.6989, 35.6892]]]
       }),
-      featureTypes: ['Building', 'Bridge', 'Road', 'Sidewalk', 'Vegetation', 'LandUse'],
+      featureTypes: ['Building', 'Bridge', 'Road', 'Sidewalk', 'Vegetation', 'LandUse', 'Railway', 'WaterBody', 'Square', 'CityFurniture'],
       geometryModes: ['LightweightExtrusion', 'DetailedDirectShape', 'LightweightMassOnRelief']
     }),
     'mesh.getOverlay': mesh,

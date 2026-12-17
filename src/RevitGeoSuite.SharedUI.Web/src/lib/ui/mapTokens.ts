@@ -138,6 +138,10 @@ export function shapeHaloStyle(palette: MapPalette, state: ShapeState): PathOpti
   }
 }
 
+export function importedShapeStyle(palette: MapPalette): PathOptions {
+  return { color: palette.line, weight: 3, dashArray: '1 6', lineCap: 'round', fill: false, interactive: false }
+}
+
 /** The model's own footprint: idle linework colour, solid and unfilled, and never a pointer target. */
 export function contextOutlineStyle(palette: MapPalette): PathOptions {
   return {

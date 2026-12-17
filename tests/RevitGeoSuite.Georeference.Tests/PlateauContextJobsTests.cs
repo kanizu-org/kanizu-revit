@@ -51,7 +51,8 @@ public sealed class PlateauContextJobsTests
             await Assert.ThrowsAsync<InvalidOperationException>(() => ground.HandleAsync(new JObject { ["source"] = "gsi" }));
             foreach (string field in new[] { "path", "tileIds", "gridIds", "ionToken", "geoidOffsetMeters" })
             {
-                var gsi = new JObject { ["source"] = "gsi", ["documentId"] = "doc", [field] = "unexpected" };
+                var gsi = new JObject { ["source"] = "gsi", ["documentId"] = "doc" };
+                gsi[field] = field is "tileIds" or "gridIds" ? new JArray("53394611") : new JValue("unexpected");
                 var invalid = await Assert.ThrowsAsync<InvalidOperationException>(() => ground.HandleAsync(gsi));
                 Assert.Contains(field, invalid.Message);
             }

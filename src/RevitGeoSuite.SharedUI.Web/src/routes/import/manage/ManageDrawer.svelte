@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy, tick, untrack } from 'svelte'
+  import { parsePartition } from '$lib/plateau/partitions'
   import { request } from '$lib/bridge/rpc'
   import { activeDocument, cancelManage, completion, inspect, invalidate, manageInventory, manageJob, refuseInventory, runManage } from './manageJob'
   import { t } from '$lib/i18n'
@@ -20,10 +21,11 @@
 
   interface Props {
     open: boolean
+    onrefresh: (documentId: string, entry: ContextEntry) => void
     fmt: (template: string, ...args: (string | number)[]) => string
   }
 
-  let { open = $bindable(), fmt }: Props = $props()
+  let { open = $bindable(), fmt, onrefresh }: Props = $props()
 
   const view = $derived($manageInventory)
   const job = $derived($manageJob?.documentId === $activeDocument ? $manageJob : null)
@@ -349,6 +351,13 @@
                         </Button>
                         {#if entry.supportedActions.includes('reload') && entry.linkStatus !== 'not-found'}
                           <Button size="sm" icon="refresh-cw" disabled={working} onclick={() => runManage(entry, 'reload')}>{$t('Import.Manage.Reload', 'Reload')}</Button>
+                        {/if}
+                        {#if entry.supportedActions.includes('refresh') && entry.status === 'original' && !entry.isProtected && entry.linkStatus !== 'not-found' && parsePartition(entry)}
+                          <Button size="sm" disabled={working} onclick={() => {
+                            if (view.kind !== 'ready') return
+                            open = false
+                            onrefresh(view.inventory.documentId, entry)
+                          }}>{$t('Import.Manage.Refresh', 'Refresh')}</Button>
                         {/if}
                         {#if entry.supportedActions.includes('remove')}
                           <Button size="sm" icon="trash-2" disabled={working} onclick={() => confirmRemoval(entry)}>{$t('Import.Manage.Remove', 'Remove')}</Button>

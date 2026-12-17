@@ -14,6 +14,7 @@ vi.hoisted(() => {
   })
 })
 
+import { answerStage, openSingleOutput, throughReview } from './contextNavigation'
 import type { MockLanguage } from '$lib/bridge/mock/strings'
 import type { ProjectSnapshot } from '$lib/project/snapshot'
 import { hostStrings, installWebView, type WebView } from '$lib/project/__tests__/webview'
@@ -148,14 +149,16 @@ describe('PLATEAU Context preflight', () => {
     await chooseLocal()
     await startScan()
     await finishJob('plateau.scanFolder', { tiles })
+    await openSingleOutput(target, flush)
     web.reply(web.next('plateau.selectionContext'), context)
     await flush()
   }
 
   async function startLocalImport(): Promise<string> {
     await clickCell('c00')
+    await throughReview(target, flush)
     await click(button('Import Selected Tiles'))
-    web.reply(web.next('georeference.getCurrentState'), { documentId: 'doc-a', documentTitle: 'Station A.rvt' })
+    answerStage(web, 'doc-a', 'Station A.rvt')
     await flush()
     return await startJob('plateau.importTiles')
   }
@@ -200,7 +203,7 @@ describe('PLATEAU Context preflight', () => {
       expect(target.querySelector('[role="alert"]')).toBeNull()
 
       await click(button('Retry'))
-      web.reply(web.next('georeference.getCurrentState'), { documentId: 'doc-a', documentTitle: 'Station A.rvt' })
+      answerStage(web, 'doc-a', 'Station A.rvt')
       await flush()
       expect(sent('plateau.importTiles')).toHaveLength(2)
       expect(text()).not.toContain('Import cancelled')

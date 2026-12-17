@@ -1,4 +1,4 @@
-<!-- Part of SelectStep.svelte: what is selected, what is known about it, and what is not known yet. -->
+<!-- Part of ImportRoute.svelte: what is selected, what is known about it, and what is not known yet. -->
 <script lang="ts">
   import type { SourceType } from './types'
   import { t } from '$lib/i18n'

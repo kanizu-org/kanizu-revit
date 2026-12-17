@@ -32,6 +32,8 @@
   export const clearSelectableAreas = record('clearSelectableAreas')
   export const showFeatureSelectionOverlay = record('showFeatureSelectionOverlay')
   export const clearFeatureSelectionOverlay = record('clearFeatureSelectionOverlay')
+  export const showImportedOverlay = record('showImportedOverlay')
+  export const clearImportedOverlay = record('clearImportedOverlay')
   export const showContextOutline = record('showContextOutline')
   export const clearContextOutline = record('clearContextOutline')
   export const showRadiusRing = record('showRadiusRing')

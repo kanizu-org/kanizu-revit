@@ -1,4 +1,4 @@
-<!-- Part of SelectStep.svelte: what a local solids import brings in, from what the host says it can do. -->
+<!-- Part of DataStep.svelte: what a local solids import brings in, from what the host says it can do. -->
 <script lang="ts">
   import { t } from '$lib/i18n'
   import { Checkbox } from '$lib/kit'
