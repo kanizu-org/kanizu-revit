@@ -12,7 +12,7 @@ public sealed partial class ProjectedHandoverV2Tests
     [Fact]
     public void Executor_DeletionDoesNotReadInvalidatedHost()
     {
-        string delete = BootstrapMethod("KanizuHandoverV2Executor", "void DeleteOwnedElement(");
+        string delete = BootstrapMethod("KanizuHandoverV2Executor", "HandoverV2DeleteCallResult DeleteElement(");
         int call = delete.IndexOf("doc.Delete(", StringComparison.Ordinal);
         Assert.True(call > 0);
         Assert.Contains("= elem.Id;", delete.Substring(0, call));
@@ -30,13 +30,38 @@ public sealed partial class ProjectedHandoverV2Tests
         Assert.Contains("user-wall-tag", ex.Message);
 
         const string coordinator = "KanizuBootstrapSyncCoordinator";
-        string policy = BootstrapMethod(coordinator, "bool RequiresDeletionApproval(");
-        Assert.Contains("IndependentTag", policy);
-        Assert.Contains("CategoryType.Annotation", policy);
-        Assert.Contains("RequiresDeletionApproval(dep)", BootstrapMethod(coordinator, "DescribeLiveElement(Element elem, bool"));
-        string delete = BootstrapMethod("KanizuHandoverV2Executor", "void DeleteOwnedElement(");
-        Assert.Contains("RequiresDeletionApproval(dep)", delete);
+        string policy = BootstrapMethod(coordinator, "ClassifyDeletionDependents(Document doc");
+        Assert.Contains("sketch.OwnerId != host.Id", policy);
+        Assert.Contains("!intrinsic.Contains(dep.Id) || KanizuElementOwnershipStorage.TryRead", policy);
+        Assert.Contains("ClassifyDeletionDependents(", BootstrapMethod(coordinator, "DescribeLiveElement(Element elem, bool"));
+        string delete = BootstrapMethod("KanizuHandoverV2Executor", "HandoverV2DeleteCallResult DeleteElement(");
+        Assert.Contains("ClassifyDeletionDependents(doc, elem)", delete);
         Assert.Contains("!allowedDeletionUniqueIds.Contains(info.UniqueId)", delete);
+    }
+
+    [Fact]
+    public void Executor_VerifiesReviewBeforeStagingAndSamplesOnlyAfterBothBuilds()
+    {
+        string execute = BootstrapMethod("KanizuBootstrapSyncCoordinator", "KanizuBootstrapSyncResult ExecuteOnDocument(");
+        int previous = -1;
+        foreach (string step in new[] { "BS-HO-DELETION-UNREVIEWED", "EnsureMatchesReviewedFingerprint(", "dxfStage.ExecuteWithRollbackOnFailure(",
+            "outerGroup.Start()", "PlanV2AgainstLiveDocument(", "ExecuteGlobalDeletions(", "ExecuteShellImportStep(", "ExecuteVerticalImportStep(",
+            "ProjectedV2ElementAction.Create or ProjectedV2ElementAction.Update", "CaptureAppliedElementDigests(", "PersistBootstrapSyncState(" })
+        {
+            int at = execute.IndexOf(step, StringComparison.Ordinal);
+            Assert.True(at > previous, step);
+            previous = at;
+        }
+        const string executor = "KanizuHandoverV2Executor";
+        Assert.Contains("ProjectedHandoverV2DeletionExecutor.ExecuteGlobalDeletionTransaction", BootstrapMethod(executor, "GlobalV2DeletionResult ExecuteGlobalDeletions("));
+        string start = BootstrapMethod(executor, "HandoverV2TransactionStatus Start(");
+        foreach (string option in new[] { "SetForcedModalHandling(true)", "SetClearAfterRollback(true)", "SetFailuresPreprocessor(" })
+            Assert.True(start.IndexOf(option, StringComparison.Ordinal) > start.IndexOf("tx.Start()", StringComparison.Ordinal));
+        string capture = BootstrapMethod(executor, "void CaptureAppliedElementDigests(");
+        Assert.Contains("entry.GetAllBoundUniqueIds()", capture);
+        Assert.Contains("entry.AppliedElementHashes.Clear()", capture);
+        Assert.DoesNotContain("AppliedElementHashes", BootstrapMethod(executor, "void RecordNonMutatingItem("));
+        Assert.DoesNotContain("AppliedElementHashes", BootstrapMethod(executor, "Error) BuildVoid("));
     }
 
     [Fact]

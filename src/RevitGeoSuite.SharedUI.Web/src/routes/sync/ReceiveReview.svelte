@@ -3,19 +3,27 @@
   bundle brings, and every action Apply will take, as bootstrapSync.inspect planned them. Reads only.
 -->
 <script lang="ts">
-  import type { BootstrapSyncInspectResponse } from '$lib/bridge/contracts.generated'
+  import type { BootstrapSyncInspectResponse, BootstrapSyncDeletionItem, BootstrapSyncPreservedItem } from '$lib/bridge/contracts.generated'
   import { currentLanguage, t } from '$lib/i18n'
-  import { Banner, Card, Chip, Table, type Tone } from '$lib/kit'
+  import { Banner, Card, Checkbox, Chip, Table, type Tone } from '$lib/kit'
   import { format } from '$lib/shell'
-  import { GATES, actionLabel, comparisonRows, contextNote, countByAction, isSkipped, type Change, type Gate } from '$lib/project/receive'
+  import { GATES, actionLabel, comparisonRows, contextNote, countByAction, isSkipped, preservationReasonLabel, type Change, type Gate } from '$lib/project/receive'
   import type { ProjectSnapshot } from '$lib/project/snapshot'
 
   let {
     plan,
     project,
     authorized,
-    stale = false
-  }: { plan: BootstrapSyncInspectResponse; project: ProjectSnapshot; authorized: Gate[]; stale?: boolean } = $props()
+    stale = false,
+    busy = false,
+    allowPlannedDeletions = false,
+    ontoggledeletions
+  }: {
+    plan: BootstrapSyncInspectResponse; project: ProjectSnapshot; authorized: Gate[]; stale?: boolean
+    busy?: boolean; allowPlannedDeletions?: boolean; ontoggledeletions?: (next: boolean) => void
+  } = $props()
+
+  const deleting = $derived(allowPlannedDeletions && plan.allowPlannedDeletions && (plan.plannedDeleteCount ?? 0) > 0)
 
   const rows = $derived(comparisonRows(project, plan, $t, $currentLanguage))
   const levelCounts = $derived(countByAction(plan.levels))
@@ -31,6 +39,27 @@
   const counts = (list: { action: string; count: number }[]) =>
     list.map((entry) => `${entry.count} × ${actionLabel(entry.action, $t)}`).join(', ')
 </script>
+
+{#snippet omissions(items: (BootstrapSyncDeletionItem | BootstrapSyncPreservedItem)[], preserved: boolean)}
+  <Table class="mt-2" maxHeight="30vh">
+    <thead><tr>
+      <th>{$t('Sync.Review.Item.Kind', 'Kind')}</th>
+      <th>{$t('Sync.Review.Item.Key', 'Sync key')}</th>
+      <th>{$t('Sync.Review.Level.Name', 'Level')}</th>
+      <th>{$t('Sync.Review.Item.Elements', 'Revit elements')}</th>
+      {#if preserved}<th>{$t('Sync.Review.Item.Reason', 'Reason')}</th>{/if}
+    </tr></thead>
+    <tbody>
+      {#each items as item (item.schema + ':' + item.syncKey)}
+        <tr>
+          <td>{item.kind}</td><td class="break-all font-mono">{item.syncKey}</td>
+          <td>{item.levelName}</td><td class="num">{item.elementCount}</td>
+          {#if 'reasonCode' in item}<td title={item.reasonDetail}>{preservationReasonLabel(item.reasonCode, $t)}</td>{/if}
+        </tr>
+      {/each}
+    </tbody>
+  </Table>
+{/snippet}
 
 <div class="flex flex-col gap-3 {stale ? 'opacity-60' : ''}" data-testid="receive-review" data-stale={stale}>
   <Card title={$t('Sync.Review.Destination', 'Destination')}>
@@ -182,9 +211,45 @@
     </dl>
   </Card>
 
-  {#if authorized.length > 0}
+  {#if (plan.eligibleDeleteCount ?? 0) > 0}
+    <section data-testid="receive-planned-deletions">
+      <Banner tone={plan.allowPlannedDeletions || plan.requiresPlannedDeletionsToApply ? 'warning' : 'info'}
+        title={format($t('Sync.Review.Deletions.Title', 'Omitted Kanizu items ({0} item(s), {1} Revit element(s))'), plan.eligibleDeleteCount, plan.eligibleDeleteElementCount)}>
+        {#if plan.requiresPlannedDeletionsToApply}
+          {$t('Sync.Review.Deletions.BlockedCascade', 'An updated host element in this bundle requires deleting the omitted item(s) below. Enable planned deletions to review an applicable plan.')}
+        {:else if plan.allowPlannedDeletions}
+          {format($t('Sync.Review.Deletions.OnNote', 'Apply will delete {0} unmodified Kanizu-owned item(s) ({1} Revit element(s)) listed below.'), plan.plannedDeleteCount, plan.plannedDeleteElementCount)}
+        {:else}
+          {$t('Sync.Review.Deletions.OffNote', 'Omitted Kanizu items listed below will be kept unless you enable planned deletions.')}
+        {/if}
+        <Checkbox checked={allowPlannedDeletions} disabled={busy || stale} data-testid="receive-allow-planned-deletions"
+          onchange={(e) => ontoggledeletions?.(e.currentTarget.checked)}
+          label={format($t('Sync.Review.Deletions.Toggle', 'Delete {0} unmodified Kanizu-owned item(s) ({1} Revit element(s)) removed from Kanizu'), plan.eligibleDeleteCount, plan.eligibleDeleteElementCount)}
+          hint={$t('Sync.Review.Deletions.ToggleHint', 'Changing this option reviews the bundle again with a new plan.')} />
+        <details open={plan.allowPlannedDeletions || plan.requiresPlannedDeletionsToApply}>
+          <summary class="cursor-pointer">{format($t('Sync.Review.Deletions.ListSummary', 'Show {0} eligible item(s)'), plan.eligibleDeleteCount)}</summary>
+          {@render omissions(plan.eligibleDeletions, false)}
+        </details>
+      </Banner>
+    </section>
+  {/if}
+
+  {#if (plan.preservedOmittedItems?.length ?? 0) > 0}
+    <section data-testid="receive-preserved-omitted">
+      <Card title={format($t('Sync.Review.Preserved.Title', 'Protected and kept omitted items ({0})'), plan.preservedOmittedItems.length)}
+        description={$t('Sync.Review.Preserved.Note', 'These omitted items are kept in Revit and will not be deleted, even if planned deletions are enabled.')}>
+        <details>
+          <summary class="cursor-pointer">{format($t('Sync.Review.Preserved.ListSummary', 'Show {0} preserved item(s)'), plan.preservedOmittedItems.length)}</summary>
+          {@render omissions(plan.preservedOmittedItems, true)}
+        </details>
+      </Card>
+    </section>
+  {/if}
+
+  {#if authorized.length > 0 || deleting}
     <Banner tone="warning" title={$t('Sync.Review.Authorized', 'You authorized for this receive')}>
       <ul class="ml-4 list-disc" data-testid="receive-authorized">
+        {#if deleting}<li>{format($t('Sync.Review.Deletions.Authorized', 'Delete {0} unmodified Kanizu-owned item(s) ({1} Revit element(s)) removed from Kanizu'), plan.plannedDeleteCount, plan.plannedDeleteElementCount)}</li>{/if}
         {#each authorized as gate (gate.flag)}<li>{$t(GATES[gate.flag].key, GATES[gate.flag].fallback)}</li>{/each}
       </ul>
     </Banner>

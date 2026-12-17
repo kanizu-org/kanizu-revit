@@ -61,6 +61,15 @@ export interface BootstrapSyncContextBuildingsPlan {
   skippedByCap: number
 }
 
+export interface BootstrapSyncDeletionItem {
+  diagnosticId: string
+  elementCount: number
+  kind: string
+  levelName: string
+  schema: string
+  syncKey: string
+}
+
 export interface BootstrapSyncFloorGdbDxfPlan {
   action: string
   fileName: string
@@ -72,11 +81,16 @@ export interface BootstrapSyncFloorGdbDxfPlan {
 }
 
 export interface BootstrapSyncInspectResponse {
+  allowPlannedDeletions: boolean
   anchorRevision?: number | null
+  applyBlockedReason?: string | null
   contextBuildings3D: BootstrapSyncContextBuildingsPlan
   coordinateAction: string
   documentId: string
   dxfOutputDirectory: string
+  eligibleDeleteCount: number
+  eligibleDeleteElementCount: number
+  eligibleDeletions: BootstrapSyncDeletionItem[]
   floorGdbDxfs: BootstrapSyncFloorGdbDxfPlan[]
   legacyFilesForCleanup: string[]
   levels: BootstrapSyncLevelPlanItem[]
@@ -84,7 +98,11 @@ export interface BootstrapSyncInspectResponse {
   northReference?: string | null
   orderedSteps: string[]
   planId: string
+  plannedDeleteCount: number
+  plannedDeleteElementCount: number
+  preservedOmittedItems: BootstrapSyncPreservedItem[]
   projectEpsg: number
+  requiresPlannedDeletionsToApply: boolean
   revision: number
   shellImportAction: string
   siteMapDxf: BootstrapSyncSiteMapDxfPlan
@@ -108,9 +126,21 @@ export interface BootstrapSyncLevelPlanItem {
   ordinal: number
 }
 
+export interface BootstrapSyncPreservedItem {
+  diagnosticId: string
+  elementCount: number
+  kind: string
+  levelName: string
+  reasonCode: string
+  reasonDetail: string
+  schema: string
+  syncKey: string
+}
+
 export interface BootstrapSyncRequest {
   allowCrsChange?: boolean | null
   allowLevelMetadataOverwrite?: boolean | null
+  allowPlannedDeletions?: boolean | null
   allowProjectAdoption?: boolean | null
   allowReanchor?: boolean | null
   contextBuildingsMaxCount?: number | null
@@ -145,14 +175,18 @@ export interface BootstrapSyncRunResponse {
   projectEpsg: number
   savedRvtPath?: string | null
   shellElementsCreated: number
+  shellElementsDeleted: number
   shellElementsUpdated: number
+  shellRevitElementsDeleted: number
   stationId: string
   stationName: string
   stationUuid?: string | null
   steps: BootstrapSyncStepSummary[]
   succeeded: boolean
   verticalElementsCreated: number
+  verticalElementsDeleted: number
   verticalElementsUpdated: number
+  verticalRevitElementsDeleted: number
   warnings: string[]
 }
 

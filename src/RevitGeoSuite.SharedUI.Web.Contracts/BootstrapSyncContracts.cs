@@ -35,6 +35,8 @@ public sealed class BootstrapSyncRequest
 
     public bool? AllowProjectAdoption { get; set; }
 
+    public bool? AllowPlannedDeletions { get; set; }
+
     public bool? AllowCrsChange { get; set; }
 
     public bool? AllowLevelMetadataOverwrite { get; set; }
@@ -156,6 +158,31 @@ public sealed class BootstrapSyncContextBuildingsPlan
     public int SkippedByCap { get; set; }
 }
 
+[TsExport]
+public sealed class BootstrapSyncDeletionItem
+{
+    public string SyncKey { get; set; } = string.Empty;
+    public string Schema { get; set; } = string.Empty;
+    public string Kind { get; set; } = string.Empty;
+    public string DiagnosticId { get; set; } = string.Empty;
+    public string LevelName { get; set; } = string.Empty;
+    /// <summary>Physical Revit elements owned by this binding.</summary>
+    public int ElementCount { get; set; }
+}
+
+[TsExport]
+public sealed class BootstrapSyncPreservedItem
+{
+    public string SyncKey { get; set; } = string.Empty;
+    public string Schema { get; set; } = string.Empty;
+    public string Kind { get; set; } = string.Empty;
+    public string DiagnosticId { get; set; } = string.Empty;
+    public string LevelName { get; set; } = string.Empty;
+    public int ElementCount { get; set; }
+    public string ReasonCode { get; set; } = string.Empty;
+    public string ReasonDetail { get; set; } = string.Empty;
+}
+
 /// <summary>Response of the <c>bootstrapSync.inspect</c> request.</summary>
 [TsExport]
 public sealed class BootstrapSyncInspectResponse : BootstrapPlanSummary
@@ -168,6 +195,15 @@ public sealed class BootstrapSyncInspectResponse : BootstrapPlanSummary
     public long Revision { get; set; }
 
     public string[] LegacyFilesForCleanup { get; set; } = Array.Empty<string>();
+    public bool AllowPlannedDeletions { get; set; }
+    public bool RequiresPlannedDeletionsToApply { get; set; }
+    public string? ApplyBlockedReason { get; set; }
+    public int EligibleDeleteCount { get; set; }
+    public int EligibleDeleteElementCount { get; set; }
+    public int PlannedDeleteCount { get; set; }
+    public int PlannedDeleteElementCount { get; set; }
+    public BootstrapSyncDeletionItem[] EligibleDeletions { get; set; } = Array.Empty<BootstrapSyncDeletionItem>();
+    public BootstrapSyncPreservedItem[] PreservedOmittedItems { get; set; } = Array.Empty<BootstrapSyncPreservedItem>();
 }
 
 [TsExport]
@@ -274,6 +310,10 @@ public sealed class BootstrapSyncRunResponse
     public int ShellElementsCreated { get; set; }
 
     public int ShellElementsUpdated { get; set; }
+    public int ShellElementsDeleted { get; set; }
+    public int VerticalElementsDeleted { get; set; }
+    public int ShellRevitElementsDeleted { get; set; }
+    public int VerticalRevitElementsDeleted { get; set; }
 
     public int VerticalElementsCreated { get; set; }
 

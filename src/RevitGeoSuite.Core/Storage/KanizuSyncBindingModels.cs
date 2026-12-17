@@ -79,6 +79,11 @@ public sealed class KanizuSyncBindingEntry
     [JsonProperty("facetHashes")]
     public Dictionary<string, string> FacetHashes { get; set; } = new(StringComparer.Ordinal);
 
+    [JsonProperty("appliedElementHashes")]
+    public Dictionary<string, string> AppliedElementHashes { get; set; } = new(StringComparer.Ordinal);
+
+    public bool ShouldSerializeAppliedElementHashes() => AppliedElementHashes is { Count: > 0 };
+
     [JsonProperty("buildMode")]
     public string BuildMode { get; set; } = string.Empty;
 
@@ -270,6 +275,20 @@ public sealed class KanizuSyncBindingStorePayload
         Bindings.Add(entry);
     }
 
+    public bool RemoveBinding(string? stationUuid, string? modelId, string syncKey) =>
+        Bindings.RemoveAll(b => string.Equals(NormalizeScopeToken(b.StationUuid), NormalizeScopeToken(stationUuid), StringComparison.OrdinalIgnoreCase)
+            && string.Equals(NormalizeScopeToken(b.ModelId), NormalizeScopeToken(modelId), StringComparison.OrdinalIgnoreCase)
+            && NormalizeScopeToken(b.SyncKey) == NormalizeScopeToken(syncKey)) > 0;
+
+    public KanizuSyncStreamState? FindUniqueStreamState(string? stationUuid, string? modelId, string schema, out bool isAmbiguous)
+    {
+        var matches = Streams.Where(s => string.Equals(NormalizeScopeToken(s.StationUuid), NormalizeScopeToken(stationUuid), StringComparison.OrdinalIgnoreCase)
+            && string.Equals(NormalizeScopeToken(s.ModelId), NormalizeScopeToken(modelId), StringComparison.OrdinalIgnoreCase)
+            && NormalizeScopeToken(s.Schema) == NormalizeScopeToken(schema)).ToList();
+        isAmbiguous = matches.Count > 1;
+        return matches.Count == 1 ? matches[0] : null;
+    }
+
     public void UpsertStreamState(KanizuSyncStreamState stream)
     {
         if (stream is null)
@@ -291,6 +310,12 @@ public sealed class KanizuSyncBindingStorePayload
                 && string.Equals(NormalizeScopeToken(existing.ModelId), normModel, StringComparison.OrdinalIgnoreCase)
                 && string.Equals((existing.Schema ?? string.Empty).Trim(), normSchema, StringComparison.Ordinal))
             {
+                if (existing.LastSeq > stream.LastSeq)
+                {
+                    stream.LastSeq = existing.LastSeq;
+                    stream.LastHandoverId = existing.LastHandoverId;
+                }
+
                 Streams[i] = stream;
                 return;
             }

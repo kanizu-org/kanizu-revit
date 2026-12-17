@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Newtonsoft.Json;
+using RevitGeoSuite.FloorPlanExport.Core.Handover;
 using RevitGeoSuite.Core.Coordinates;
 using RevitGeoSuite.FloorPlanExport.Core.StarterKit;
 
@@ -86,6 +88,8 @@ public sealed class KanizuBootstrapSyncOptions
 
     /// <summary>Explicit authorization to bind an unidentified populated project, adopt a legacy manifest into a populated project, or switch station identity (P0-3).</summary>
     public bool AllowProjectAdoption { get; set; }
+
+    public bool AllowPlannedDeletions { get; set; }
 
     /// <summary>Explicit authorization to change projected EPSG, vertical datum EPSG, or north reference (P0-3).</summary>
     public bool AllowCrsChange { get; set; }
@@ -303,6 +307,10 @@ public sealed class KanizuBootstrapExistingDocumentState
 
     public string? ExistingModelId { get; set; }
 
+    public bool HasEstablishedStreamIdentity(string? stationUuid) =>
+        !string.IsNullOrWhiteSpace(ExistingModelId) && !string.IsNullOrWhiteSpace(ExistingStationUuid)
+        && string.Equals(ExistingStationUuid!.Trim(), stationUuid?.Trim(), StringComparison.OrdinalIgnoreCase);
+
     public AdoptedBootstrapAnchorSnapshot? AdoptedAnchor { get; set; }
 
     public SampledSharedCoordinateTransformSnapshot? PersistedTransform { get; set; }
@@ -505,7 +513,8 @@ public sealed class KanizuBootstrapSyncPlan
         IReadOnlyList<string> warnings,
         string? dxfOutputDirectory = null,
         IReadOnlyList<string>? legacyFilesForCleanup = null,
-        HandoverFrameRevision? handoverFrame = null)
+        HandoverFrameRevision? handoverFrame = null,
+        IReadOnlyList<ProjectedHandoverV2Plan>? v2HandoverPlans = null)
     {
         Manifest = manifest ?? throw new ArgumentNullException(nameof(manifest));
         Paths = paths ?? throw new ArgumentNullException(nameof(paths));
@@ -523,6 +532,7 @@ public sealed class KanizuBootstrapSyncPlan
         DxfOutputDirectory = dxfOutputDirectory ?? string.Empty;
         LegacyFilesForCleanup = legacyFilesForCleanup ?? Array.Empty<string>();
         HandoverFrame = handoverFrame ?? HandoverFrameRevision.For(coordinatePlan, existingAdoptedAnchor: null);
+        V2HandoverPlans = Array.AsReadOnly(v2HandoverPlans?.ToArray() ?? Array.Empty<ProjectedHandoverV2Plan>());
     }
 
     public KanizuBootstrapManifest Manifest { get; }
@@ -557,4 +567,12 @@ public sealed class KanizuBootstrapSyncPlan
 
     /// <summary>Placement frame v2 handover bindings are compared against and stamped with.</summary>
     public HandoverFrameRevision HandoverFrame { get; }
+
+    public IReadOnlyList<ProjectedHandoverV2Plan> V2HandoverPlans { get; }
+    public bool RequiresPlannedDeletionsToApply => V2HandoverPlans.Any(p => p.RequiresPlannedDeletionsToApply);
+
+    public KanizuBootstrapSyncPlan WithV2Plans(IReadOnlyList<ProjectedHandoverV2Plan> plans) => new(
+        Manifest, Paths, Mode, TemplatePlan, CoordinatePlan, Levels, SiteMapDxfPlan, FloorGdbDxfPlans,
+        ContextBuildingsPlan, ShellImportPlan, VerticalImportPlan, OrderedStepIds, Warnings, DxfOutputDirectory,
+        LegacyFilesForCleanup, HandoverFrame, plans);
 }

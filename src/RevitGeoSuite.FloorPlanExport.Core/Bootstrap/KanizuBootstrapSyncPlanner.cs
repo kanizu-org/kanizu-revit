@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using RevitGeoSuite.Core.Coordinates;
+using RevitGeoSuite.Core.Storage;
 using RevitGeoSuite.FloorPlanExport.Core.GisTools;
 using RevitGeoSuite.FloorPlanExport.Core.Standards;
 using RevitGeoSuite.FloorPlanExport.Core.StarterKit;
@@ -837,7 +838,15 @@ public static class KanizuBootstrapSyncPlanner
     public static KanizuBootstrapSyncPlan PreviewSyncIntoOpenDocument(
         LoadedKanizuBootstrap loaded,
         KanizuBootstrapSyncOptions options,
-        KanizuBootstrapExistingDocumentState existingState)
+        KanizuBootstrapExistingDocumentState existingState) =>
+        PreviewSyncIntoOpenDocument(loaded, options, existingState, null, null);
+
+    public static KanizuBootstrapSyncPlan PreviewSyncIntoOpenDocument(
+        LoadedKanizuBootstrap loaded,
+        KanizuBootstrapSyncOptions options,
+        KanizuBootstrapExistingDocumentState existingState,
+        KanizuSyncBindingStorePayload? existingV2Bindings,
+        Func<string, LiveRevitElementDescriptor?>? resolveLiveElementByUniqueId)
     {
         if (loaded is null)
         {
@@ -853,6 +862,15 @@ public static class KanizuBootstrapSyncPlanner
         KanizuBootstrapHandoverPreflightResult preflight = KanizuBootstrapHandoverPreflight.Validate(loaded, options);
         KanizuBootstrapSyncPlan plan = PlanAgainstDocument(loaded, options, existingState, preflight);
         KanizuBootstrapHandoverPreflight.ValidateHandoverModelsAgainstTarget(preflight, existingState.ExistingModelId, createsNewProject: false);
+        if ((preflight.HasShellV2 || preflight.HasVerticalV2) && existingV2Bindings is not null && resolveLiveElementByUniqueId is not null)
+        {
+            var bindings = existingV2Bindings.Clone();
+            plan.HandoverFrame.StampUnrecordedBindings(bindings);
+            return plan.WithV2Plans(KanizuBootstrapHandoverPreflight.PlanV2Handovers(plan, preflight,
+                loaded.Manifest.StationUuid, existingState.ExistingModelId, existingState.ExistingLevels, bindings,
+                resolveLiveElementByUniqueId, options.AllowPlannedDeletions,
+                existingState.HasEstablishedStreamIdentity(loaded.Manifest.StationUuid), allowBlockedDeletionPreview: true));
+        }
         return plan;
     }
 
@@ -905,6 +923,7 @@ public static class KanizuBootstrapSyncPlanner
             IncludeShellImport = options.IncludeShellImport,
             IncludeVerticalImport = options.IncludeVerticalImport,
             AllowProjectAdoption = options.AllowProjectAdoption,
+            AllowPlannedDeletions = !createdFromTemplate && options.AllowPlannedDeletions,
             AllowCrsChange = options.AllowCrsChange,
             AllowLevelMetadataOverwrite = options.AllowLevelMetadataOverwrite,
             AllowReanchor = options.AllowReanchor,

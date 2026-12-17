@@ -5,6 +5,8 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading.Tasks;
 using RevitGeoSuite.FloorPlanExport.Core.Bootstrap;
+using RevitGeoSuite.FloorPlanExport.Core.Handover;
+using RevitGeoSuite.FloorPlanExport.Core.Tests.Handover;
 using Xunit;
 
 namespace RevitGeoSuite.FloorPlanExport.Core.Tests.Bootstrap;
@@ -57,15 +59,58 @@ public sealed class BootstrapReviewFlowTests : IDisposable
     public async Task Unchanged_review_runs_once_with_the_reviewed_inputs()
     {
         BootstrapReviewIssued issued = await Inspect(Options());
-        Assert.Equal(modelA.Token, issued.Reviewed.Binding.DocumentId);
+        Assert.Equal(modelA.Token, issued.Binding.DocumentId);
         Assert.Empty(revit.Executions);
 
-        string result = await Run(issued.Reviewed.PlanId);
+        string result = await Run(issued.PlanId);
 
         Assert.Equal("synced " + modelA.Token, result);
         Assert.Single(revit.Executions);
         Assert.Equal("shibuya-station", revit.Executions[0].StationId);
         Assert.Equal(KanizuBootstrapSyncMode.SyncIntoOpenDocument, revit.Executions[0].Options.Mode);
+    }
+
+    [Fact]
+    public async Task DeletionConsentIsOneUseAndBoundToTheReviewedFingerprint()
+    {
+        var fixture = new ProjectedHandoverV2Tests.OmissionFixture();
+        fixture.Bind("wall", "owned");
+        revit.V2Plans = enabled => fixture.Plans(enabled, true);
+        var first = await Inspect(Options());
+        var enabled = Options();
+        enabled.AllowPlannedDeletions = true;
+        await AssertRefused(BootstrapReviewFailure.StaleReview, PumpAfter(flow.RunAsync(first.PlanId, manifestPath, enabled)));
+        var off = await Inspect(Options());
+        var on = await Inspect(enabled);
+        Assert.NotEqual(off.Reviewed!.V2PlanFingerprint, on.Reviewed!.V2PlanFingerprint);
+        await AssertRefused(BootstrapReviewFailure.PlanExpired, Run(off.PlanId));
+        Assert.Empty(revit.Executions);
+        string fingerprint = ProjectedHandoverV2Planner.ComputePlanFingerprint(on.Plan.V2HandoverPlans);
+        fixture.Live.Clear();
+        enabled.AllowPlannedDeletions = false;
+        await Run(on.PlanId);
+        Assert.Equal(fingerprint, revit.ExecutedFingerprint);
+        Assert.True(Assert.Single(revit.Executions).Options.AllowPlannedDeletions);
+    }
+
+    [Fact]
+    public async Task BlockedPreviewRetiresPreviousIdAndNeverIssuesOne()
+    {
+        var first = await Inspect(Options());
+        var fixture = new ProjectedHandoverV2Tests.OmissionFixture();
+        fixture.DeliverHost("slab");
+        fixture.Bind("void", "dependent");
+        revit.V2Plans = enabled => fixture.Plans(enabled, true);
+        var blocked = await Inspect(Options());
+        Assert.True(blocked.Plan.RequiresPlannedDeletionsToApply);
+        Assert.False(blocked.CanApply);
+        Assert.Null(blocked.Reviewed);
+        Assert.Empty(blocked.PlanId);
+        Assert.Equal(modelA.Token, blocked.Binding.DocumentId);
+        await AssertRefused(BootstrapReviewFailure.PlanExpired, Run(first.PlanId));
+        var refusal = await Assert.ThrowsAsync<BootstrapReviewRefusedException>(() => flow.RunAsync(blocked.PlanId));
+        Assert.Equal(BootstrapReviewFailure.PlanExpired, refusal.Failure);
+        Assert.Empty(revit.Executions);
     }
 
     [Fact]
@@ -76,7 +121,7 @@ public sealed class BootstrapReviewFlowTests : IDisposable
         revit.Activate(modelA);
         revit.Activate(modelA);
 
-        await Run(issued.Reviewed.PlanId);
+        await Run(issued.PlanId);
         Assert.Single(revit.Executions);
     }
 
@@ -97,7 +142,7 @@ public sealed class BootstrapReviewFlowTests : IDisposable
     public async Task Run_queued_for_A_refuses_when_B_is_active_by_the_time_it_runs()
     {
         BootstrapReviewIssued issued = await Inspect(Options());
-        Task<string> run = flow.RunAsync(issued.Reviewed.PlanId);
+        Task<string> run = flow.RunAsync(issued.PlanId);
 
         revit.Activate(modelB);
         revit.Pump();
@@ -114,11 +159,11 @@ public sealed class BootstrapReviewFlowTests : IDisposable
         revit.Activate(modelB);
         revit.Activate(modelA);
 
-        await AssertRefused(BootstrapReviewFailure.DocumentChanged, Run(issued.Reviewed.PlanId));
+        await AssertRefused(BootstrapReviewFailure.DocumentChanged, Run(issued.PlanId));
         Assert.Empty(revit.Executions);
 
         BootstrapReviewIssued again = await Inspect(Options());
-        await Run(again.Reviewed.PlanId);
+        await Run(again.PlanId);
         Assert.Single(revit.Executions);
     }
 
@@ -132,7 +177,7 @@ public sealed class BootstrapReviewFlowTests : IDisposable
         revit.Activate(reopened);
 
         Assert.NotEqual(modelA.Token, reopened.Token);
-        await AssertRefused(BootstrapReviewFailure.DocumentChanged, Run(issued.Reviewed.PlanId));
+        await AssertRefused(BootstrapReviewFailure.DocumentChanged, Run(issued.PlanId));
         Assert.Empty(revit.Executions);
     }
 
@@ -144,7 +189,7 @@ public sealed class BootstrapReviewFlowTests : IDisposable
 
         revit.Activate(modelB);
 
-        await AssertRefused(BootstrapReviewFailure.DocumentChanged, Run(issued.Reviewed.PlanId));
+        await AssertRefused(BootstrapReviewFailure.DocumentChanged, Run(issued.PlanId));
         Assert.Empty(revit.Executions);
     }
 
@@ -167,7 +212,7 @@ public sealed class BootstrapReviewFlowTests : IDisposable
             ledger.NoteModelChanged();
         }
 
-        await AssertRefused(BootstrapReviewFailure.StaleReview, Run(issued.Reviewed.PlanId));
+        await AssertRefused(BootstrapReviewFailure.StaleReview, Run(issued.PlanId));
         Assert.Empty(revit.Executions);
     }
 
@@ -195,8 +240,8 @@ public sealed class BootstrapReviewFlowTests : IDisposable
     {
         BootstrapReviewIssued issued = await Inspect(Options());
 
-        Task<string> first = flow.RunAsync(issued.Reviewed.PlanId);
-        Task<string> second = flow.RunAsync(issued.Reviewed.PlanId);
+        Task<string> first = flow.RunAsync(issued.PlanId);
+        Task<string> second = flow.RunAsync(issued.PlanId);
         revit.Pump();
 
         await first;
@@ -220,7 +265,7 @@ public sealed class BootstrapReviewFlowTests : IDisposable
         File.WriteAllBytes(path, after);
         Assert.Equal(before.Length, new FileInfo(path).Length);
 
-        await AssertRefused(BootstrapReviewFailure.SourceChanged, Run(issued.Reviewed.PlanId));
+        await AssertRefused(BootstrapReviewFailure.SourceChanged, Run(issued.PlanId));
         Assert.Empty(revit.Executions);
     }
 
@@ -232,7 +277,7 @@ public sealed class BootstrapReviewFlowTests : IDisposable
         Directory.CreateDirectory(Path.GetDirectoryName(output)!);
         File.WriteAllText(output, "0\nEOF\n");
 
-        await AssertRefused(BootstrapReviewFailure.SourceChanged, Run(issued.Reviewed.PlanId));
+        await AssertRefused(BootstrapReviewFailure.SourceChanged, Run(issued.PlanId));
         Assert.Empty(revit.Executions);
     }
 
@@ -245,7 +290,7 @@ public sealed class BootstrapReviewFlowTests : IDisposable
 
         File.WriteAllText(Path.Combine(tempDir, "handover", "old.shell-import.json"), "{}");
 
-        await AssertRefused(BootstrapReviewFailure.SourceChanged, Run(issued.Reviewed.PlanId));
+        await AssertRefused(BootstrapReviewFailure.SourceChanged, Run(issued.PlanId));
         Assert.Empty(revit.Executions);
     }
 
@@ -257,7 +302,7 @@ public sealed class BootstrapReviewFlowTests : IDisposable
         KanizuBootstrapSyncOptions edited = Options();
         edited.AllowReanchor = true;
 
-        await AssertRefused(BootstrapReviewFailure.StaleReview, PumpAfter(flow.RunAsync(issued.Reviewed.PlanId, manifestPath, edited)));
+        await AssertRefused(BootstrapReviewFailure.StaleReview, PumpAfter(flow.RunAsync(issued.PlanId, manifestPath, edited)));
         Assert.Empty(revit.Executions);
     }
 
@@ -269,7 +314,7 @@ public sealed class BootstrapReviewFlowTests : IDisposable
         reviewed.AllowProjectAdoption = true;
         reviewed.ContextBuildingsOptions.MaxBuildings = 1;
 
-        await PumpAfter(flow.RunAsync(issued.Reviewed.PlanId, manifestPath, Options()));
+        await PumpAfter(flow.RunAsync(issued.PlanId, manifestPath, Options()));
 
         Assert.Single(revit.Executions);
         Assert.False(revit.Executions[0].Options.AllowProjectAdoption);
@@ -283,7 +328,7 @@ public sealed class BootstrapReviewFlowTests : IDisposable
 
         await AssertRefused(
             BootstrapReviewFailure.SourceChanged,
-            PumpAfter(flow.RunAsync(issued.Reviewed.PlanId, Path.Combine(tempDir, "other.json"), Options())));
+            PumpAfter(flow.RunAsync(issued.PlanId, Path.Combine(tempDir, "other.json"), Options())));
         Assert.Empty(revit.Executions);
     }
 
@@ -292,10 +337,10 @@ public sealed class BootstrapReviewFlowTests : IDisposable
     {
         BootstrapReviewIssued first = await Inspect(Options());
         BootstrapReviewIssued second = await Inspect(Options());
-        Assert.NotEqual(first.Reviewed.PlanId, second.Reviewed.PlanId);
+        Assert.NotEqual(first.PlanId, second.PlanId);
 
-        await AssertRefused(BootstrapReviewFailure.PlanExpired, Run(first.Reviewed.PlanId));
-        await Run(second.Reviewed.PlanId);
+        await AssertRefused(BootstrapReviewFailure.PlanExpired, Run(first.PlanId));
+        await Run(second.PlanId);
         Assert.Single(revit.Executions);
     }
 
@@ -306,7 +351,7 @@ public sealed class BootstrapReviewFlowTests : IDisposable
 
         ledger.ExpirePlans();
 
-        await AssertRefused(BootstrapReviewFailure.PlanExpired, Run(issued.Reviewed.PlanId));
+        await AssertRefused(BootstrapReviewFailure.PlanExpired, Run(issued.PlanId));
         Assert.Empty(revit.Executions);
     }
 
@@ -326,7 +371,7 @@ public sealed class BootstrapReviewFlowTests : IDisposable
         BootstrapReviewIssued issued = await Inspect(Options());
 
         revit.Close(modelA);
-        Task<string> run = flow.RunAsync(issued.Reviewed.PlanId);
+        Task<string> run = flow.RunAsync(issued.PlanId);
         revit.Pump();
 
         await AssertRefused(BootstrapReviewFailure.DocumentChanged, run);
@@ -363,7 +408,7 @@ public sealed class BootstrapReviewFlowTests : IDisposable
             Assert.Equal(Path.Combine(reviewedCwd, "dxf-out"), reviewed);
 
             Environment.CurrentDirectory = laterCwd;
-            await Run(issued.Reviewed.PlanId);
+            await Run(issued.PlanId);
 
             Execution execution = Assert.Single(revit.Executions);
             Assert.Equal(reviewed, execution.Options.DxfOutputDirectory);
@@ -389,7 +434,7 @@ public sealed class BootstrapReviewFlowTests : IDisposable
             BootstrapReviewIssued issued = await Inspect(options);
 
             Environment.CurrentDirectory = laterCwd;
-            await AssertRefused(BootstrapReviewFailure.StaleReview, PumpAfter(flow.RunAsync(issued.Reviewed.PlanId, manifestPath, options)));
+            await AssertRefused(BootstrapReviewFailure.StaleReview, PumpAfter(flow.RunAsync(issued.PlanId, manifestPath, options)));
             Assert.Empty(revit.Executions);
         }
         finally
@@ -412,7 +457,7 @@ public sealed class BootstrapReviewFlowTests : IDisposable
 
             KanizuBootstrapSyncOptions echoed = Options();
             echoed.DxfOutputDirectory = issued.Plan.DxfOutputDirectory;
-            await PumpAfter(flow.RunAsync(issued.Reviewed.PlanId, manifestPath, echoed));
+            await PumpAfter(flow.RunAsync(issued.PlanId, manifestPath, echoed));
             Assert.Single(revit.Executions);
         }
         finally
@@ -432,7 +477,7 @@ public sealed class BootstrapReviewFlowTests : IDisposable
         revit.Pump();
 
         await AssertRefused(BootstrapReviewFailure.PlanExpired, older);
-        await Run(issued.Reviewed.PlanId);
+        await Run(issued.PlanId);
         Assert.Single(revit.Executions);
     }
 
@@ -455,7 +500,7 @@ public sealed class BootstrapReviewFlowTests : IDisposable
 
         await AssertRefused(BootstrapReviewFailure.StaleReview, PumpAfter(flow.InspectAsync(manifestPath, Options(), stale)));
 
-        await AssertRefused(BootstrapReviewFailure.PlanExpired, Run(issued.Reviewed.PlanId));
+        await AssertRefused(BootstrapReviewFailure.PlanExpired, Run(issued.PlanId));
         Assert.Empty(revit.Executions);
     }
 
@@ -463,7 +508,7 @@ public sealed class BootstrapReviewFlowTests : IDisposable
     public async Task A_run_still_queued_when_a_newer_inspection_arrives_is_refused()
     {
         BootstrapReviewIssued issued = await Inspect(Options());
-        Task<string> queuedRun = flow.RunAsync(issued.Reviewed.PlanId);
+        Task<string> queuedRun = flow.RunAsync(issued.PlanId);
         Task<BootstrapReviewIssued> newer = flow.InspectAsync(manifestPath, Options(), Snapshot());
 
         revit.Pump();
@@ -488,7 +533,7 @@ public sealed class BootstrapReviewFlowTests : IDisposable
             stationRead = KanizuBootstrapManifestLoader.Load(manifestPath).Manifest.StationId;
         };
 
-        await Run(issued.Reviewed.PlanId);
+        await Run(issued.PlanId);
 
         Assert.Equal("shibuya-station", stationRead);
         Assert.True(replaced || RuntimeInformation.IsOSPlatform(OSPlatform.Windows));
@@ -510,7 +555,7 @@ public sealed class BootstrapReviewFlowTests : IDisposable
             staged = KanizuBootstrapDxfPlanner.PlanFromGeoJsonFile(siteMap, BootstrapDxfKind.SiteMap);
         };
 
-        await Run(issued.Reviewed.PlanId);
+        await Run(issued.PlanId);
 
         Assert.NotNull(staged);
         Assert.True(staged!.IsEmpty);
@@ -535,7 +580,7 @@ public sealed class BootstrapReviewFlowTests : IDisposable
                 _ => null));
         };
 
-        await Run(issued.Reviewed.PlanId);
+        await Run(issued.PlanId);
 
         Assert.Null(scanFailure);
     }
@@ -562,7 +607,7 @@ public sealed class BootstrapReviewFlowTests : IDisposable
             stage.StageWriteText(output, "0\nPLANNED\n");
         };
 
-        await AssertRefused(BootstrapReviewFailure.SourceChanged, Run(issued.Reviewed.PlanId));
+        await AssertRefused(BootstrapReviewFailure.SourceChanged, Run(issued.PlanId));
         Assert.Equal("0\nSOMEONE ELSE\n", File.ReadAllText(output));
         Assert.Empty(revit.Executions);
     }
@@ -579,7 +624,7 @@ public sealed class BootstrapReviewFlowTests : IDisposable
             stage.CommitAfter(null);
         };
 
-        await Run(issued.Reviewed.PlanId);
+        await Run(issued.PlanId);
 
         Assert.Equal("0\nPLANNED\n", File.ReadAllText(output));
         Assert.Single(revit.Executions);
@@ -694,6 +739,8 @@ public sealed class BootstrapReviewFlowTests : IDisposable
         public int Plans { get; private set; }
 
         public Action? AfterPlan { get; set; }
+        public Func<bool, IReadOnlyList<ProjectedHandoverV2Plan>>? V2Plans { get; set; }
+        public string? ExecutedFingerprint { get; private set; }
 
         /// <summary>Runs inside <see cref="Execute"/>, where the real coordinator reads inputs and stages outputs.</summary>
         public Action<LoadedKanizuBootstrap>? DuringExecute { get; set; }
@@ -757,11 +804,12 @@ public sealed class BootstrapReviewFlowTests : IDisposable
             Plans++;
             KanizuBootstrapSyncPlan plan = KanizuBootstrapSyncPlanner.PreviewSyncIntoOpenDocument(loaded, options, new KanizuBootstrapExistingDocumentState());
             AfterPlan?.Invoke();
-            return plan;
+            return V2Plans is null ? plan : plan.WithV2Plans(V2Plans(options.AllowPlannedDeletions));
         }
 
-        public string Execute(StandInDocument document, LoadedKanizuBootstrap loaded, KanizuBootstrapSyncOptions options)
+        public string Execute(StandInDocument document, LoadedKanizuBootstrap loaded, KanizuBootstrapSyncOptions options, string? expectedReviewedV2PlanFingerprint)
         {
+            ExecutedFingerprint = expectedReviewedV2PlanFingerprint;
             DuringExecute?.Invoke(loaded);
             Executions.Add(new Execution(document.Token, loaded.Manifest.StationId, options));
             return "synced " + document.Token;

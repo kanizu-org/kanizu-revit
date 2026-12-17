@@ -52,6 +52,18 @@ describe('bootstrap sync review client', () => {
     expect(await applying).toEqual({ kind: 'ok', value: { succeeded: true } })
   })
 
+  it('displays a blocked cascade preview but never sends it to run', async () => {
+    const { pending, inspect } = await review()
+    inspect.resolve({ ...plan('doc-a', 7, ''), requiresPlannedDeletionsToApply: true })
+    const preview = await pending
+    expect(preview).toMatchObject({ kind: 'ok', value: { planId: '' } })
+    if (preview.kind !== 'ok') return
+    expect(m.sync.isPreviewCurrent(preview.value)).toBe(true)
+    expect(m.sync.isReviewCurrent(preview.value)).toBe(false)
+    expect(await m.sync.applyBootstrapSync(preview.value, original)).toMatchObject({ kind: 'refused', code: 'BOOTSTRAP_PLAN_EXPIRED' })
+    expect(bridge.sent('bootstrapSync.run')).toBe(0)
+  })
+
   it('inspects nothing when the choices were made for a project state that has passed', async () => {
     const pending = m.sync.reviewBootstrapSync({ ...original, allowReanchor: true }, { documentId: 'doc-a', revision: 7 })
     bridge.take('project.getSnapshot').resolve(snapshot('doc-a', 8))

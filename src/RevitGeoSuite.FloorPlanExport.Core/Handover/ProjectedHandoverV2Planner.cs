@@ -119,7 +119,11 @@ public sealed class ProjectedHandoverV2Plan
         IReadOnlyList<string> suppressedKeysNotDeleted,
         IReadOnlyList<string> omittedBoundKeysPreserved,
         IReadOnlyList<string> warnings,
-        string? frameRevision = null)
+        string? frameRevision = null,
+        bool allowPlannedDeletions = false,
+        IReadOnlyList<PlannedProjectedV2Deletion>? eligibleDeletions = null,
+        IReadOnlyList<PreservedOmittedV2Element>? preservedOmittedElements = null,
+        IReadOnlyList<BlockedUpdateCascadeDependency>? blockedByDisabledPlannedDeletions = null)
     {
         Document = document ?? throw new ArgumentNullException(nameof(document));
         StationUuid = stationUuid ?? string.Empty;
@@ -130,6 +134,11 @@ public sealed class ProjectedHandoverV2Plan
         OmittedBoundKeysPreserved = omittedBoundKeysPreserved ?? Array.Empty<string>();
         Warnings = warnings ?? Array.Empty<string>();
         FrameRevision = frameRevision;
+        AllowPlannedDeletions = allowPlannedDeletions;
+        EligibleDeletions = Array.AsReadOnly(eligibleDeletions?.ToArray() ?? Array.Empty<PlannedProjectedV2Deletion>());
+        PlannedDeletions = allowPlannedDeletions ? EligibleDeletions : Array.Empty<PlannedProjectedV2Deletion>();
+        PreservedOmittedElements = Array.AsReadOnly(preservedOmittedElements?.ToArray() ?? Array.Empty<PreservedOmittedV2Element>());
+        BlockedByDisabledPlannedDeletions = Array.AsReadOnly(blockedByDisabledPlannedDeletions?.ToArray() ?? Array.Empty<BlockedUpdateCascadeDependency>());
     }
 
     public ProjectedHandoverV2Document Document { get; }
@@ -142,10 +151,10 @@ public sealed class ProjectedHandoverV2Plan
 
     public IReadOnlyList<PlannedProjectedV2Element> Elements { get; }
 
-    /// <summary>Suppressed keys present in <c>document.suppressed</c>; Wave 1 NEVER deletes elements for suppression.</summary>
+    /// <summary>Suppressed keys are never deletion candidates.</summary>
     public IReadOnlyList<string> SuppressedKeysNotDeleted { get; }
 
-    /// <summary>Previously bound keys absent from <c>document.elements</c>; Wave 1 NEVER deletes elements for omitted keys or incomplete scopes.</summary>
+    /// <summary>Previously bound keys absent from the delivery and not scheduled for deletion.</summary>
     public IReadOnlyList<string> OmittedBoundKeysPreserved { get; }
 
     public IReadOnlyList<string> Warnings { get; }
@@ -161,18 +170,25 @@ public sealed class ProjectedHandoverV2Plan
 
     public int AdoptLevelCount => Elements.Count(e => e.Action == ProjectedV2ElementAction.AdoptLevel);
 
-    /// <summary>Always 0 in Wave 1: suppression and incomplete scopes never authorize deletion.</summary>
-    public int DeleteCount => 0;
+    public bool AllowPlannedDeletions { get; }
+    public IReadOnlyList<PlannedProjectedV2Deletion> EligibleDeletions { get; }
+    public IReadOnlyList<PlannedProjectedV2Deletion> PlannedDeletions { get; }
+    public IReadOnlyList<PreservedOmittedV2Element> PreservedOmittedElements { get; }
+    public IReadOnlyList<BlockedUpdateCascadeDependency> BlockedByDisabledPlannedDeletions { get; }
+    public bool RequiresPlannedDeletionsToApply => BlockedByDisabledPlannedDeletions.Count > 0;
+    public int EligibleDeleteCount => EligibleDeletions.Count;
+    public int EligibleDeleteElementCount => EligibleDeletions.Sum(d => d.PhysicalElementCount);
+    public int DeleteCount => PlannedDeletions.Count;
+    public int DeleteElementCount => PlannedDeletions.Sum(d => d.PhysicalElementCount);
 }
 
 /// <summary>
 /// Pure-C# planner for projected Handover v2 documents (all 12 kinds).
 /// Performs level resolution (<c>sync.adopts</c> -> persisted binding -> GIS <c>level_id</c> ->
 /// handover label -> exact name -> elevation), facet-hash diffing against <see cref="KanizuSyncBindingStorePayload"/>,
-/// Kanizu ownership verification on bound elements, hosted-opening cascade updates, and Wave 1
-/// non-deletion guarantees for suppression and incomplete scopes.
+/// Kanizu ownership verification, hosted-opening cascade updates, and gated deletion of omissions.
 /// </summary>
-public static class ProjectedHandoverV2Planner
+public static partial class ProjectedHandoverV2Planner
 {
     public const string ShellOwnerApplicationId = "Kanizu.HandoverV2.Shell";
     public const string VerticalOwnerApplicationId = "Kanizu.HandoverV2.Vertical";
@@ -195,7 +211,10 @@ public static class ProjectedHandoverV2Planner
         KanizuSyncBindingStorePayload? existingBindings,
         Func<string, LiveRevitElementDescriptor?> resolveLiveElementByUniqueId,
         bool updateExistingOnChange = true,
-        HandoverFrameRevision? frame = null)
+        HandoverFrameRevision? frame = null,
+        bool allowPlannedDeletions = false,
+        bool hasEstablishedStreamIdentity = true,
+        bool allowBlockedDeletionPreview = false)
     {
         if (document is null)
         {
@@ -210,7 +229,7 @@ public static class ProjectedHandoverV2Planner
             targetLevels,
             existingBindings,
             resolveLiveElementByUniqueId,
-            frame)[0];
+            frame, allowPlannedDeletions, hasEstablishedStreamIdentity, allowBlockedDeletionPreview)[0];
     }
 
     /// <summary>
@@ -219,7 +238,7 @@ public static class ProjectedHandoverV2Planner
     /// other document (for example a void opening cut in that slab).
     /// <list type="bullet">
     ///   <item>A cascaded dependent bound to a delivered key that would otherwise be skipped is replaced with its host.</item>
-    ///   <item>A cascaded dependent bound to a key this sync does not deliver (incomplete scope, suppression) fails preflight.</item>
+    ///   <item>Replacing a host of an omitted dependent requires an eligible, explicitly authorized deletion.</item>
     ///   <item>A cascaded dependent that no binding owns fails preflight.</item>
     /// </list>
     /// With a <paramref name="frame"/>, an element whose binding was placed under another frame is rebuilt.
@@ -232,7 +251,10 @@ public static class ProjectedHandoverV2Planner
         IReadOnlyList<ProjectedV2TargetLevel> targetLevels,
         KanizuSyncBindingStorePayload? existingBindings,
         Func<string, LiveRevitElementDescriptor?> resolveLiveElementByUniqueId,
-        HandoverFrameRevision? frame = null)
+        HandoverFrameRevision? frame = null,
+        bool allowPlannedDeletions = false,
+        bool hasEstablishedStreamIdentity = true,
+        bool allowBlockedDeletionPreview = false)
     {
         if (documents is null || documents.Count == 0)
         {
@@ -245,6 +267,9 @@ public static class ProjectedHandoverV2Planner
         }
 
         KanizuSyncBindingStorePayload bindings = existingBindings ?? new KanizuSyncBindingStorePayload();
+        Dictionary<string, LiveRevitElementDescriptor?> snapshot = new(StringComparer.Ordinal);
+        LiveRevitElementDescriptor? Resolve(string uid) => snapshot.TryGetValue(uid, out var live)
+            ? live : snapshot[uid] = resolveLiveElementByUniqueId(uid);
         List<ProjectedHandoverV2Plan> plans = new(documents.Count);
         foreach ((ProjectedHandoverV2Document document, bool updateExistingOnChange) in documents)
         {
@@ -255,12 +280,12 @@ public static class ProjectedHandoverV2Planner
                 transform,
                 targetLevels,
                 bindings,
-                resolveLiveElementByUniqueId,
+                Resolve,
                 updateExistingOnChange,
                 frame));
         }
 
-        return ApplyDeletionCascade(plans, bindings, resolveLiveElementByUniqueId);
+        return ApplyDeletionCascade(plans, bindings, Resolve, allowPlannedDeletions, hasEstablishedStreamIdentity, allowBlockedDeletionPreview);
     }
 
     private static ProjectedHandoverV2Plan PlanSingle(
@@ -313,7 +338,6 @@ public static class ProjectedHandoverV2Planner
         // First pass: plan every element individually.
         List<PlannedProjectedV2Element> planned = new(document.Elements.Count);
         Dictionary<string, ProjectedV2ElementAction> wallActionsByKey = new(StringComparer.Ordinal);
-        HashSet<string> incomingKeys = new(StringComparer.Ordinal);
 
         // Order shell elements: level -> slab -> wall -> opening -> gate -> locker -> track -> tactile
         // Order vertical elements: assembly -> escalator -> shaft -> void
@@ -323,7 +347,6 @@ public static class ProjectedHandoverV2Planner
 
         foreach (ProjectedHandoverElement element in orderedElements)
         {
-            incomingKeys.Add(element.SyncKey);
             KanizuSyncBindingEntry? existing = bindings.FindBinding(normStation, normModel, element.SyncKey);
 
             if (element is ProjectedLevelElement levelEl)
@@ -420,29 +443,8 @@ public static class ProjectedHandoverV2Planner
                 upperLevel?.ProjectElevationFeet));
         }
 
-        // Wave 1 non-deletion guarantee: record suppressed and omitted bound keys without authorizing ANY deletion.
-        List<string> suppressedNotDeleted = new(document.Suppressed);
-        if (suppressedNotDeleted.Count > 0)
-        {
-            warnings.Add(
-                $"Handover '{document.Schema}' lists {suppressedNotDeleted.Count} suppressed key(s); Wave 1 preserves existing elements and performs zero deletions.");
-        }
-
-        List<string> omittedPreserved = new();
-        IReadOnlyList<KanizuSyncBindingEntry> priorScopeBindings = bindings.GetBindingsForScope(normStation, normModel, document.Schema);
-        foreach (KanizuSyncBindingEntry prior in priorScopeBindings)
-        {
-            if (!incomingKeys.Contains(prior.SyncKey))
-            {
-                omittedPreserved.Add(prior.SyncKey);
-            }
-        }
-
-        if (omittedPreserved.Count > 0)
-        {
-            warnings.Add(
-                $"Handover '{document.Schema}' (scope.complete={document.Scope.Complete.ToString().ToLowerInvariant()}) omitted {omittedPreserved.Count} previously bound key(s); Wave 1 preserves existing elements and performs zero deletions.");
-        }
+        if (document.Suppressed.Count > 0)
+            warnings.Add($"Handover '{document.Schema}' preserves {document.Suppressed.Count} suppressed key(s).");
 
         return new ProjectedHandoverV2Plan(
             document,
@@ -450,8 +452,8 @@ public static class ProjectedHandoverV2Planner
             normModel,
             transform,
             Array.AsReadOnly(planned.ToArray()),
-            Array.AsReadOnly(suppressedNotDeleted.ToArray()),
-            Array.AsReadOnly(omittedPreserved.ToArray()),
+            document.Suppressed,
+            Array.Empty<string>(),
             Array.AsReadOnly(warnings.ToArray()),
             frame?.Current);
     }
@@ -544,25 +546,7 @@ public static class ProjectedHandoverV2Planner
         IReadOnlyList<ProjectedHandoverV2Plan> preflightPlans,
         IReadOnlyList<ProjectedHandoverV2Plan> runtimePlans)
     {
-        static Dictionary<string, string> Fingerprint(IReadOnlyList<ProjectedHandoverV2Plan> plans) =>
-            plans.SelectMany(p => p.Elements).ToDictionary(
-                e => e.SyncKey,
-                e => e.Action + "|" + string.Join(",", e.PreviousUniqueIdsToDelete.OrderBy(u => u, StringComparer.Ordinal)),
-                StringComparer.Ordinal);
-
-        Dictionary<string, string> expected = Fingerprint(preflightPlans);
-        Dictionary<string, string> actual = Fingerprint(runtimePlans);
-        foreach (string key in expected.Keys.Union(actual.Keys, StringComparer.Ordinal).OrderBy(k => k, StringComparer.Ordinal))
-        {
-            expected.TryGetValue(key, out string? e);
-            actual.TryGetValue(key, out string? a);
-            if (!string.Equals(e, a, StringComparison.Ordinal))
-            {
-                throw new KanizuBootstrapPreflightException(
-                    "BS-HO-PLAN-DRIFT",
-                    $"Handover plan for '{key}' changed after preflight (preflight: '{e ?? "(absent)"}', live: '{a ?? "(absent)"}'). The document changed during sync; nothing was applied.");
-            }
-        }
+        EnsureMatchesReviewedFingerprint(ComputePlanFingerprint(preflightPlans), runtimePlans);
     }
 
     /// <summary>
@@ -573,7 +557,8 @@ public static class ProjectedHandoverV2Planner
     private static IReadOnlyList<ProjectedHandoverV2Plan> ApplyDeletionCascade(
         List<ProjectedHandoverV2Plan> plans,
         KanizuSyncBindingStorePayload bindings,
-        Func<string, LiveRevitElementDescriptor?> resolveLiveElementByUniqueId)
+        Func<string, LiveRevitElementDescriptor?> resolveLiveElementByUniqueId,
+        bool allowPlannedDeletions, bool hasEstablishedStreamIdentity, bool allowBlockedDeletionPreview)
     {
         string normStation = plans[0].StationUuid;
         string normModel = plans[0].ModelId;
@@ -583,6 +568,7 @@ public static class ProjectedHandoverV2Planner
         Dictionary<string, KanizuSyncBindingEntry> outsideClaims = new(StringComparer.Ordinal);
         Dictionary<string, HashSet<string>> ownerKeysByUid = new(StringComparer.Ordinal);
         Dictionary<string, KanizuSyncBindingEntry> bindingByKey = new(StringComparer.Ordinal);
+        HashSet<string> ambiguousKeys = new(StringComparer.Ordinal);
         foreach (KanizuSyncBindingEntry binding in bindings.Bindings)
         {
             if (!string.Equals(KanizuSyncBindingStorePayload.NormalizeScopeToken(binding.StationUuid), normStation, StringComparison.OrdinalIgnoreCase)
@@ -597,6 +583,8 @@ public static class ProjectedHandoverV2Planner
             }
 
             string key = (binding.SyncKey ?? string.Empty).Trim();
+            // RemoveBinding is scoped by station, model and key, even across schema records.
+            if (bindingByKey.ContainsKey(key)) ambiguousKeys.Add(key);
             bindingByKey[key] = binding;
             foreach (string uid in binding.GetAllBoundUniqueIds())
             {
@@ -619,6 +607,15 @@ public static class ProjectedHandoverV2Planner
             }
         }
 
+        List<PlannedProjectedV2Deletion> eligible = new();
+        List<PreservedOmittedV2Element> kept = new();
+        foreach (var plan in plans)
+            EvaluateOmissions(plan, bindings, hasEstablishedStreamIdentity, resolveLiveElementByUniqueId,
+                outsideClaims, ownerKeysByUid, ambiguousKeys, eligible, kept);
+        PruneDependentHosts(eligible, kept, resolveLiveElementByUniqueId, ownerKeysByUid, incoming.ContainsKey);
+        var eligibleByUid = eligible.SelectMany(e => e.RevitUniqueIdsToDelete.Select(uid => (uid, e)))
+            .ToDictionary(pair => pair.uid, pair => pair.e, StringComparer.Ordinal);
+        var blocked = plans.Select(_ => new List<BlockedUpdateCascadeDependency>()).ToArray();
         bool changed = true;
         while (changed)
         {
@@ -626,6 +623,8 @@ public static class ProjectedHandoverV2Planner
             HashSet<string> deleting = new(
                 elements.SelectMany(list => list).SelectMany(e => e.PreviousUniqueIdsToDelete),
                 StringComparer.Ordinal);
+            if (allowPlannedDeletions) deleting.UnionWith(eligibleByUid.Keys);
+            foreach (var list in blocked) list.Clear();
             foreach (PlannedProjectedV2Element host in elements.SelectMany(list => list).ToList())
             {
                 foreach (string hostUid in host.PreviousUniqueIdsToDelete)
@@ -660,6 +659,13 @@ public static class ProjectedHandoverV2Planner
                         string ownerKey = dependentOwners.Single();
                         if (!incoming.TryGetValue(ownerKey, out (int Plan, int Index) slot))
                         {
+                            if (!allowPlannedDeletions && allowBlockedDeletionPreview && eligibleByUid.TryGetValue(dependentUid, out var omission))
+                            {
+                                blocked[incoming[host.SyncKey].Plan].Add(new BlockedUpdateCascadeDependency(
+                                    host.SyncKey, host.Kind, ownerKey, omission.Kind, dependentUid));
+                                continue;
+                            }
+
                             throw new KanizuBootstrapPreflightException(
                                 "BS-SYNC-CASCADE-SCOPE",
                                 $"Replacing {host.Kind} '{host.SyncKey}' would make Revit delete element '{dependentUid}' of '{ownerKey}', which this handover does not deliver (omitted, suppressed, or out of scope). Deliver '{ownerKey}' in the same sync or keep its host unchanged.");
@@ -674,6 +680,7 @@ public static class ProjectedHandoverV2Planner
                         }
 
                         elements[slot.Plan][slot.Index] = RebuildForHostReplacement(dependent, bindingByKey[ownerKey], resolveLiveElementByUniqueId);
+                        deleting.UnionWith(elements[slot.Plan][slot.Index].PreviousUniqueIdsToDelete);
                         changed = true;
                     }
                 }
@@ -716,9 +723,15 @@ public static class ProjectedHandoverV2Planner
                 plan.Transform,
                 Array.AsReadOnly(elements[p].ToArray()),
                 plan.SuppressedKeysNotDeleted,
-                plan.OmittedBoundKeysPreserved,
+                kept.Where(e => e.Schema == plan.Document.Schema).Select(e => e.SyncKey)
+                    .Concat(eligible.Where(e => !allowPlannedDeletions && e.Schema == plan.Document.Schema).Select(e => e.SyncKey))
+                    .OrderBy(k => k, StringComparer.Ordinal).ToArray(),
                 plan.Warnings,
-                plan.FrameRevision))
+                plan.FrameRevision,
+                allowPlannedDeletions,
+                eligible.Where(e => e.Schema == plan.Document.Schema).ToArray(),
+                kept.Where(e => e.Schema == plan.Document.Schema).OrderBy(e => e.SyncKey, StringComparer.Ordinal).ToArray(),
+                blocked[p]))
             .ToList();
     }
 
