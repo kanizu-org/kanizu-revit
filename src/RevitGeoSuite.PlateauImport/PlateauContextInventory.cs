@@ -49,6 +49,8 @@ public sealed class PlateauContextInventoryElementFacts
     internal bool Pinned { get; set; }
     internal bool InGroup { get; set; }
     internal long? CadTypeId { get; set; }
+    internal long? RvtTypeId { get; set; }
+    internal bool ManagedLinkHostIneligible { get; set; }
     internal bool SharedLink { get; set; }
     internal string? LinkStatus { get; set; }
 }
@@ -90,14 +92,21 @@ public sealed class PlateauContextInventoryEntry
     internal PlateauContextIdentity Identity { get; set; }
     public string Representation { get; internal set; } = "unknown";
     public string? LinkStatus { get; internal set; }
-    public string? Lod => null;
+    public string? Lod { get; internal set; }
+    internal bool ManagedLinkHostIneligible { get; set; }
     public string[] ProtectionReasons { get; internal set; } = Array.Empty<string>();
     public bool IsProtected => ProtectionReasons.Length != 0;
-    public string[] SupportedActions => Status != "original" || IsProtected || Representation == "unknown"
-        ? new[] { "select" }
-        : Representation == "linked-dxf" && LinkStatus is "loaded" or "unloaded"
-            ? new[] { "select", "reload", "refresh", "remove" }
-            : LinkStatus == "not-found" ? new[] { "select", "remove" } : new[] { "select", "refresh", "remove" };
+    public string[] SupportedActions => (Representation, LinkStatus) switch
+    {
+        _ when Status != "original" || IsProtected => new[] { "select" },
+        ("linked-rvt", _) when ManagedLinkHostIneligible => new[] { "select" },
+        ("linked-rvt", "loaded") => new[] { "select", "reload", "unload", "remove" },
+        ("linked-rvt", "unloaded") => new[] { "select", "reload", "remove" },
+        ("linked-rvt" or "linked-dxf", "not-found") => new[] { "select", "remove" },
+        ("linked-dxf", "loaded" or "unloaded") => new[] { "select", "reload", "refresh", "remove" },
+        ("linked-dxf" or "embedded" or "ground", _) => new[] { "select", "refresh", "remove" },
+        _ => new[] { "select" },
+    };
 }
 
 /// <summary>Complete read-only PLATEAU context inventory for one verified project revision.</summary>
@@ -224,9 +233,9 @@ public static class PlateauContextInventoryReader
 
         string trimmedDocId = documentId.Trim();
         HashSet<long> seenElementIds = new();
-        Dictionary<PlateauContextIdentity, List<PlateauContextInventoryElementFacts>> originals = new();
-        Dictionary<PlateauContextIdentity, List<PlateauContextInventoryElementFacts>> copies = new();
-        Dictionary<DisplayIdentity, List<PlateauContextInventoryElementFacts>> unreadable = new();
+        Dictionary<PlateauContextIdentity, List<Member>> originals = new();
+        Dictionary<PlateauContextIdentity, List<Member>> copies = new();
+        Dictionary<DisplayIdentity, List<Member>> unreadable = new();
         int legacyCount = 0;
         int processedCount = 0;
 
@@ -269,10 +278,10 @@ public static class PlateauContextInventoryReader
             switch (claim.Kind)
             {
                 case PlateauContextClaimKind.Original:
-                    Add(originals, claim.Key!.Identity, facts);
+                    Add(originals, claim.Key!.Identity, facts, claim.Key.Lod);
                     break;
                 case PlateauContextClaimKind.Copy:
-                    Add(copies, claim.Key!.Identity, facts);
+                    Add(copies, claim.Key!.Identity, facts, claim.Key.Lod);
                     break;
                 case PlateauContextClaimKind.Unreadable:
                     Add(unreadable, ReadUnreadableDisplayIdentity(facts.StampKey), facts);
@@ -282,7 +291,7 @@ public static class PlateauContextInventoryReader
 
         List<PlateauContextInventoryEntry> entries = new();
 
-        foreach (KeyValuePair<PlateauContextIdentity, List<PlateauContextInventoryElementFacts>> group in originals)
+        foreach (var group in originals)
         {
             string status = group.Value.Count > 1 ? StatusAmbiguous : StatusOriginal;
             AddEntry(
@@ -300,7 +309,7 @@ public static class PlateauContextInventoryReader
                 maxEntries);
         }
 
-        foreach (KeyValuePair<PlateauContextIdentity, List<PlateauContextInventoryElementFacts>> group in copies)
+        foreach (var group in copies)
         {
             AddEntry(
                 entries,
@@ -317,7 +326,7 @@ public static class PlateauContextInventoryReader
                 maxEntries);
         }
 
-        foreach (KeyValuePair<DisplayIdentity, List<PlateauContextInventoryElementFacts>> group in unreadable)
+        foreach (var group in unreadable)
         {
             AddEntry(
                 entries,
@@ -338,19 +347,17 @@ public static class PlateauContextInventoryReader
         return new PlateauContextInventoryResult(entries, legacyCount);
     }
 
-    private static void Add<TKey>(
-        Dictionary<TKey, List<PlateauContextInventoryElementFacts>> groups,
-        TKey key,
-        PlateauContextInventoryElementFacts facts)
-        where TKey : notnull
+    private readonly struct Member(PlateauContextInventoryElementFacts facts, string? lod)
     {
-        if (!groups.TryGetValue(key, out List<PlateauContextInventoryElementFacts>? list))
-        {
-            list = new List<PlateauContextInventoryElementFacts>();
-            groups[key] = list;
-        }
+        public PlateauContextInventoryElementFacts Facts { get; } = facts;
+        public string? Lod { get; } = lod;
+    }
 
-        list.Add(facts);
+    private static void Add<TKey>(Dictionary<TKey, List<Member>> groups, TKey key,
+        PlateauContextInventoryElementFacts facts, string? lod = null) where TKey : notnull
+    {
+        if (!groups.TryGetValue(key, out var list)) groups[key] = list = new List<Member>();
+        list.Add(new Member(facts, lod));
     }
 
     private static void AddEntry(
@@ -364,7 +371,7 @@ public static class PlateauContextInventoryReader
         string displayLayer,
         string displayPartition,
         string status,
-        List<PlateauContextInventoryElementFacts> members,
+        List<Member> members,
         int maxEntries)
     {
         if (entries.Count >= maxEntries)
@@ -372,7 +379,10 @@ public static class PlateauContextInventoryReader
             throw new PlateauContextInventoryBoundExceededException("PLATEAU context inventory exceeded the maximum entry limit.");
         }
 
-        List<PlateauContextInventoryElementFacts> sorted = members
+        string? firstLod = members[0].Lod;
+        string? lod = status != StatusUnreadable && firstLod is not null && members.All(m => m.Lod == firstLod)
+            ? firstLod : null;
+        List<PlateauContextInventoryElementFacts> sorted = members.Select(m => m.Facts)
             .OrderBy(m => m.UniqueId, StringComparer.Ordinal)
             .ThenBy(m => m.ElementId)
             .ToList();
@@ -386,15 +396,17 @@ public static class PlateauContextInventoryReader
         var reasons = new List<string>();
         if (sorted.Any(m => m.Pinned)) reasons.Add("pinned");
         if (sorted.Any(m => m.InGroup)) reasons.Add("in-group");
-        if (kind == "linked-dxf")
+        if (kind is "linked-dxf" or "linked-rvt")
         {
             if (sorted.Any(m => m.SharedLink)) reasons.Add("shared-link");
-            linkStatus = sorted.All(m => m.LinkStatus == sorted[0].LinkStatus)
-                && sorted[0].LinkStatus is "loaded" or "unloaded" or "not-found" ? sorted[0].LinkStatus : "unknown";
+            string? first = sorted[0].LinkStatus;
+            bool known = first is "loaded" or "unloaded" or "not-found" || (kind == "linked-rvt" && first == "locally-unloaded");
+            linkStatus = known && sorted.All(m => m.LinkStatus == first) ? first : "unknown";
         }
         entries.Add(new PlateauContextInventoryEntry(entryId, displayContextId, displayLayer, displayPartition, status, elementIds)
         {
-            Identity = identity, Representation = kind, LinkStatus = linkStatus, ProtectionReasons = reasons.ToArray(),
+            Identity = identity, Representation = kind, LinkStatus = linkStatus, Lod = lod, ProtectionReasons = reasons.ToArray(),
+            ManagedLinkHostIneligible = kind == "linked-rvt" && sorted.Any(m => m.ManagedLinkHostIneligible),
         });
     }
 
@@ -648,6 +660,9 @@ public static class RevitPlateauContextInventoryAdapter
         List<PlateauContextInventoryElementFacts> facts = new();
         HashSet<long> currentContextIds = new();
         int scannedCount = 0;
+        bool managedLinksEligible;
+        try { PlateauLinkedDxfImporter.ResolveDirectory(document); managedLinksEligible = true; }
+        catch (PlateauLinkedDxfRefusedException) { managedLinksEligible = false; }
 
         void CountScan()
         {
@@ -678,7 +693,7 @@ public static class RevitPlateauContextInventoryAdapter
                 {
                     CADLinkType? type = element is ImportInstance { IsLinked: true }
                         ? document.GetElement(element.GetTypeId()) as CADLinkType : null;
-                    facts.Add(new PlateauContextInventoryElementFacts(id, element.UniqueId, owner, key)
+                    var fact = new PlateauContextInventoryElementFacts(id, element.UniqueId, owner, key)
                     {
                         Kind = element switch
                         {
@@ -697,7 +712,22 @@ public static class RevitPlateauContextInventoryAdapter
                             LinkedFileStatus.NotFound => "not-found",
                             _ => "unknown",
                         },
-                    });
+                    };
+                    if (element is RevitLinkInstance rvt)
+                    {
+                        try
+                        {
+                            if (document.GetElement(rvt.GetTypeId()) is RevitLinkType link && !link.IsNestedLink && link.GetChildIds().Count == 0)
+                            {
+                                fact.RvtTypeId = link.Id.Value;
+                                fact.Kind = "linked-rvt";
+                                fact.ManagedLinkHostIneligible = !managedLinksEligible;
+                                fact.LinkStatus = RevitLinkOperations.LinkStatus(link);
+                            }
+                        }
+                        catch (Autodesk.Revit.Exceptions.ApplicationException) { fact.Kind = "unknown"; }
+                    }
+                    facts.Add(fact);
                 }
             }
         }
@@ -797,9 +827,21 @@ public static class RevitPlateauContextInventoryAdapter
             }
         }
 
+        var sharedRvtTypes = new HashSet<long>();
+        if (facts.Any(f => f.RvtTypeId.HasValue))
+        {
+            seenTypes.Clear();
+            foreach (Element instance in new FilteredElementCollector(document).OfClass(typeof(RevitLinkInstance)))
+            {
+                CountScan();
+                long typeId = instance.GetTypeId().Value;
+                if (!seenTypes.Add(typeId)) sharedRvtTypes.Add(typeId);
+            }
+        }
         foreach (var fact in facts)
         {
-            fact.SharedLink = fact.CadTypeId is long typeId && sharedTypes.Contains(typeId);
+            fact.SharedLink = (fact.CadTypeId is long c && sharedTypes.Contains(c))
+                || (fact.RvtTypeId is long r && sharedRvtTypes.Contains(r));
         }
         return facts;
     }

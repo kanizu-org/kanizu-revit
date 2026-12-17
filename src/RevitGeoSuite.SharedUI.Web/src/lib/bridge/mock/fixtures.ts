@@ -1057,6 +1057,7 @@ export function responses(scenario: MockScenario): Record<string, unknown | ((pa
 const mockMutation = { documentId: 'mock-doc-tokyo-station', previousRevision: 1, newRevision: 2, entryId: 'mock-link', affectedCount: 1, undoable: true }
 export const jobResults: Record<string, unknown> = {
   'plateau.context.reload': { ...mockMutation, action: 'reload', linkStatus: 'loaded', summary: 'Reloaded linked DXF.' },
+  'plateau.context.unload': { ...mockMutation, action: 'unload', undoable: false, linkStatus: 'unloaded', summary: 'Unloaded linked Revit model. Cannot be undone.' },
   'plateau.context.remove': { ...mockMutation, action: 'remove', summary: 'Removed linked DXF.' },
   'newProject.generateStarterKit': { templatePath: 'C:/Demo/New.rte', templateFileName: 'New.rte', outputDirectory: 'C:/Demo', familyCount: 12 },
   'bootstrapSync.create.run': {

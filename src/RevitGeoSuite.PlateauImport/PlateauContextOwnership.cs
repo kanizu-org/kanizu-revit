@@ -42,24 +42,26 @@ internal readonly struct PlateauContextIdentity : IEquatable<PlateauContextIdent
 }
 
 /// <summary>
-/// The link key of a PLATEAU context element: a small JSON object with exactly the properties
-/// <c>version</c>, <c>uniqueId</c>, <c>contextId</c>, <c>layer</c>, <c>partition</c> and <c>revision</c>.
+/// A PLATEAU context stamp has six required properties and an optional canonical LOD.
 /// </summary>
 internal sealed class PlateauContextLinkKey
 {
     public const int CurrentVersion = 1;
 
-    private static readonly string[] PropertyOrder = { "version", "uniqueId", "contextId", "layer", "partition", "revision" };
+    private static readonly string[] RequiredProperties = { "version", "uniqueId", "contextId", "layer", "partition", "revision" };
+    private const string LodProperty = "lod";
 
-    public PlateauContextLinkKey(string uniqueId, PlateauContextIdentity identity, string revision)
+    public PlateauContextLinkKey(string uniqueId, PlateauContextIdentity identity, string revision, string? lod = null)
     {
         if (!IsToken(uniqueId)) throw new ArgumentException("A Revit UniqueId is required.", nameof(uniqueId));
         if (!IsToken(identity.ContextId) || !IsToken(identity.Partition)) throw new ArgumentException("A context id and partition are required.", nameof(identity));
         if (!PlateauContextOwnership.IsKnownLayer(identity.Layer)) throw new ArgumentException($"Unknown PLATEAU context layer '{identity.Layer}'.", nameof(identity));
         if (!PlateauContextOwnership.IsRevision(revision)) throw new ArgumentException("The revision must be a lower-case SHA-256.", nameof(revision));
+        if (lod is not null && !PlateauContextOwnership.IsKnownLod(lod)) throw new ArgumentException("Unknown PLATEAU LOD.", nameof(lod));
         UniqueId = uniqueId;
         Identity = identity;
         Revision = revision;
+        Lod = lod;
     }
 
     public string UniqueId { get; }
@@ -67,6 +69,8 @@ internal sealed class PlateauContextLinkKey
     public PlateauContextIdentity Identity { get; }
 
     public string Revision { get; }
+
+    public string? Lod { get; }
 
     /// <summary>Canonical JSON: fixed property order, no whitespace.</summary>
     public string ToJson()
@@ -88,6 +92,11 @@ internal sealed class PlateauContextLinkKey
             writer.WriteValue(Identity.Partition);
             writer.WritePropertyName("revision");
             writer.WriteValue(Revision);
+            if (Lod is not null)
+            {
+                writer.WritePropertyName(LodProperty);
+                writer.WriteValue(Lod);
+            }
             writer.WriteEndObject();
         }
 
@@ -101,9 +110,8 @@ internal sealed class PlateauContextLinkKey
     public const int MaxJsonLength = 4_096;
 
     /// <summary>
-    /// Strict parse: at most <see cref="MaxJsonLength"/> characters, exactly the six properties with their exact
-    /// names, <c>version</c> the integer 1, non-blank trimmed strings, a known layer and a lower-case SHA-256
-    /// revision. Anything else is invalid.
+    /// Strict parse: exact names, version 1, non-blank trimmed strings, known layer, optional
+    /// allowlisted LOD and lower-case SHA-256 revision. Anything else is invalid.
     /// </summary>
     public static bool TryParse(string? json, out PlateauContextLinkKey? key)
     {
@@ -130,13 +138,17 @@ internal sealed class PlateauContextLinkKey
             return false;
         }
 
-        if (obj.Count != PropertyOrder.Length || PropertyOrder.Any(name => obj.Property(name, StringComparison.Ordinal) is null))
+        JProperty? lodProperty = obj.Property(LodProperty, StringComparison.Ordinal);
+        string? lod = StringOf(lodProperty?.Value);
+        if (obj.Count != (lodProperty is null ? RequiredProperties.Length : RequiredProperties.Length + 1)
+            || RequiredProperties.Any(name => obj.Property(name, StringComparison.Ordinal) is null)
+            || (lodProperty is not null && !PlateauContextOwnership.IsKnownLod(lod)))
         {
             return false;
         }
 
-        JToken version = obj["version"]!;
-        if (version.Type != JTokenType.Integer || version.Value<long>() != CurrentVersion)
+        if (obj["version"] is not JValue { Type: JTokenType.Integer } versionValue
+            || !IsCurrentVersion(versionValue.Value))
         {
             return false;
         }
@@ -152,9 +164,23 @@ internal sealed class PlateauContextLinkKey
             return false;
         }
 
-        key = new PlateauContextLinkKey(uniqueId!, new PlateauContextIdentity(contextId!, layer!, partition!), revision!);
+        key = new PlateauContextLinkKey(uniqueId!, new PlateauContextIdentity(contextId!, layer!, partition!), revision!, lod);
         return true;
     }
+
+    // Newtonsoft can materialize oversized integers as BigInteger. Never narrow them.
+    private static bool IsCurrentVersion(object? value) => value switch
+    {
+        long l => l == CurrentVersion,
+        int i => i == CurrentVersion,
+        short s => s == CurrentVersion,
+        sbyte sb => sb == CurrentVersion,
+        byte b => b == CurrentVersion,
+        ushort us => us == CurrentVersion,
+        uint ui => ui == CurrentVersion,
+        ulong ul => ul == CurrentVersion,
+        _ => false,
+    };
 
     private static string? StringOf(JToken? token) => token?.Type == JTokenType.String ? token.Value<string>() : null;
 
@@ -279,10 +305,14 @@ internal static class PlateauContextOwnership
 
     private static readonly HashSet<string> KnownLayers = new(StringComparer.Ordinal)
     {
-        "ground", "dxf",
+        "ground", "dxf", "rvt",
         "building", "bridge", "road", "sidewalk", "vegetation", "relief", "landUse",
         "railway", "waterBody", "square", "cityFurniture"
     };
+
+    private static readonly HashSet<string> KnownLods = new(StringComparer.Ordinal) { "LOD0", "LOD1", "LOD2", "LOD3", "LOD4" };
+
+    public static bool IsKnownLod(string? lod) => lod is not null && KnownLods.Contains(lod);
 
     public static bool IsKnownLayer(string? layer) => layer is not null && KnownLayers.Contains(layer);
 

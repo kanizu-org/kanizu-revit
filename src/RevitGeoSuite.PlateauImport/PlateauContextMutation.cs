@@ -52,6 +52,7 @@ internal static class PlateauContextMutation
             && PlateauContextInventoryReader.SanitizePartition(identity.Partition).Length != 0 => kind,
         "ground" when identity.Equals(PlateauContextIdentity.Terrain) => kind,
         "linked-dxf" when TryLink(identity, out _, out _) => kind,
+        "linked-rvt" when TryRvtLink(identity, out _) => kind,
         _ => "unknown",
     };
 
@@ -76,12 +77,29 @@ internal static class PlateauContextMutation
         return true;
     }
 
+    internal static bool TryRvtLink(PlateauContextIdentity identity, out string stem)
+    {
+        stem = string.Empty;
+        if (identity.ContextId is not ("local" or "online")
+            || (identity.Layer != "rvt" && !PlateauClayGrid.TryFeatureTypeOf(identity.Layer, out _))
+            || !identity.Partition.StartsWith("grid:", StringComparison.Ordinal)
+            || PlateauContextInventoryReader.SanitizePartition(identity.Partition).Length == 0) return false;
+        string[] parts = identity.Partition.Substring(5).Split('|');
+        if (parts.Length != 2 || parts[1] != "shared" || parts[0].Length == 0 || parts[0].Trim() != parts[0]) return false;
+        string theme = identity.Layer == "rvt" ? "" : identity.Layer + " ";
+        stem = $"PLATEAU {identity.ContextId} {theme}{parts[0]} site";
+        foreach (char invalid in Path.GetInvalidFileNameChars()) stem = stem.Replace(invalid, '_');
+        return true;
+    }
+
     internal static void RequireCandidate(PlateauContextInventoryEntry entry, string action)
     {
         // Multiple originals for one identity are ambiguous, never a batch deletion.
         if (entry.Status != "original" || entry.Count != 1)
             throw new PlateauContextRefusal(PlateauContextCodes.NotOwned, "Choose one original PLATEAU entry.");
-        if (entry.Representation == "unknown" || (action != "remove" && (action != "reload" || entry.Representation != "linked-dxf")))
+        if (entry.Representation == "unknown" || action is not ("remove" or "reload" or "unload")
+            || (action == "unload" && entry.Representation != "linked-rvt")
+            || (action == "reload" && entry.Representation is not ("linked-dxf" or "linked-rvt")))
             throw Unsupported();
         RequireUnprotected(entry.ProtectionReasons);
     }
@@ -102,20 +120,84 @@ internal static class PlateauContextMutation
         if (state.OtherInstancesOfType != 0) throw Protected("shared-link");
         if (!state.PlacementMatches) throw Protected("moved-or-reanchored");
         if (state.LinkPath is not string path || !files.IsRevisionFile(path, stem, revision)) throw Protected("unmanaged-file");
-        bool exists = File.Exists(path);
-        if (reload && (!exists || notFound)) throw new PlateauContextRefusal(PlateauContextCodes.FileMissing, "Linked DXF file missing.");
-        // A missing managed link can still be removed. Existing user-edited files cannot.
-        if (exists && files.TryReadRevision(path) != revision) throw Protected("edited");
+        var probe = ProbeManagedFile(files, path);
+        if (reload && (probe == ManagedFileProbe.Missing || notFound)) throw new PlateauContextRefusal(PlateauContextCodes.FileMissing, "Linked DXF file missing.");
+        if (probe == ManagedFileProbe.RegularFile && files.TryReadRevision(path) != revision) throw Protected("edited");
+    }
+
+    private static ManagedFileProbe ProbeManagedFile(PlateauLinkedDxfFiles files, string path) => files.ProbeFile(path) switch
+    {
+        ManagedFileProbe.RegularFile => ManagedFileProbe.RegularFile,
+        ManagedFileProbe.Missing => ManagedFileProbe.Missing,
+        ManagedFileProbe.Unreadable => throw Protected("edited"),
+        _ => throw Protected("unmanaged-file"),
+    };
+
+    internal static void VerifyRvtLink(PlateauLinkedRvtLinkState? state, PlateauLinkedDxfFiles files,
+        string stem, PlateauContextLinkKey key, string action)
+    {
+        if (state is null || state.IsNestedLink || state.HasChildLinks) throw Unsupported();
+        if (state.OtherInstancesOfType != 0) throw Protected("shared-link");
+        if (state.IsLinkedDocModified || state.HasSaveablePositions || state.HasUserEdits) throw Protected("edited");
+        if (state.Placement == PlateauLinkedRvtPlacementVerification.MovedOrReanchored) throw Protected("moved-or-reanchored");
+        if (state.Placement != PlateauLinkedRvtPlacementVerification.Verified) throw Protected("placement-unverified");
+        if (!state.IsExternalFileReference || state.LinkPath is not string path
+            || !files.IsManagedRvtRevisionFile(path, stem, key.Revision)) throw Protected("unmanaged-file");
+        var probe = ProbeManagedFile(files, path);
+        if (probe == ManagedFileProbe.RegularFile && files.TryReadRvtRevision(path, key.Lod) != key.Revision) throw Protected("edited");
+
+        if (state.LinkStatus is not ("loaded" or "unloaded" or "not-found")) throw Unsupported();
+        if (action == "remove") return;
+        if (action is not ("unload" or "reload") || (action == "unload" && state.LinkStatus != "loaded")) throw Unsupported();
+        if (state.LinkStatus == "not-found" || probe == ManagedFileProbe.Missing)
+            throw new PlateauContextRefusal(PlateauContextCodes.FileMissing, "Linked Revit file missing.");
+        if (action == "reload" && !state.IsNotLoadedIntoMultipleOpenDocuments)
+            throw Unavailable("Close the other open Revit document that uses this linked Revit model before reloading.");
+    }
+
+    internal static void ExecuteRvtNonTransactional(IRevitLinkOperations ops, PlateauLinkedDxfFiles files,
+        string action, long expectedTypeId, string expectedPath, PlateauContextLinkKey original,
+        CancellationToken ct, Func<bool> tryCommit)
+    {
+        if (action is not ("unload" or "reload")) throw Unsupported();
+        ct.ThrowIfCancellationRequested();
+        if (ops.IsDocumentModifiable) throw Unavailable("Finish the open transaction first.");
+        if (!tryCommit()) throw new OperationCanceledException(ct);
+
+        // Both calls clear Undo. From here on even cancellation during verification is a failure, not a rollback.
+        try
+        {
+            if (action == "unload") ops.Unload();
+            else if (!ops.Reload()) throw Unavailable("Revit could not verify the reloaded Revit link. Check the model before retrying.");
+
+            var after = ops.ReadState();
+            if (after is null || after.TypeId != expectedTypeId || after.UniqueId != original.UniqueId
+                || after.Claim.Kind != PlateauContextClaimKind.Original || after.Claim.Key is not { } stamp
+                || !SameStamp(stamp, original) || !after.IsExternalFileReference || after.IsNestedLink || after.HasChildLinks
+                || after.OtherInstancesOfType != 0 || !files.SamePath(after.LinkPath, expectedPath))
+                throw Unavailable("Revit could not verify the linked Revit model. Check the model before retrying.");
+
+            bool verified = action == "unload" ? after.LinkStatus == "unloaded"
+                : after.LinkStatus == "loaded" && !after.IsLinkedDocModified && !after.HasSaveablePositions && !after.HasUserEdits
+                    && after.Placement == PlateauLinkedRvtPlacementVerification.Verified
+                    && files.TryReadRvtRevision(expectedPath, original.Lod) == original.Revision;
+            if (!verified) throw Unavailable("Revit could not confirm the new link state. Check the model before retrying.");
+        }
+        catch (PlateauContextRefusal) { throw; }
+        catch (Exception) { throw Unavailable("Revit could not complete the link operation. Check the model before retrying."); }
     }
 
     internal static bool ReloadVerified(bool success, PlateauLinkedDxfLinkState? after, PlateauLinkedDxfFiles files,
         string path, PlateauContextLinkKey original, PlateauContextLinkKey stamp) =>
         success && after is { IsLinked: true, IsLoaded: true, PlacementMatches: true, OtherInstancesOfType: 0 }
-        && files.SamePath(after.LinkPath, path) && stamp.UniqueId == original.UniqueId && stamp.Identity.Equals(original.Identity)
-        && stamp.Revision == original.Revision && files.TryReadRevision(path) == original.Revision;
+        && files.SamePath(after.LinkPath, path) && SameStamp(stamp, original) && files.TryReadRevision(path) == original.Revision;
+
+    private static bool SameStamp(PlateauContextLinkKey stamp, PlateauContextLinkKey original) =>
+        stamp.UniqueId == original.UniqueId && stamp.Identity.Equals(original.Identity)
+        && stamp.Revision == original.Revision && string.Equals(stamp.Lod, original.Lod, StringComparison.Ordinal);
 
     internal static void Execute(IContextTransaction tx, bool reload, long target, IReadOnlyCollection<long> permitted,
-        long? cadType, CancellationToken ct, Func<bool> tryCommit)
+        long? linkType, CancellationToken ct, Func<bool> tryCommit)
     {
         ct.ThrowIfCancellationRequested();
         if (!tx.Start()) throw Unavailable("Revit could not start the transaction.");
@@ -128,7 +210,7 @@ internal static class PlateauContextMutation
             else
             {
                 CheckDeleted(target, permitted, tx.Delete(target));
-                if (cadType is long type && tx.TypeExists(type))
+                if (linkType is long type && tx.TypeExists(type))
                 {
                     if (tx.TypeInUse(type)) throw Protected("shared-link");
                     CheckDeleted(type, new[] { type }, tx.Delete(type));
@@ -176,7 +258,7 @@ public static class RevitPlateauContextMutationAdapter
             throw PlateauContextMutation.Unsupported();
         bool reload = action == "reload";
         IReadOnlyCollection<long> permitted = new[] { id };
-        long? cadType = null;
+        long? linkType = null;
         Func<bool>? reloadLink = null;
         switch (element)
         {
@@ -200,16 +282,46 @@ public static class RevitPlateauContextMutationAdapter
                 && doc.GetElement(instance.GetTypeId()) is CADLinkType type:
                 if (instance.Pinned) throw PlateauContextMutation.Protected("pinned");
                 if (instance.GroupId != ElementId.InvalidElementId) throw PlateauContextMutation.Protected("in-group");
-                cadType = type.Id.Value;
-                permitted = new[] { id, cadType.Value };
+                linkType = type.Id.Value;
+                permitted = new[] { id, linkType.Value };
                 reloadLink = VerifyDxf(doc, type, id, key, reload);
+                break;
+            case RevitLinkInstance rvt when entry.Representation == "linked-rvt":
+                if (rvt.Pinned) throw PlateauContextMutation.Protected("pinned");
+                if (rvt.GroupId != ElementId.InvalidElementId) throw PlateauContextMutation.Protected("in-group");
+                using (var files = OpenRvtFiles(doc))
+                {
+                    var typeId = rvt.GetTypeId();
+                    var ops = new RevitLinkOperations(doc, rvt.Id, typeId);
+                    var state = ops.ReadState();
+                    if (!PlateauContextMutation.TryRvtLink(key.Identity, out string stem)) throw PlateauContextMutation.Unsupported();
+                    PlateauContextMutation.VerifyRvtLink(state, files, stem, key, action);
+                    if (action != "remove")
+                    {
+                        if (!entry.SupportedActions.Contains(action)) throw PlateauContextMutation.Unsupported();
+                        PlateauContextMutation.ExecuteRvtNonTransactional(ops, files, action, typeId.Value, state!.LinkPath!, key, ct, tryCommit);
+                        return;
+                    }
+                    linkType = typeId.Value;
+                    permitted = new[] { id, typeId.Value };
+                }
                 break;
             default:
                 throw PlateauContextMutation.Unsupported();
         }
         if (!entry.SupportedActions.Contains(action)) throw PlateauContextMutation.Unsupported();
         using var tx = new Transaction(doc, reload ? "Reload PLATEAU Linked DXF" : "Remove PLATEAU Context");
-        PlateauContextMutation.Execute(new RevitTransaction(doc, tx, reloadLink), reload, id, permitted, cadType, ct, tryCommit);
+        var transaction = new RevitTransaction(doc, tx, reloadLink, element is RevitLinkInstance);
+        PlateauContextMutation.Execute(transaction, reload, id, permitted, linkType, ct, tryCommit);
+    }
+
+    private static PlateauLinkedDxfFiles OpenRvtFiles(Document doc)
+    {
+        string directory;
+        try { directory = PlateauLinkedDxfImporter.ResolveDirectory(doc); }
+        catch (PlateauLinkedDxfRefusedException) { throw PlateauContextMutation.Unsupported(); }
+        try { return new PlateauLinkedDxfFiles(directory, readOnly: true); }
+        catch (PlateauLinkedDxfRefusedException) { throw PlateauContextMutation.Protected("unmanaged-file"); }
     }
 
     private static PlateauContextLinkKey Original(Element? element, PlateauContextIdentity identity)
@@ -244,15 +356,22 @@ public static class RevitPlateauContextMutationAdapter
         };
     }
 
-    private sealed class RevitTransaction(Document doc, Transaction tx, Func<bool>? reload) : IContextTransaction
+    private sealed class RevitTransaction(Document doc, Transaction tx, Func<bool>? reload, bool rvt) : IContextTransaction
     {
         public bool Start() => tx.Start() == TransactionStatus.Started;
         public bool IsStarted => tx.GetStatus() == TransactionStatus.Started;
         public bool RollBack() => tx.RollBack() == TransactionStatus.RolledBack;
         public bool Commit() => tx.Commit() == TransactionStatus.Committed;
         public long[] Delete(long id) => doc.Delete(new ElementId(id)).Select(e => e.Value).ToArray();
-        public bool TypeExists(long id) => doc.GetElement(new ElementId(id)) is CADLinkType;
-        public bool TypeInUse(long id) => new FilteredElementCollector(doc).OfClass(typeof(ImportInstance))
+        public bool TypeExists(long id)
+        {
+            var type = doc.GetElement(new ElementId(id));
+            if (!rvt) return type is CADLinkType;
+            if (type is not RevitLinkType link) return false;
+            if (link.IsNestedLink || link.GetChildIds().Count != 0) throw PlateauContextMutation.Unsupported();
+            return true;
+        }
+        public bool TypeInUse(long id) => new FilteredElementCollector(doc).OfClass(rvt ? typeof(RevitLinkInstance) : typeof(ImportInstance))
             .Any(instance => instance.GetTypeId().Value == id);
         public bool Reload() => reload!();
     }

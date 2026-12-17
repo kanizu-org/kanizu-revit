@@ -65,6 +65,13 @@ describe('Manage PLATEAU context translations', () => {
     for (const strings of [host.english, host.japanese]) {
       expect(strings['Import.Manage.Undo']).toContain('Ctrl+Z')
       expect(strings['Import.Manage.Keep']).toContain('.dxf')
+      expect(strings['Import.Manage.KeepRvt']).toContain('.rvt')
+      expect(strings['Import.Manage.RestoreRvt']).toContain('_PLATEAU')
+      expect(strings['Import.Manage.RestoreRvt']).not.toMatch(/refresh|更新されます/i)
+      for (const warning of ['Import.Manage.UnloadWarn', 'Import.Manage.ReloadRvtWarn']) {
+        expect(strings[warning]).toMatch(/cannot be undone|元に戻せず/)
+        expect(strings[warning]).toMatch(/clears Revit's Undo history|元に戻す履歴が消去/)
+      }
       expect(strings['Import.Manage.Restore']).toContain('_PLATEAU')
       expect(strings['Import.Manage.Restore']).not.toMatch(/refresh|更新されます/i)
     }

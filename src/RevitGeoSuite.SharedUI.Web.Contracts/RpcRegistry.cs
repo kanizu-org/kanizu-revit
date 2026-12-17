@@ -27,6 +27,7 @@ using RevitGeoSuite.SharedUI.Web.Contracts;
 [assembly: RpcMethod("plateau.context.select", typeof(PlateauContextSelectRequest), typeof(PlateauContextSelectResponse))]
 [assembly: RpcMethod("plateau.context.remove", typeof(PlateauContextEntryActionRequest), typeof(JobStarted))]
 [assembly: RpcMethod("plateau.context.reload", typeof(PlateauContextEntryActionRequest), typeof(JobStarted))]
+[assembly: RpcMethod("plateau.context.unload", typeof(PlateauContextEntryActionRequest), typeof(JobStarted))]
 [assembly: RpcMethod("plateau.importGround", typeof(PlateauGroundImportRequest), typeof(JobStarted))]
 [assembly: RpcMethod("plateau.ckanCatalog", typeof(PlateauCkanCatalogRequest), typeof(JobStarted))]
 [assembly: RpcMethod("plateau.ckanResources", typeof(PlateauCkanResourcesRequest), typeof(PlateauCkanResourcesResponse))]

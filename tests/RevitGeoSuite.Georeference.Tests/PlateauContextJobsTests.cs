@@ -12,7 +12,7 @@ namespace RevitGeoSuite.Georeference.Tests;
 public sealed class PlateauContextJobsTests
 {
     [Fact]
-    public async Task Five_mutations_share_one_lease_even_while_queued_and_validate_before_competing()
+    public async Task Six_mutations_share_one_lease_even_while_queued_and_validate_before_competing()
     {
         var queue = new Queue<Func<Task>>();
         var events = new List<object?>();
@@ -30,7 +30,8 @@ public sealed class PlateauContextJobsTests
         var ground = new PlateauGroundImportHandler(jobs);
         var handlers = new (IRpcHandler Handler, JObject Request)[]
         {
-            (remove, entry), (new PlateauContextReloadHandler(jobs), entry), (tiles, local),
+            (remove, entry), (new PlateauContextReloadHandler(jobs), entry), (new PlateauContextUnloadHandler(jobs), entry),
+            (tiles, local),
             (new PlateauOnlineImportHandler(jobs), online), (ground, local),
         };
         var started = Assert.IsType<JobStarted>(await remove.HandleAsync(entry));
@@ -43,6 +44,7 @@ public sealed class PlateauContextJobsTests
                 var invalid = await Record.ExceptionAsync(() => handler.HandleAsync(new JObject()));
                 Assert.NotNull(invalid);
                 Assert.NotEqual("PLATEAU_CONTEXT_BUSY", (invalid as RpcFailureException)?.Code);
+                if (request == entry) Assert.Equal("PLATEAU_CONTEXT_STALE", Assert.IsType<RpcFailureException>(invalid).Code);
             }
             var stale = await Assert.ThrowsAsync<RpcFailureException>(() => remove.HandleAsync(new JObject(entry) { ["revision"] = -1 }));
             Assert.Equal("PLATEAU_CONTEXT_STALE", stale.Code);
